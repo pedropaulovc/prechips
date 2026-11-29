@@ -89,6 +89,7 @@ CHECKS: dict[str, Check] = {
         ),
         config="turning",
     ),
+    "turning_inserts": Check(module="prechips.inserts", config="turning"),
 }
 
 

@@ -1,0 +1,92 @@
+"""Turning tools: hand, holder and insert on the sheet; turning_inserts refusals."""
+
+from pathlib import Path
+
+import pytest
+
+from prechips import checks
+from prechips.checks import CheckError
+from prechips.traveler import PlanError, load_plan, render_traveler
+from prechips.turning import load_config
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+PLUG = EXAMPLES / "demo-turned-plug.toml"
+CONFIG = load_config(None)
+
+
+def _copy(tmp_path: Path, shop_edit=None, plan_edit=None) -> Path:
+    """The turned-plug demo with its shop beside it, edited as text."""
+    shop = (EXAMPLES / "shop.toml").read_text(encoding="utf-8")
+    plan = PLUG.read_text(encoding="utf-8")
+    if shop_edit:
+        assert shop_edit[0] in shop
+        shop = shop.replace(*shop_edit, 1)
+    if plan_edit:
+        assert plan_edit[0] in plan
+        plan = plan.replace(*plan_edit, 1)
+    (tmp_path / "shop.toml").write_text(shop, encoding="utf-8")
+    plan = plan.replace('file = "cad/', f'file = "{EXAMPLES.as_posix()}/cad/')
+    plan = plan.replace('file = "diagrams/', f'file = "{EXAMPLES.as_posix()}/diagrams/')
+    out = tmp_path / PLUG.name
+    out.write_text(plan, encoding="utf-8")
+    return out
+
+
+def test_the_tool_cell_names_hand_holder_and_insert():
+    html = render_traveler(load_plan(PLUG))
+    assert '<div class="text tool-insert">RH · AR · TCMT110208, uncoated</div>' in html
+    assert '<div class="text tool">Blade · neutral</div>' in html
+    assert "(TCMT-21.52), for steel 1018, steel o1, brass" in html
+    checks.run("turning_inserts", load_plan(PLUG), CONFIG)
+
+
+def test_an_insert_for_another_material_refuses(tmp_path):
+    plan = _copy(
+        tmp_path,
+        shop_edit=(
+            'materials = ["steel_1018", "steel_o1", "brass"]',
+            'materials = ["aluminum", "brass"]',
+        ),
+    )
+    with pytest.raises(CheckError, match="is for aluminum, brass, not steel_1018"):
+        checks.run("turning_inserts", load_plan(plan), CONFIG)
+
+
+def test_an_insert_the_holder_cannot_clamp_refuses(tmp_path):
+    plan = _copy(
+        tmp_path, shop_edit=('inserts = ["TCMT1102"]', 'inserts = ["CCMT09T3"]')
+    )
+    with pytest.raises(CheckError, match="does not fit holder 'demo-ar-holder'"):
+        checks.run("turning_inserts", load_plan(plan), CONFIG)
+
+
+def test_an_unconfigured_insert_material_refuses(tmp_path):
+    plan = _copy(tmp_path, shop_edit=('"steel_o1", "brass"]', '"steel_o1", "Brass"]'))
+    with pytest.raises(CheckError, match="'Brass' is not a configured material"):
+        checks.run("turning_inserts", load_plan(plan), CONFIG)
+
+
+def test_an_insert_tool_needs_the_turning_material(tmp_path):
+    plan = _copy(tmp_path, plan_edit=('turning_material = "steel_1018"\n', ""))
+    with pytest.raises(CheckError, match="declares turning_material"):
+        checks.run("turning_inserts", load_plan(plan), CONFIG)
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (('insert = "demo-tcmt-21-52"\n', ""), "a holder and its insert go together"),
+        (
+            (
+                'insert = "demo-tcmt-21-52"\n',
+                'insert = "demo-tcmt-21-52"\nhand = "left"\n',
+            ),
+            "an insert tool takes its holder's hand",
+        ),
+        (('hand = "right"\n', 'hand = "up"\n'), "expected left or neutral or right"),
+        (('coating = "uncoated"\n', ""), "coating: expected a nonempty string"),
+    ],
+)
+def test_malformed_turning_records_refuse(tmp_path, edit, message):
+    with pytest.raises(PlanError, match=message):
+        load_plan(_copy(tmp_path, shop_edit=edit))
