@@ -1135,14 +1135,19 @@ def _html(value: str | int) -> str:
 
 
 # Printed only on sheets that use markup or steps, so plain sheets keep their
-# exact bytes.
+# exact bytes. A code span (G-code, a console command) is monospaced on a
+# light grey ground, which the browser prints although it drops backgrounds
+# by default; the ground breaks with the span when it wraps.
 RICH_CSS = (
     """\
 .text ol, .text ul { margin: 0; padding-left: 0.22in; }
 .text .gap { height: 1.2em; }
 code { font-family: """
     + palette.MONO_FAMILY
-    + """; font-size: 0.95em; }
+    + """; font-size: 0.95em; background: #e6e6e6; padding: 0 0.15em;
+  border-radius: 0.15em; -webkit-box-decoration-break: clone;
+  box-decoration-break: clone; -webkit-print-color-adjust: exact;
+  print-color-adjust: exact; }
 .steps { margin: 0; padding-left: 0.22in; white-space: pre-wrap; }
 .steps-spaced > li + li { margin-top: 0.04in; }
 .steps-one { list-style: none; padding-left: 0; }
@@ -1299,7 +1304,7 @@ NOTES_CSS = """\
 def _note_html(block: dict) -> str:
     """One head note block: its title, then its items or its rows."""
     kind = " note-stop" if block.get("kind") == "stop" else ""
-    parts = [f'<div class="note-block{kind}"><h3>{_html(block["title"])}</h3>']
+    parts = [f'<div class="note-block{kind}"><h3>{_inline(block["title"])}</h3>']
     if "items" in block:
         parts.append(
             "<ul>"
@@ -1411,11 +1416,11 @@ def _status_mark(item: dict) -> str:
 def _stock_html(plan: dict) -> str:
     marks = [
         f" <strong>({_status_mark(record)}: "
-        f"{_html(record.get('name') or record['description'])})</strong>"
+        f"{_inline(record.get('name') or record['description'])})</strong>"
         for record in plan.get("stock_refs", [])
         if _status_mark(record)
     ]
-    return f"{_html(plan['stock'])}{''.join(marks)}"
+    return f"{_inline(plan['stock'])}{''.join(marks)}"
 
 
 def _tool_number(tool: dict) -> str:
@@ -1427,7 +1432,7 @@ def _labelled(record: dict) -> str:
     """A holder or insert's own name (else description), and its status mark."""
     mark = _status_mark(record)
     status = f" <strong>({mark})</strong>" if mark else ""
-    return f"{_html(record.get('name') or record['description'])}{status}"
+    return f"{_inline(record.get('name') or record['description'])}{status}"
 
 
 def _insert_label(insert: dict) -> str:
@@ -1440,9 +1445,9 @@ def _turning_line(tool: dict) -> str:
     """An insert tool's hand, holder and insert, for its operations' tool
     cell: ``RH · SCLCR holder · CCMT09T304 C2, uncoated (1691N15)``."""
     holder, insert = tool["holder"], tool["insert"]
-    name = f" ({_html(insert['name'])})" if "name" in insert else ""
+    name = f" ({_inline(insert['name'])})" if "name" in insert else ""
     return (
-        f"{HANDS[holder['hand']]} · {_html(holder.get('name') or holder['description'])}"
+        f"{HANDS[holder['hand']]} · {_inline(holder.get('name') or holder['description'])}"
         f" · {_insert_label(insert)}{name}"
     )
 
@@ -1450,7 +1455,7 @@ def _turning_line(tool: dict) -> str:
 def _tool_html(tool: dict) -> str:
     mark = _status_mark(tool)
     status = f" <strong>({mark})</strong>" if mark else ""
-    text = f"{_tool_number(tool)}{_html(tool['description'])}{status}"
+    text = f"{_tool_number(tool)}{_inline(tool['description'])}{status}"
     if "insert" in tool:
         insert = tool["insert"]
         materials = ", ".join(name.replace("_", " ") for name in insert["materials"])
@@ -1498,11 +1503,19 @@ def render_placeholder(
         _identity(loaded, part),
         f"{name(part)} · placeholder, prechips {_version()}",
     )
+    rows = [
+        f'<tr><td class="text">Setup {number} — {_inline(setup["title"])}</td>'
+        f'<td class="text">{_html(setup["machine"])}</td>'
+        f'<td class="text">{_html(", ".join(setup.get("programs", [])) or "none")}</td></tr>'
+        for number, setup in setups_serving(loaded, part)
+    ]
+    # A setup title with a code span takes the code style.
+    code = RICH_CSS if any("<code>" in row for row in rows) else ""
     lines = [
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',
         f"<title>{_html(name(part))}</title>",
-        f"<style>{CSS}{running}</style></head><body>",
+        f"<style>{CSS}{code}{running}</style></head><body>",
         f"<h1>{_html(name(part))}</h1>",
         '<div class="meta">',
         f"<p>{_html(plan['revision'])}</p>",
@@ -1519,15 +1532,10 @@ def render_placeholder(
             '<th scope="col">Machine</th><th scope="col">NC programs</th></tr></thead>'
             "<tbody>"
         ),
+        *rows,
+        "</tbody></table>",
+        "</body></html>\n",
     ]
-    for number, setup in setups_serving(loaded, part):
-        programs = ", ".join(setup.get("programs", [])) or "none"
-        lines.append(
-            f'<tr><td class="text">Setup {number} — {_html(setup["title"])}</td>'
-            f'<td class="text">{_html(setup["machine"])}</td>'
-            f'<td class="text">{_html(programs)}</td></tr>'
-        )
-    lines += ["</tbody></table>", "</body></html>\n"]
     return "\n".join(lines)
 
 
@@ -1557,7 +1565,7 @@ def render_standing(page: dict) -> str:
         f"<h1>{_html(page['title'])}</h1>",
     ]
     if "intro" in page:
-        lines.append(f'<p class="text">{_html(page["intro"])}</p>')
+        lines.append(f'<p class="text">{_inline(page["intro"])}</p>')
     lines += [_note_html(block) for block in page["notes"]]
     if page.get("legend"):
         key = base64.b64encode(palette.legend_svg(palette.LEGEND)).decode("ascii")
@@ -1599,15 +1607,15 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
         f"<h1>{_html(plan['title'])}</h1>",
         '<div class="meta">',
         (f"<p>{_html(plan['part'])}; {_html(plan['revision'])}</p>"),
-        (f"<p><strong>{_html(plan['material'])}.</strong> {_stock_html(plan)}</p>"),
+        (f"<p><strong>{_inline(plan['material'])}.</strong> {_stock_html(plan)}</p>"),
         "</div>",
     ]
     if "standing" in plan:
         lines.append(
-            f'<p class="text standing"><strong>{_html(plan["standing"])}</strong></p>'
+            f'<p class="text standing"><strong>{_inline(plan["standing"])}</strong></p>'
         )
     if "note" in plan:
-        lines.append(f'<p class="text">{_html(plan["note"])}</p>')
+        lines.append(f'<p class="text">{_inline(plan["note"])}</p>')
     for block in plan.get("notes", []):
         lines.append(_note_html(block))
     lines.append(
@@ -1632,7 +1640,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
     operation_number = 0
     for setup_number, setup in enumerate(plan["setups"], 1):
         heading = (
-            f"<h2>Setup {setup_number} — {_html(setup['title'])}"
+            f"<h2>Setup {setup_number} — {_inline(setup['title'])}"
             f'<span class="machine">{_html(setup["machine"])}</span></h2>'
         )
         index = indexing.setting(
@@ -1657,7 +1665,9 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             facts.append("<dl>")
             for key in ("holding", "datum"):
                 if key in setup:
-                    facts.append(f"<dt>{key.title()}:</dt><dd>{_html(setup[key])}</dd>")
+                    facts.append(
+                        f"<dt>{key.title()}:</dt><dd>{_inline(setup[key])}</dd>"
+                    )
             if programs:
                 facts.append(f"<dt>NC:</dt><dd>{_html(', '.join(programs))}</dd>")
             for bond in bonds:
@@ -1758,7 +1768,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             if spans and "feed" in operation:
                 cell += (
                     '<div class="text setting-value op-feed">'
-                    f"{_html(operation['feed'])}</div>"
+                    f"{_inline(operation['feed'])}</div>"
                 )
             lines.append(
                 f'{reopen}<tr><td class="op-number">{operation_number}</td>{cell}{work}'
@@ -1769,7 +1779,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             if "inspection" in operation:
                 lines.append(
                     '<div class="text"><strong>Check:</strong> '
-                    f"{_html(operation['inspection'])}</div>"
+                    f"{_inline(operation['inspection'])}</div>"
                 )
             if not spans:
                 lines.append("</td><td>")
@@ -1777,7 +1787,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     hand = f" · {HANDS[tool['hand']]}" if "hand" in tool else ""
                     lines.append(
                         f'<div class="text tool">{_tool_number(tool)}'
-                        f"{_html(tool.get('name', tool['description']))}{hand}</div>"
+                        f"{_inline(tool.get('name', tool['description']))}{hand}</div>"
                     )
                     if "insert" in tool:
                         lines.append(
@@ -1787,7 +1797,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 if "rpm" in operation:
                     settings.append(f"{_html(operation['rpm'])} rpm")
                 if "feed" in operation:
-                    settings.append(_html(operation["feed"]))
+                    settings.append(_inline(operation["feed"]))
                 if settings:
                     lines.append(
                         '<div class="text setting-value">'
@@ -1806,7 +1816,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     f'<table class="data" aria-label="Op {operation_number} data">'
                     "<thead><tr>"
                     + "".join(
-                        f'<th scope="col">{_html(column)}</th>'
+                        f'<th scope="col">{_inline(column)}</th>'
                         for column in data["columns"]
                     )
                     + "</tr></thead><tbody>"
@@ -1815,7 +1825,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     lines.append(
                         "<tr>"
                         + "".join(
-                            f'<td class="text">{_html(cell)}</td>' for cell in row
+                            f'<td class="text">{_inline(cell)}</td>' for cell in row
                         )
                         + "</tr>"
                     )
@@ -1825,12 +1835,12 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
         checks = setup.get("inspection", [])
         if len(checks) == 1:
             lines.append(
-                f'<p class="text"><strong>Inspection:</strong> {_html(checks[0])}</p>'
+                f'<p class="text"><strong>Inspection:</strong> {_inline(checks[0])}</p>'
             )
         elif checks:
             lines.append("<p><strong>Inspection</strong></p><ul>")
             for check in checks:
-                lines.append(f'<li class="text">{_html(check)}</li>')
+                lines.append(f'<li class="text">{_inline(check)}</li>')
             lines.append("</ul>")
         lines.append("</section>")
     entries = [(role, text) for role, text in palette.LEGEND if role in drawn]
@@ -1845,6 +1855,8 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             "</figure>",
         )
     notes = "notes" in plan
+    # Any field may hold a code span; its style comes with the markup's.
+    rich |= any("<code>" in line for line in lines)
     extra = (
         (RICH_CSS if rich or notes else "")
         + (OP_DIAGRAM_CSS if op_diagrams else "")
