@@ -315,3 +315,25 @@ def test_an_empty_sheet_table_refuses(tmp_path):
     plan = _plug(tmp_path, shop_edit=('inventory = "inventory"\n', ""))
     with pytest.raises(PlanError, match="shop.sheet: expected project, inventory"):
         load_plan(plan)
+
+
+def test_a_gauge_stays_a_gauge_whichever_field_names_it_first(tmp_path):
+    plan = _plug(
+        tmp_path,
+        inventory=INVENTORY + '[tools.shaft-micrometers]\nstatus = "on_hand"\n',
+        plan_edit=(TITLE, f'{TITLE}uses = ["mics"]\n'),
+    )
+    text = plan.read_text(encoding="utf-8").replace(
+        "[[setups]]\n", '[[tools]]\nid = "mics"\nref = "micrometers"\n\n[[setups]]\n', 1
+    )
+    plan.write_text(text, encoding="utf-8")
+    shop = tmp_path / "shop.toml"
+    shop.write_text(
+        shop.read_text(encoding="utf-8")
+        + '\n[tools.micrometers]\ndescription = "Micrometers"\n',
+        encoding="utf-8",
+    )
+    kinds = {
+        item.key: item.kind for item in load_plan(plan).data["availability"]["items"]
+    }
+    assert kinds["micrometers"] == "gauge"

@@ -112,14 +112,15 @@ def status(inventory: dict, key: str, *, stock: bool = False) -> str | None:
                 f"inventory: {key!r} is in both {found[0][0]} and {found[1][0]}"
             )
     record = found[0][1] if found else None
-    if record is not None and not isinstance(record, dict):
-        where = f"{'stock' if stock else found[0][0]}.{key}"
+    if record is None:
+        return None
+    where = f"{found[0][0]}.{key}"
+    if not isinstance(record, dict):
         raise InventoryError(f"inventory {where}: expected a table")
-    if record is None or "status" not in record:
+    if "status" not in record:
         return None
     value = record["status"]
     if value not in STATUSES:
-        where = f"{'stock' if stock else found[0][0]}.{key}"
         raise InventoryError(
             f"inventory {where}.status: expected {', '.join(STATUSES)}, not {value!r}"
         )
@@ -215,6 +216,9 @@ def derive(
             entry.label = label
         elif label is not None and entry.label != label and plain is not None:
             entry.label = plain
+        if kind == "gauge":
+            # A gauge stays one whichever field or setup reached it first.
+            entry.kind = kind
         return entry
 
     def tool_label(tool: dict) -> str:
@@ -250,7 +254,9 @@ def derive(
 
     by_ref: dict[str, list[str]] = {}
     for tool_id, ref in tool_refs.items():
-        by_ref.setdefault(ref, []).append(tool_id)
+        # An indexable tool's own key is never an inventory item.
+        if "insert" not in tools[tool_id]:
+            by_ref.setdefault(ref, []).append(tool_id)
     setups = plan.get("setups", [])
     for number, setup in enumerate(setups, 1):
         for table in (setup, *setup.get("operations", [])):

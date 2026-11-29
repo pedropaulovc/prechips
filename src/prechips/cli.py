@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         if plan.shop is not None:
             _refuse_shop_toml(args.out, plan.shop)
         if plan.inventory is not None:
-            _refuse_shop_toml(args.out, plan.inventory)
+            _refuse_shop_toml(args.out, plan.inventory, "inventory")
         if args.profile not in {"pro", "hobby"}:
             inputs.append(Path(args.profile))
         # Turning, milling, drill pecking and turning inserts read the same
@@ -221,7 +221,7 @@ def _standing(shop: Path, out: Path) -> int:
     return 0
 
 
-def _refuse_shop_toml(out: Path, shop: Path) -> None:
+def _refuse_shop_toml(out: Path, shop: Path, role: str = "shop") -> None:
     """A new .toml beside a shop directory's files would join that shop. A
     link is judged both as named and by what it points to: shop/x.toml
     linking elsewhere, or x.html linking into the shop as a .toml."""
@@ -233,4 +233,4 @@ def _refuse_shop_toml(out: Path, shop: Path) -> None:
             and path.parent.exists()
             and path.parent.samefile(shop)
         ):
-            raise PlanError("output must not be a .toml file in the shop directory")
+            raise PlanError(f"output must not be a .toml file in the {role} directory")
