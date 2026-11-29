@@ -283,7 +283,7 @@ elastic_modulus_gpa = 207.0
 
 Use `--turning-config path/to/shop-turning.toml`, or set `turning_config = "shop-turning.toml"` in a custom profile (relative to that profile). The CLI file takes precedence, and the same file also overrides the `[milling]`, `[drilling]` and `[pecking]` sections (see [Milling deflection](#milling-deflection) and [Drill pecking](#drill-pecking)). New material keys require both `unit_power_hp_min_per_in3` and `elastic_modulus_gpa`; `drill_kd` is optional and only drilling and plunging read it. Unknown configuration keys, invalid numbers and feeds outside the factor table fail rather than extrapolate.
 
-For an explicit opt-out, use `--disable-check turning_deflection`, or omit it from a custom profile's `enforce` list. `--disable-check` is repeatable and also accepts `stock_fit` and `setup_diagrams`; CLI disables win over the selected profile. The configuration is read and validated once per render, before any check runs, so a broken override refuses the same way whichever check is enforced. When turning deflection, milling deflection and drill pecking are all disabled, the configuration is intentionally not read, even if a config path was supplied. Disabling a check adds no warning, checker status or certificate to the sheet.
+For an explicit opt-out, use `--disable-check turning_deflection`, or omit it from a custom profile's `enforce` list. `--disable-check` is repeatable and also accepts `stock_fit` and `setup_diagrams`; CLI disables win over the selected profile. The configuration is read and validated once per render, before any check runs, so a broken override refuses the same way whichever check is enforced. When turning deflection, milling deflection, drill pecking and turning inserts are all disabled, the configuration is intentionally not read, even if a config path was supplied. Disabling a check adds no warning, checker status or certificate to the sheet.
 
 ## Milling deflection
 
@@ -540,6 +540,42 @@ The bands are rules of thumb, not standards: no peck at ≤ 3 diameters ([CNCCoo
 
 Every jig-part example passes. Their drilled holes: riser #30 through .24 (L/D 1.9) and feed lever 11/32 through .50 (1.5), no peck; carrier CL/CR #29 through .47 (3.5), chip-break; base-bar #12 through .47 (2.5), no peck; base-bar rail #29 through .47 (3.5, full retract as the CAM program drills them, heavier than its chip-break band), carrier #43 through .47 (5.3), pivot/feed-block #15 through .96 (5.3) and end-bracket #29 through 1.000 (7.4), full retract; pivot/feed-block F tap drill through .96 (3.7), chip-break; feed-block 5/16 pilot .90 deep (2.9; `hole_depth_mm = "{{process.lug_bore_depth_mm}}"`, printed as `{{process.lug_bore_depth_mm:in.2dot}}`), no peck. The pivot-shaft comparison declares `drilling = "none"` on every tooled operation (its centre drill is a spot).
 
+### Turning inserts
+
+A turning tool, in the plan or a shared shop record, says which hand it cuts with: a right-hand (RH) tool turns toward the chuck, a left-hand (LH) one toward the tailstock, a neutral one either way. A one-piece tool (a ground HSS bit or a parting blade) states `hand` itself. An indexable tool names `holder` and `insert` instead, two shop tool records, and takes its hand from the holder:
+
+```toml
+# In the shop file:
+[tools.holder-sclcr-rh]
+description = "SCLCR right-hand holder, 1/2 in shank"
+name = "SCLCR RH"            # Optional short label for the operation cell.
+hand = "right"               # right, left or neutral
+inserts = ["CCMT09T3", "CCGT09T3"]  # ISO seats it clamps: shape to thickness
+
+[tools.insert-ccmt-c2]
+description = "CCMT carbide insert for aluminium and brass"
+name = "1691N15"             # Optional; a maker's or vendor's number.
+iso = "CCMT09T304"
+ansi = "CCMT-32.51"          # Optional.
+grade = "C2"                 # Optional; the maker's grade where it gives one.
+coating = "uncoated"
+materials = ["aluminum", "aluminum_6061", "brass", "bronze"]  # turning config names
+
+[tools.turn-rh-c2]
+description = "RH turning tool, SCLCR holder, CCMT C2 insert"
+holder = "holder-sclcr-rh"
+insert = "insert-ccmt-c2"
+
+# A one-piece tool:
+[tools.parting-blade]
+description = "1/16 in HSS parting blade"
+hand = "neutral"
+```
+
+Each operation's tool cell prints the hand, holder and insert under the tool's name (`RH · SCLCR RH · CCMT09T304 C2, uncoated (1691N15)`), and a one-piece tool's hand after its name. The tooling list adds the insert's ANSI code and the materials it is for. A holder or insert not on hand prints its status mark, as a tool does. Holder and insert records are read only when a tool names them, and they take no other fields.
+
+`turning_inserts` (`src/prechips/inserts.py`) refuses an insert whose `iso` does not begin with one of its holder's `inserts` seats, an insert material that the turning config does not define, and an operation that cuts with an insert tool when the plan's `turning_material` is undeclared or is not one of the insert's `materials`. A plan changes inserts by naming another tool (one holder, another insert), so each operation names the grade it cuts with.
+
 ## Profiles
 
 | Preset | Setup diagrams | Operation instructions | Enforcement |
@@ -557,7 +593,7 @@ features = ["setup_diagrams", "detailed_instructions"]
 enforce = []  # Explicitly skip every check; allow missing diagrams.
 ```
 
-Add `"setup_diagrams"` to `enforce` to require one for every setup; it must also appear in `features`. Add `"stock_fit"` to require CAD and fitting blank dimensions independently of diagrams; add `"turning_deflection"` to enforce the declared longitudinal-turning screen. These and the declared-input keys (`cutting_speeds`, `tool_sizing`, `indexing`, `gauge_capability`, `lathe_holding`, `vise_holding`, `milling_deflection`, `machine_capacity`, `drill_pecking`) are the supported enforcement keys. Feature keys are `setup_diagrams` and `detailed_instructions`: custom profiles must explicitly enable the latter to select detailed operation text or steps (and the spaced step layout), regardless of profile name or diagram selection. Unknown keys are errors.
+Add `"setup_diagrams"` to `enforce` to require one for every setup; it must also appear in `features`. Add `"stock_fit"` to require CAD and fitting blank dimensions independently of diagrams; add `"turning_deflection"` to enforce the declared longitudinal-turning screen. These and the declared-input keys (`cutting_speeds`, `tool_sizing`, `indexing`, `gauge_capability`, `lathe_holding`, `vise_holding`, `milling_deflection`, `machine_capacity`, `drill_pecking`, `turning_inserts`) are the supported enforcement keys. Feature keys are `setup_diagrams` and `detailed_instructions`: custom profiles must explicitly enable the latter to select detailed operation text or steps (and the spaced step layout), regardless of profile name or diagram selection. Unknown keys are errors.
 
 ## Shared tools, stock and cutting settings
 

@@ -167,6 +167,21 @@ feed = "6.8 in/min"
 # These are authored choices, not drawing requirements (drawing v40).
 [tools.shaft-ar]
 description = "AR carbide turning/facing tool"
+holder = "demo-ar-holder"
+insert = "demo-tcmt-21-52"
+# The AR holder and its insert: a right-hand 3/8 in holder clamping 1/4 in IC
+# 60 deg triangles, and an uncoated TCMT with a 1/32 in nose.
+[tools.demo-ar-holder]
+description = "AR right-hand turning/facing holder, 3/8 in shank"
+name = "AR"
+hand = "right"
+inserts = ["TCMT1102"]
+[tools.demo-tcmt-21-52]
+description = "TCMT carbide insert, 1/32 in nose"
+iso = "TCMT110208"
+ansi = "TCMT-21.52"
+coating = "uncoated"
+materials = ["steel_1018", "steel_o1", "brass"]
 [tools.shaft-centre]
 description = "#2 M42 centre drill, Ø1.98 pilot / 60° seat"
 # Angles, nose radius, blade width and corner radius remain local parameters.
@@ -174,6 +189,7 @@ description = "#2 M42 centre drill, Ø1.98 pilot / 60° seat"
 description = "3/8 in M42 RH bit"
 [tools.shaft-blade]
 description = "M2 square blade"
+hand = "neutral"
 
 # LMS 2569: supplied pre-ground HSS bit; 3/8 in shank; convex Ø0–19.05 mm.
 # https://littlemachineshop.com/products/ball-and-radius-turning-tool-small

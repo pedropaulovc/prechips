@@ -65,6 +65,67 @@ def _shop_record(shop: dict, section: str, key: str, where: str) -> dict:
     return record
 
 
+# A turning tool's hand: right-hand cuts toward the chuck, left-hand toward
+# the tailstock, neutral either way.
+HANDS = {"right": "RH", "left": "LH", "neutral": "neutral"}
+# A turning tool is one piece (a ground bit or blade: ``hand``) or a holder
+# with an insert (``holder`` and ``insert``, both shop tool records).
+_TURNING_FIELDS = {"hand", "holder", "insert"}
+_HOLDER_FIELDS = {"name", "description", "status", "hand", "inserts"}
+_INSERT_FIELDS = {
+    "name",
+    "description",
+    "status",
+    "iso",
+    "ansi",
+    "grade",
+    "coating",
+    "materials",
+}
+
+
+def _turning_form(table: dict, where: str) -> None:
+    """A one-piece tool states a valid ``hand``; an insert tool names both
+    ``holder`` and ``insert`` and takes its hand from the holder."""
+    if "holder" not in table and "insert" not in table:
+        _choice(table, "hand", set(HANDS), where)
+        return
+    for key in ("holder", "insert"):
+        if key not in table:
+            raise PlanError(f"{where}.{key}: a holder and its insert go together")
+        _text(table, key, where)
+    if "hand" in table:
+        raise PlanError(f"{where}.hand: an insert tool takes its holder's hand")
+
+
+def _turning(tool: dict, shop: dict, shop_path, where: str) -> None:
+    """Resolve a turning tool's ``holder`` and ``insert`` shop records in
+    place; a one-piece tool states only its ``hand``."""
+    _turning_form(tool, where)
+    if "holder" not in tool:
+        return
+    if shop_path is None:
+        raise PlanError(f"{where}.holder: requires plan.shop")
+    for key, allowed in (("holder", _HOLDER_FIELDS), ("insert", _INSERT_FIELDS)):
+        ref = tool[key]
+        record = _shop_record(shop, "tools", ref, f"{where}.{key}")
+        record_where = f"shop.tools.{ref}"
+        _keys(record, allowed, record_where)
+        _text(record, "description", record_where)
+        _text(record, "name", record_where, optional=True)
+        _choice(record, "status", set(STATUSES), record_where)
+        if key == "holder":
+            _choice(record, "hand", set(HANDS), record_where, optional=False)
+            _names(record, "inserts", record_where, optional=False)
+        else:
+            for field_name in ("iso", "coating"):
+                _text(record, field_name, record_where)
+            for field_name in ("ansi", "grade"):
+                _text(record, field_name, record_where, optional=True)
+            _names(record, "materials", record_where, optional=False)
+        tool[key] = {"key": ref, **record}
+
+
 NOTE_KINDS = {"stop"}
 
 
@@ -256,11 +317,11 @@ def _cutting_settings(table: dict, where: str) -> None:
             raise PlanError(f"{where}.rpm: expected a positive integer")
 
 
-def _names(table: dict, key: str, where: str) -> None:
-    """An optional nonempty array of distinct nonempty strings."""
-    if key not in table:
+def _names(table: dict, key: str, where: str, *, optional: bool = True) -> None:
+    """A nonempty array of distinct nonempty strings, optional by default."""
+    if optional and key not in table:
         return
-    names = table[key]
+    names = table.get(key)
     if (
         not isinstance(names, list)
         or not names
@@ -270,9 +331,13 @@ def _names(table: dict, key: str, where: str) -> None:
         raise PlanError(f"{where}.{key}: expected a nonempty array of distinct names")
 
 
-def _choice(table: dict, key: str, choices: set[str], where: str) -> None:
-    if key in table and (not isinstance(table[key], str) or table[key] not in choices):
-        raise PlanError(f"{where}.{key}: expected {' or '.join(sorted(choices))}")
+def _choice(
+    table: dict, key: str, choices: set[str], where: str, *, optional: bool = True
+) -> None:
+    value = table.get(key)
+    if (optional and key not in table) or (isinstance(value, str) and value in choices):
+        return
+    raise PlanError(f"{where}.{key}: expected {' or '.join(sorted(choices))}")
 
 
 STEP_KINDS = {"action", "check", "stop"}
@@ -754,6 +819,7 @@ def load_plan(path: Path) -> LoadedPlan:
         _keys(
             tool,
             {"id", "name", "description", "status", "ref", "number"}
+            | _TURNING_FIELDS
             | check_fields("tool"),
             where,
         )
@@ -776,12 +842,15 @@ def load_plan(path: Path) -> LoadedPlan:
             shared_where = f"shop.tools.{ref}"
             _keys(
                 shared,
-                {"name", "description", "status"} | check_fields("tool"),
+                {"name", "description", "status"}
+                | _TURNING_FIELDS
+                | check_fields("tool"),
                 shared_where,
             )
             _choice(shared, "status", set(STATUSES), shared_where)
             _text(shared, "description", shared_where)
             _text(shared, "name", shared_where, optional=True)
+            _turning_form(shared, shared_where)
             for key in shared:
                 if key not in tool:
                     tool[key] = shared[key]
@@ -789,6 +858,7 @@ def load_plan(path: Path) -> LoadedPlan:
         _text(tool, "name", where, optional=True)
         _text(tool, "description", where)
         _choice(tool, "status", set(STATUSES), where)
+        _turning(tool, shop, shop_path, where)
         if tool_id in tool_ids:
             raise PlanError(f"{where}.id: duplicate tool {tool_id!r}")
         tool_ids.add(tool_id)
@@ -1353,10 +1423,46 @@ def _tool_number(tool: dict) -> str:
     return f"T{tool['number']} " if "number" in tool else ""
 
 
+def _labelled(record: dict) -> str:
+    """A holder or insert's own name (else description), and its status mark."""
+    mark = _status_mark(record)
+    status = f" <strong>({mark})</strong>" if mark else ""
+    return f"{_html(record.get('name') or record['description'])}{status}"
+
+
+def _insert_label(insert: dict) -> str:
+    """``CCMT09T304 C2, uncoated``: ISO designation, grade and coating."""
+    grade = f" {insert['grade']}" if "grade" in insert else ""
+    return _html(f"{insert['iso']}{grade}, {insert['coating']}")
+
+
+def _turning_line(tool: dict) -> str:
+    """An insert tool's hand, holder and insert, for its operations' tool
+    cell: ``RH · SCLCR holder · CCMT09T304 C2, uncoated (1691N15)``."""
+    holder, insert = tool["holder"], tool["insert"]
+    name = f" ({_html(insert['name'])})" if "name" in insert else ""
+    return (
+        f"{HANDS[holder['hand']]} · {_html(holder.get('name') or holder['description'])}"
+        f" · {_insert_label(insert)}{name}"
+    )
+
+
 def _tool_html(tool: dict) -> str:
     mark = _status_mark(tool)
     status = f" <strong>({mark})</strong>" if mark else ""
-    return f"{_tool_number(tool)}{_html(tool['description'])}{status}"
+    text = f"{_tool_number(tool)}{_html(tool['description'])}{status}"
+    if "insert" in tool:
+        insert = tool["insert"]
+        materials = ", ".join(name.replace("_", " ") for name in insert["materials"])
+        ansi = f" ({_html(insert['ansi'])})" if "ansi" in insert else ""
+        return (
+            f"{text}: {HANDS[tool['holder']['hand']]} holder "
+            f"{_labelled(tool['holder'])}; insert {_labelled(insert)}, "
+            f"{_insert_label(insert)}{ansi}, for {_html(materials)}"
+        )
+    if "hand" in tool:
+        return f"{text} ({HANDS[tool['hand']]})"
+    return text
 
 
 def setups_serving(loaded: LoadedPlan, part: str) -> list[tuple[int, dict]]:
@@ -1668,10 +1774,15 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             if not spans:
                 lines.append("</td><td>")
                 if tool is not None:
+                    hand = f" · {HANDS[tool['hand']]}" if "hand" in tool else ""
                     lines.append(
                         f'<div class="text tool">{_tool_number(tool)}'
-                        f"{_html(tool.get('name', tool['description']))}</div>"
+                        f"{_html(tool.get('name', tool['description']))}{hand}</div>"
                     )
+                    if "insert" in tool:
+                        lines.append(
+                            f'<div class="text tool-insert">{_turning_line(tool)}</div>'
+                        )
                 settings = []
                 if "rpm" in operation:
                     settings.append(f"{_html(operation['rpm'])} rpm")
