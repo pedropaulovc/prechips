@@ -1,6 +1,7 @@
 """Command-line interface for printable travelers."""
 
 import argparse
+import json
 import sys
 import tomllib
 from dataclasses import replace
@@ -69,6 +70,14 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME",
         help="with --placeholder: the shared traveler's file name, printed on it",
     )
+    listing = commands.add_parser(
+        "availability",
+        help=(
+            "print, as JSON, each item a plan's setups use with its inventory "
+            "status and setups (a shop with an inventory)"
+        ),
+    )
+    listing.add_argument("plan", type=Path, metavar="PLAN.toml")
     standing = commands.add_parser(
         "standing",
         help="render a shop's [standing] instructions page as printable HTML",
@@ -78,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "standing":
         return _standing(args.shop, args.out)
+    if args.command == "availability":
+        return _availability(args.plan)
     try:
         if args.shared_file is not None and args.placeholder is None:
             raise PlanError("--shared-file: requires --placeholder")
@@ -99,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
         inputs.extend(plan.shop_files)
         if plan.shop is not None:
             _refuse_shop_toml(args.out, plan.shop)
+        if plan.inventory is not None:
+            _refuse_shop_toml(args.out, plan.inventory, "inventory")
         if args.profile not in {"pro", "hobby"}:
             inputs.append(Path(args.profile))
         # Turning, milling, drill pecking and turning inserts read the same
@@ -168,6 +181,28 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _availability(path: Path) -> int:
+    try:
+        derived = load_plan(path).data.get("availability")
+        if derived is None:
+            raise PlanError("availability: the plan's shop names no [sheet] inventory")
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError, PlanError) as error:
+        print(f"prechips: {error}", file=sys.stderr)
+        return 2
+    items = [
+        {
+            "key": item.key,
+            "kind": item.kind,
+            "label": item.label,
+            "status": item.status,
+            "setups": sorted(item.setups),
+        }
+        for item in derived["items"]
+    ]
+    print(json.dumps({"items": items, "unused": derived["unused"]}, indent=1))
+    return 0
+
+
 def _standing(shop: Path, out: Path) -> int:
     try:
         page, files = load_standing(shop)
@@ -186,7 +221,7 @@ def _standing(shop: Path, out: Path) -> int:
     return 0
 
 
-def _refuse_shop_toml(out: Path, shop: Path) -> None:
+def _refuse_shop_toml(out: Path, shop: Path, role: str = "shop") -> None:
     """A new .toml beside a shop directory's files would join that shop. A
     link is judged both as named and by what it points to: shop/x.toml
     linking elsewhere, or x.html linking into the shop as a .toml."""
@@ -198,4 +233,4 @@ def _refuse_shop_toml(out: Path, shop: Path) -> None:
             and path.parent.exists()
             and path.parent.samefile(shop)
         ):
-            raise PlanError("output must not be a .toml file in the shop directory")
+            raise PlanError(f"output must not be a .toml file in the {role} directory")

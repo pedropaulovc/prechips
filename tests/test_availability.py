@@ -1,0 +1,339 @@
+"""Availability: statuses from the shop's inventory, rows derived per setup."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from prechips import availability, checks
+from prechips.checks import CheckError
+from prechips.cli import main
+from prechips.traveler import PlanError, load_plan, render_traveler
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+PLUG = EXAMPLES / "demo-turned-plug.toml"
+TITLE = 'title = "Bar: spigot end out, turn the head and spigot, part off"\n'
+
+# The plug's tools, all on hand but the AR's insert (to buy) and the
+# bottoming tap (bought, not received); the micrometers and calipers are owned.
+INVENTORY = """\
+[tools.demo-ar-holder]
+status = "on_hand"
+[tools.demo-tcmt-21-52]
+status = "to_order"
+[tools.shaft-centre]
+status = "on_hand"
+[tools.shaft-blade]
+status = "on_hand"
+[tools.bush-drill-25]
+status = "on_hand"
+[tools.bush-tap-10-24-plug]
+status = "on_hand"
+[tools.bush-tap-10-24-bottoming]
+status = "not_received"
+[gauges.micrometers]
+status = "on_hand"
+[gauges.calipers]
+status = "on_hand"
+"""
+
+
+def _plug(tmp_path: Path, inventory=INVENTORY, shop_edit=None, plan_edit=None) -> Path:
+    """The turned-plug demo, its shop naming ``inventory/`` beside it."""
+    shop = (EXAMPLES / "shop.toml").read_text(encoding="utf-8")
+    shop = f'[sheet]\ninventory = "inventory"\n\n{shop}'
+    for old, new in [shop_edit] if shop_edit else []:
+        assert old in shop
+        shop = shop.replace(old, new, 1)
+    plan = PLUG.read_text(encoding="utf-8")
+    for old, new in [plan_edit] if plan_edit else []:
+        assert old in plan
+        plan = plan.replace(old, new, 1)
+    plan = plan.replace('file = "cad/', f'file = "{EXAMPLES.as_posix()}/cad/')
+    plan = plan.replace('file = "diagrams/', f'file = "{EXAMPLES.as_posix()}/diagrams/')
+    (tmp_path / "shop.toml").write_text(shop, encoding="utf-8")
+    folder = tmp_path / "inventory"
+    folder.mkdir()
+    (folder / "tools.toml").write_text(inventory, encoding="utf-8")
+    out = tmp_path / PLUG.name
+    out.write_text(plan, encoding="utf-8")
+    return out
+
+
+def _rows(plan_path: Path) -> dict[str, str]:
+    notes = load_plan(plan_path).data["notes"]
+    (block,) = [block for block in notes if block["title"] == "This job"]
+    return dict(block["rows"])
+
+
+def test_the_rows_name_each_missing_item_under_the_setups_using_it(tmp_path):
+    # The AR cuts in both setups; the owned holder prints no row.
+    assert _rows(_plug(tmp_path)) == {
+        "To buy": "Setups 1 and 2: AR's insert (TCMT110208).",
+        "Bought, not received": "Setup 2: 10-24 bottoming tap.",
+    }
+
+
+def test_the_tools_list_marks_from_the_inventory(tmp_path):
+    html = render_traveler(load_plan(_plug(tmp_path)))
+    assert (
+        "AR carbide turning/facing tool: RH · AR · TCMT110208, uncoated (TCMT-21.52)"
+        " <strong>(to order)</strong>"
+    ) in html
+    assert "(not received)</strong>" in html
+
+
+def test_nothing_missing_prints_no_rows(tmp_path):
+    owned = INVENTORY.replace('"to_order"', '"on_hand"').replace(
+        '"not_received"', '"on_hand"'
+    )
+    notes = load_plan(_plug(tmp_path, inventory=owned)).data.get("notes", [])
+    assert not any(block["title"] == "This job" for block in notes)
+
+
+def test_stock_waits_in_the_first_setup(tmp_path):
+    plan = _plug(
+        tmp_path,
+        inventory=INVENTORY + '[stock.plug-bar]\nstatus = "to_order"\n',
+        shop_edit=(
+            "[tools.shaft-ar]",
+            '[stock.plug-bar]\ndescription = "Brass bar, 5/8 in"\n\n[tools.shaft-ar]',
+        ),
+        plan_edit=(
+            'shop = "shop.toml"\n',
+            'shop = "shop.toml"\nstock_refs = ["plug-bar"]\n',
+        ),
+    )
+    assert _rows(plan)["To buy"].startswith("Setup 1: Brass bar, 5/8 in; ")
+    assert "(to order: Brass bar, 5/8 in)" in render_traveler(load_plan(plan))
+
+
+def test_uses_puts_a_tool_in_a_setup_its_operations_do_not_name(tmp_path):
+    plan = _plug(
+        tmp_path,
+        plan_edit=(
+            TITLE,
+            f'{TITLE}uses = ["tap-bottoming"]\n',
+        ),
+    )
+    assert _rows(plan)["Bought, not received"].startswith("Setups 1 and 2: ")
+
+
+@pytest.mark.parametrize(
+    ("uses", "message"),
+    [('["nope"]', "unknown tool 'nope'"), ('"ar"', "expected an array of tool ids")],
+)
+def test_bad_uses_refuse(tmp_path, uses, message):
+    plan = _plug(
+        tmp_path,
+        plan_edit=(
+            TITLE,
+            f"{TITLE}uses = {uses}\n",
+        ),
+    )
+    with pytest.raises(PlanError, match=message):
+        load_plan(plan)
+
+
+def test_a_status_outside_the_inventory_refuses(tmp_path):
+    with pytest.raises(PlanError, match=r"shop\.tools\.demo-ar-holder\.status"):
+        load_plan(
+            _plug(
+                tmp_path,
+                shop_edit=('name = "AR"\n', 'name = "AR"\nstatus = "on_hand"\n'),
+            )
+        )
+    other = tmp_path / "other"
+    other.mkdir()
+    plan = _plug(
+        other,
+        plan_edit=(
+            'ref = "shaft-blade"\n',
+            'ref = "shaft-blade"\nstatus = "on_hand"\n',
+        ),
+    )
+    with pytest.raises(PlanError, match=r"tools\[3\]\.status: the shop's inventory"):
+        load_plan(plan)
+
+
+def test_an_authored_availability_row_refuses(tmp_path):
+    plan = _plug(
+        tmp_path,
+        plan_edit=(
+            "[[tools]]\n",
+            '[[notes]]\ntitle = "This job"\nrows = [["To buy", "the insert"]]\n\n[[tools]]\n',
+        ),
+    )
+    with pytest.raises(PlanError, match="'To buy' is derived from the inventory"):
+        load_plan(plan)
+
+
+def test_a_key_twice_in_the_inventory_refuses(tmp_path):
+    plan = _plug(tmp_path)
+    (tmp_path / "inventory" / "more.toml").write_text(
+        '[tools.shaft-blade]\nstatus = "on_hand"\n', encoding="utf-8"
+    )
+    with pytest.raises(PlanError, match="in both more.toml and tools.toml"):
+        load_plan(plan)
+    other = tmp_path / "two-sections"
+    other.mkdir()
+    plan = _plug(
+        other, inventory=INVENTORY + '[holders.shaft-blade]\nstatus = "on_hand"\n'
+    )
+    with pytest.raises(PlanError, match="'shaft-blade' is in both tools and holders"):
+        load_plan(plan)
+
+
+def test_the_check_refuses_an_unrecorded_item_and_an_unused_tool(tmp_path):
+    plan = _plug(
+        tmp_path,
+        inventory=INVENTORY.replace('[tools.shaft-centre]\nstatus = "on_hand"\n', ""),
+    )
+    with pytest.raises(CheckError, match="'shaft-centre' .Setup 2. has no status"):
+        checks.run("availability", load_plan(plan))
+    other = tmp_path / "unused"
+    other.mkdir()
+    plan = _plug(
+        other,
+        plan_edit=(
+            "[[setups]]\n",
+            '[[tools]]\nid = "spare"\nref = "shaft-hss"\n\n[[setups]]\n',
+        ),
+        inventory=INVENTORY + '[tools.shaft-hss]\nstatus = "on_hand"\n',
+    )
+    with pytest.raises(CheckError, match="tool 'spare' is used by no setup"):
+        checks.run("availability", load_plan(plan))
+
+
+def test_the_check_passes_a_fully_recorded_plan(tmp_path):
+    checks.run("availability", load_plan(_plug(tmp_path)))
+
+
+def test_without_an_inventory_nothing_is_derived():
+    plan = load_plan(PLUG)
+    assert "availability" not in plan.data
+    checks.run("availability", plan)
+
+
+@pytest.mark.parametrize(
+    ("numbers", "phrase"),
+    [
+        ({3}, "Setup 3"),
+        ({2, 3}, "Setups 2 and 3"),
+        ({2, 3, 4, 5}, "Setups 2–5"),
+        ({2, 3, 6, 7}, "Setups 2, 3, 6 and 7"),
+        ({1, 3, 4, 5, 8}, "Setups 1, 3–5 and 8"),
+    ],
+)
+def test_setups_phrase(numbers, phrase):
+    assert availability.setups_phrase(numbers) == phrase
+
+
+def test_the_cli_prints_each_item(tmp_path, capsys):
+    assert main(["availability", str(_plug(tmp_path))]) == 0
+    listed = {
+        item["key"]: item for item in json.loads(capsys.readouterr().out)["items"]
+    }
+    assert listed["demo-tcmt-21-52"]["status"] == "to_order"
+    assert listed["demo-tcmt-21-52"]["setups"] == [1, 2]
+    assert listed["micrometers"]["kind"] == "gauge"
+
+
+def test_a_stock_key_and_a_tool_key_alike_stay_apart(tmp_path):
+    # [stock.K] and [tools.K] are separate inventory sections: both items stay.
+    plan = _plug(
+        tmp_path,
+        inventory=INVENTORY + '[stock.shaft-blade]\nstatus = "to_order"\n',
+        shop_edit=(
+            "[tools.shaft-ar]",
+            '[stock.shaft-blade]\ndescription = "Brass bar"\n\n[tools.shaft-ar]',
+        ),
+        plan_edit=(
+            'shop = "shop.toml"\n',
+            'shop = "shop.toml"\nstock_refs = ["shaft-blade"]\n',
+        ),
+    )
+    derived = load_plan(plan).data["availability"]
+    kinds = {(item.kind, item.key): item.status for item in derived["items"]}
+    assert kinds[("stock", "shaft-blade")] == "to_order"
+    assert kinds[("tool", "shaft-blade")] == "on_hand"
+
+
+def test_a_record_that_is_not_a_table_refuses(tmp_path):
+    plan = _plug(tmp_path, inventory=INVENTORY + '[gauges]\nradius = "on_hand"\n')
+    plan.write_text(
+        plan.read_text(encoding="utf-8").replace(
+            'gauge = "calipers"', 'gauge = "radius"', 1
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(PlanError, match=r"gauges\.radius: expected a table"):
+        load_plan(plan)
+
+
+def test_two_tools_sharing_a_holder_name_it_plainly(tmp_path):
+    plan = _plug(
+        tmp_path,
+        inventory=INVENTORY.replace(
+            '[tools.demo-ar-holder]\nstatus = "on_hand"',
+            '[tools.demo-ar-holder]\nstatus = "to_order"',
+        ),
+        plan_edit=(
+            '[[tools]]\nid = "centre"\n',
+            (
+                '[[tools]]\nid = "ar-2"\nname = "AR again"\nref = "shaft-ar"\n\n'
+                '[[tools]]\nid = "centre"\n'
+            ),
+        ),
+    )
+    text = plan.read_text(encoding="utf-8")
+    plan.write_text(text.replace('tool = "ar"', 'tool = "ar-2"', 1), encoding="utf-8")
+    to_buy = _rows(plan)["To buy"]
+    assert to_buy.startswith("Setups 1 and 2: ") and "'s holder" not in to_buy, to_buy
+
+
+def test_the_output_may_not_join_the_inventory(tmp_path):
+    plan = _plug(tmp_path)
+    out = tmp_path / "inventory" / "sheet.toml"
+    assert main(["traveler", str(plan), "--out", str(out)]) == 2
+    assert not out.exists()
+
+
+def test_a_this_job_block_of_items_refuses(tmp_path):
+    plan = _plug(
+        tmp_path,
+        plan_edit=(
+            "[[tools]]\n",
+            '[[notes]]\ntitle = "This job"\nitems = ["One plug."]\n\n[[tools]]\n',
+        ),
+    )
+    with pytest.raises(PlanError, match='"This job" block takes the derived'):
+        load_plan(plan)
+
+
+def test_an_empty_sheet_table_refuses(tmp_path):
+    plan = _plug(tmp_path, shop_edit=('inventory = "inventory"\n', ""))
+    with pytest.raises(PlanError, match="shop.sheet: expected project, inventory"):
+        load_plan(plan)
+
+
+def test_a_gauge_stays_a_gauge_whichever_field_names_it_first(tmp_path):
+    plan = _plug(
+        tmp_path,
+        inventory=INVENTORY + '[tools.shaft-micrometers]\nstatus = "on_hand"\n',
+        plan_edit=(TITLE, f'{TITLE}uses = ["mics"]\n'),
+    )
+    text = plan.read_text(encoding="utf-8").replace(
+        "[[setups]]\n", '[[tools]]\nid = "mics"\nref = "micrometers"\n\n[[setups]]\n', 1
+    )
+    plan.write_text(text, encoding="utf-8")
+    shop = tmp_path / "shop.toml"
+    shop.write_text(
+        shop.read_text(encoding="utf-8")
+        + '\n[tools.micrometers]\ndescription = "Micrometers"\n',
+        encoding="utf-8",
+    )
+    kinds = {
+        item.key: item.kind for item in load_plan(plan).data["availability"]["items"]
+    }
+    assert kinds["micrometers"] == "gauge"

@@ -90,6 +90,11 @@ CHECKS: dict[str, Check] = {
         config="turning",
     ),
     "turning_inserts": Check(module="prechips.inserts", config="turning"),
+    "availability": Check(
+        module="prechips.availability",
+        setup_fields=frozenset({"uses"}),
+        operation_fields=frozenset({"uses"}),
+    ),
 }
 
 
