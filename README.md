@@ -562,7 +562,7 @@ coating = "uncoated"
 materials = ["aluminum", "aluminum_6061", "brass", "bronze"]  # turning config names
 
 [tools.turn-rh-c2]
-description = "RH turning tool, SCLCR holder, CCMT C2 insert"
+description = "RH turning tool"
 holder = "holder-sclcr-rh"
 insert = "insert-ccmt-c2"
 
@@ -572,7 +572,7 @@ description = "1/16 in HSS parting blade"
 hand = "neutral"
 ```
 
-Each operation's tool cell prints the hand, holder and insert under the tool's name (`RH · SCLCR RH · CCMT09T304 C2, uncoated (1691N15)`), and a one-piece tool's hand after its name. The tooling list adds the insert's ANSI code and the materials it is for. A holder or insert not on hand prints its status mark, as a tool does. Holder and insert records are read only when a tool names them, and they take no other fields.
+Each operation's tool cell prints the hand, holder and insert under the tool's name (`RH · SCLCR RH · CCMT09T304 C2, uncoated (1691N15)`), and a one-piece tool's hand after its name. The tooling list prints the tool's description once, then the same line with the insert's ANSI code beside its name (`RH turning tool: RH · SCLCR RH · CCMT09T304 C2, uncoated (1691N15, CCMT-32.51)`), so the description need not repeat the holder and insert. A holder or insert not on hand prints its status mark after its own label, there only: an owned holder with an insert to order marks the insert alone. The materials an insert is for are checked (below), not printed. Holder and insert records are read only when a tool names them, and they take no other fields.
 
 `turning_inserts` (`src/prechips/inserts.py`) refuses an insert whose `iso` does not begin with one of its holder's `inserts` seats, an insert material that the turning config does not define, and an operation that cuts with an insert tool when the plan's `turning_material` is undeclared or is not one of the insert's `materials`. A plan changes inserts by naming another tool (one holder, another insert), so each operation names the grade it cuts with.
 
