@@ -110,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
         inputs.extend(plan.shop_files)
         if plan.shop is not None:
             _refuse_shop_toml(args.out, plan.shop)
+        if plan.inventory is not None:
+            _refuse_shop_toml(args.out, plan.inventory)
         if args.profile not in {"pro", "hobby"}:
             inputs.append(Path(args.profile))
         # Turning, milling, drill pecking and turning inserts read the same

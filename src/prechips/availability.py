@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from prechips.checks import CheckError
+from prechips.shop import STATUSES
 
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
@@ -39,7 +40,7 @@ ROWS = {
     "not_received": "Bought, not received",
     "to_make": "To make",
 }
-STATUSES = ("on_hand", *ROWS)
+assert set(STATUSES) == {"on_hand", *ROWS}
 
 
 class InventoryError(ValueError):
@@ -111,7 +112,10 @@ def status(inventory: dict, key: str, *, stock: bool = False) -> str | None:
                 f"inventory: {key!r} is in both {found[0][0]} and {found[1][0]}"
             )
     record = found[0][1] if found else None
-    if not isinstance(record, dict) or "status" not in record:
+    if record is not None and not isinstance(record, dict):
+        where = f"{'stock' if stock else found[0][0]}.{key}"
+        raise InventoryError(f"inventory {where}: expected a table")
+    if record is None or "status" not in record:
         return None
     value = record["status"]
     if value not in STATUSES:
@@ -181,89 +185,107 @@ def derive(
     tool_refs: dict[str, str],
     stock_keys: list[str],
 ) -> dict:
-    """Bind every used item's inventory status into the plan and return
-    ``{"items": [...], "unused": [...], "rows": [[label, text], ...]}``."""
+    """Bind every plan tool's and stock record's inventory status into the
+    plan and return ``{"items": [...], "unused": [...], "rows": [[label,
+    text], ...]}``. Stock keys and the other sections' keys are apart, as the
+    inventory keeps them; a plan tool without a ``ref`` is its own item."""
     tools = {tool["id"]: tool for tool in plan.get("tools", [])}
-    items: dict[str, Item] = {}
+    items: dict[tuple[str, str], Item] = {}
+    statuses: dict[tuple[str, str], str | None] = {}
     used_tools: set[str] = set()
 
-    def item(key: str, label: str | None, kind: str = "tool") -> Item:
-        if key not in items:
-            items[key] = Item(key, label, status(inventory, key, stock=kind == "stock"))
-            items[key].kind = kind
-        elif items[key].label is None:
-            items[key].label = label
-        return items[key]
+    def lookup(space: str, key: str) -> str | None:
+        if (space, key) not in statuses:
+            statuses[space, key] = (
+                None
+                if space == "unkeyed"
+                else status(inventory, key, stock=space == "stock")
+            )
+        return statuses[space, key]
+
+    def item(
+        space: str, key: str, label: str | None, kind: str, plain: str | None = None
+    ) -> Item:
+        """The item under ``key``; ``plain`` names it when two tools that
+        share it (one holder, two inserts) would name it apart."""
+        entry = items.get((space, key))
+        if entry is None:
+            entry = items[space, key] = Item(key, label, lookup(space, key), kind=kind)
+        elif entry.label is None:
+            entry.label = label
+        elif label is not None and entry.label != label and plain is not None:
+            entry.label = plain
+        return entry
 
     def tool_label(tool: dict) -> str:
         return tool.get("name") or tool["description"]
 
-    def use_tool(tool_id: str, number: int) -> None:
+    def use_tool(tool_id: str, number: int, kind: str = "tool") -> None:
         used_tools.add(tool_id)
         tool = tools[tool_id]
         if "insert" in tool:
             holder, insert = tool["holder"], tool["insert"]
+            held = holder.get("name") or holder["description"]
             grade = f" {insert['grade']}" if "grade" in insert else ""
             named = f", {insert['name']}" if "name" in insert else ""
+            cut = f"{insert['iso']}{grade}{named}"
             item(
+                "shop",
                 holder["key"],
-                f"{tool_label(tool)}'s holder ({holder.get('name') or holder['description']})",
+                f"{tool_label(tool)}'s holder ({held})",
+                kind,
+                held,
             ).setups.add(number)
             item(
+                "shop",
                 insert["key"],
-                f"{tool_label(tool)}'s insert ({insert['iso']}{grade}{named})",
+                f"{tool_label(tool)}'s insert ({cut})",
+                kind,
+                f"Insert ({cut})",
             ).setups.add(number)
         elif tool_id in tool_refs:
-            item(tool_refs[tool_id], tool_label(tool)).setups.add(number)
+            item("shop", tool_refs[tool_id], tool_label(tool), kind).setups.add(number)
         else:
-            # A plan's own tool has no inventory key: unrecorded.
-            entry = items.setdefault(
-                f"tool:{tool_id}", Item(tool_id, tool_label(tool), None)
-            )
-            entry.kind = "unkeyed"
-            entry.setups.add(number)
+            item("unkeyed", tool_id, tool_label(tool), "unkeyed").setups.add(number)
 
-    tool_ids = set(tools)
-    by_ref = {ref: tool_id for tool_id, ref in tool_refs.items()}
+    by_ref: dict[str, list[str]] = {}
+    for tool_id, ref in tool_refs.items():
+        by_ref.setdefault(ref, []).append(tool_id)
     setups = plan.get("setups", [])
     for number, setup in enumerate(setups, 1):
-        where = f"setups[{number}]"
-        tables = [(setup, where)] + [
-            (operation, f"{where}.operations[{index}]")
-            for index, operation in enumerate(setup.get("operations", []), 1)
-        ]
-        for table, table_where in tables:
+        for table in (setup, *setup.get("operations", [])):
             if isinstance(table.get("tool"), str) and table["tool"] in tools:
                 use_tool(table["tool"], number)
-            for tool_id in uses(table, table_where, tool_ids):
+            for tool_id in table.get("uses", []):
                 use_tool(tool_id, number)
             for gauge in _gauges(table):
-                if gauge in by_ref:
-                    use_tool(by_ref[gauge], number)
-                else:
-                    item(gauge, None, "gauge").setups.add(number)
+                for tool_id in by_ref.get(gauge, []):
+                    use_tool(tool_id, number, "gauge")
+                if gauge not in by_ref:
+                    item("shop", gauge, None, "gauge").setups.add(number)
     if setups:
         for key, record in zip(stock_keys, plan.get("stock_refs", []), strict=True):
-            item(key, record.get("name") or record["description"], "stock").setups.add(
-                1
-            )
+            label = record.get("name") or record["description"]
+            item("stock", key, label, "stock").setups.add(1)
 
     # The tools table, its holder and insert lines and the stock marks print
     # the inventory's status.
     for tool_id, tool in tools.items():
         if "insert" in tool:
             for part in (tool["holder"], tool["insert"]):
-                found = status(inventory, part["key"])
+                found = lookup("shop", part["key"])
                 if found is not None:
                     part["status"] = found
         elif tool_id in tool_refs:
-            found = status(inventory, tool_refs[tool_id])
+            found = lookup("shop", tool_refs[tool_id])
             if found is not None:
                 tool["status"] = found
-    for key, record in zip(stock_keys, plan.get("stock_refs", []), strict=True):
-        found = status(inventory, key, stock=True)
+    stock = plan.get("stock_refs", [])
+    for index, key in enumerate(stock_keys):
+        found = lookup("stock", key)
         if found is not None:
-            record["status"] = found
+            # A copy: the shop's own record holds no status.
+            stock[index] = stock[index] | {"status": found}
 
     rows = []
     for state, label in ROWS.items():
@@ -302,7 +324,8 @@ def check(plan: LoadedPlan) -> None:
         if entry.label is None and entry.status != "on_hand":
             raise CheckError(
                 f"gauge {entry.key!r} ({where}) is {entry.status.replace('_', ' ')}: "
-                "list it in [[tools]] (ref = the gauge) so the sheet can name it"
+                "list it in [[tools]] (ref = the gauge, with a shop [tools.<gauge>] "
+                "record) so the sheet can name it"
             )
     if derived["unused"]:
         raise CheckError(

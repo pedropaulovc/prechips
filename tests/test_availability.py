@@ -237,3 +237,81 @@ def test_the_cli_prints_each_item(tmp_path, capsys):
     assert listed["demo-tcmt-21-52"]["status"] == "to_order"
     assert listed["demo-tcmt-21-52"]["setups"] == [1, 2]
     assert listed["micrometers"]["kind"] == "gauge"
+
+
+def test_a_stock_key_and_a_tool_key_alike_stay_apart(tmp_path):
+    # [stock.K] and [tools.K] are separate inventory sections: both items stay.
+    plan = _plug(
+        tmp_path,
+        inventory=INVENTORY + '[stock.shaft-blade]\nstatus = "to_order"\n',
+        shop_edit=(
+            "[tools.shaft-ar]",
+            '[stock.shaft-blade]\ndescription = "Brass bar"\n\n[tools.shaft-ar]',
+        ),
+        plan_edit=(
+            'shop = "shop.toml"\n',
+            'shop = "shop.toml"\nstock_refs = ["shaft-blade"]\n',
+        ),
+    )
+    derived = load_plan(plan).data["availability"]
+    kinds = {(item.kind, item.key): item.status for item in derived["items"]}
+    assert kinds[("stock", "shaft-blade")] == "to_order"
+    assert kinds[("tool", "shaft-blade")] == "on_hand"
+
+
+def test_a_record_that_is_not_a_table_refuses(tmp_path):
+    plan = _plug(tmp_path, inventory=INVENTORY + '[gauges]\nradius = "on_hand"\n')
+    plan.write_text(
+        plan.read_text(encoding="utf-8").replace(
+            'gauge = "calipers"', 'gauge = "radius"', 1
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(PlanError, match=r"gauges\.radius: expected a table"):
+        load_plan(plan)
+
+
+def test_two_tools_sharing_a_holder_name_it_plainly(tmp_path):
+    plan = _plug(
+        tmp_path,
+        inventory=INVENTORY.replace(
+            '[tools.demo-ar-holder]\nstatus = "on_hand"',
+            '[tools.demo-ar-holder]\nstatus = "to_order"',
+        ),
+        plan_edit=(
+            '[[tools]]\nid = "centre"\n',
+            (
+                '[[tools]]\nid = "ar-2"\nname = "AR again"\nref = "shaft-ar"\n\n'
+                '[[tools]]\nid = "centre"\n'
+            ),
+        ),
+    )
+    text = plan.read_text(encoding="utf-8")
+    plan.write_text(text.replace('tool = "ar"', 'tool = "ar-2"', 1), encoding="utf-8")
+    to_buy = _rows(plan)["To buy"]
+    assert to_buy.startswith("Setups 1 and 2: ") and "'s holder" not in to_buy, to_buy
+
+
+def test_the_output_may_not_join_the_inventory(tmp_path):
+    plan = _plug(tmp_path)
+    out = tmp_path / "inventory" / "sheet.toml"
+    assert main(["traveler", str(plan), "--out", str(out)]) == 2
+    assert not out.exists()
+
+
+def test_a_this_job_block_of_items_refuses(tmp_path):
+    plan = _plug(
+        tmp_path,
+        plan_edit=(
+            "[[tools]]\n",
+            '[[notes]]\ntitle = "This job"\nitems = ["One plug."]\n\n[[tools]]\n',
+        ),
+    )
+    with pytest.raises(PlanError, match='"This job" block takes the derived'):
+        load_plan(plan)
+
+
+def test_an_empty_sheet_table_refuses(tmp_path):
+    plan = _plug(tmp_path, shop_edit=('inventory = "inventory"\n', ""))
+    with pytest.raises(PlanError, match="shop.sheet: expected project, inventory"):
+        load_plan(plan)
