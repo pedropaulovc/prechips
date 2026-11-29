@@ -234,6 +234,51 @@ def test_instruction_markdown_is_applied_after_escaping(tmp_path):
     assert ".steps {" not in html
 
 
+def test_code_spans_print_in_every_text_field(tmp_path):
+    """Backticks mark G-code and console commands wherever the sheet prints
+    plan text, escaped first; the code style comes only with a code span."""
+    marked = {
+        'note = "Use the drawing\'s limits."': 'note = "Home first (`$H`)."',
+        'stock = "20 × 10 × 40 mm"': 'stock = "`<20>` × 10 × 40 mm"',
+        'description = "6 mm end mill"': 'description = "6 mm end mill, `T1`"',
+        'title = "Face stock"': 'title = "Face stock at `G54`"',
+        'holding = "Vise on parallels"': 'holding = "Vise, `G54` X0 left"',
+        'datum = "Top face; left end"': 'datum = "`G10 L20 P1 Z0` on top"',
+        'inspection = ["Check thickness & squareness."]': (
+            'inspection = ["After `M5`, check."]'
+        ),
+        'feed = "Hand feed, about 50 mm/min"': 'feed = "`F2.0`"',
+        'inspection = "Measure at both ends."': 'inspection = "At `M0`, measure."',
+    }
+    text = PLAN
+    for plain, code in marked.items():
+        text = text.replace(plain, code)
+    text += SECOND_SETUP.replace('"Hole B"', '"`G0 X1 Y2`"')
+    result, out = run_cli(tmp_path, text, "--profile", stock_free_profile(tmp_path))
+    assert result.returncode == 0, result.stderr
+    html = out.read_text(encoding="utf-8")
+    for code in (
+        "$H",
+        "&lt;20&gt;",
+        "T1",
+        "G54",
+        "G10 L20 P1 Z0",
+        "M5",
+        "F2.0",
+        "M0",
+        "G0 X1 Y2",
+    ):
+        assert f"<code>{code}</code>" in html
+    assert "`" not in html.split("</style>", 1)[1]
+    # The heading is a flex row: a marked-up title stays one item.
+    assert "<h2><span>Setup 1 — Face stock at <code>G54</code></span><span" in html
+    assert "code { font-family: " in html
+    assert "print-color-adjust: exact" in html
+    # A sheet without a code span keeps its exact bytes, with no code style.
+    result, out = run_cli(tmp_path, PLAN, "--profile", stock_free_profile(tmp_path))
+    assert "code {" not in out.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     "value,html",
     [
