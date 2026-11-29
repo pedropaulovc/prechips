@@ -169,9 +169,7 @@ def test_operation_steps_render_by_kind_and_profile(tmp_path, detailed):
     html = out.read_text(encoding="utf-8")
     if detailed:
         # A lone step is not a sequence: it prints with no number.
-        assert (
-            '<ul class="steps steps-spaced steps-one"><li class="step-stop">' in html
-        )
+        assert '<ul class="steps steps-spaced steps-one"><li class="step-stop">' in html
         assert "<strong>Stop:</strong> Detailed <strong>stop</strong> line." in html
         assert "Load" not in html
     else:
