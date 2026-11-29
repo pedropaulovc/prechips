@@ -576,6 +576,39 @@ Each operation's tool cell prints the hand, holder and insert under the tool's n
 
 `turning_inserts` (`src/prechips/inserts.py`) refuses an insert whose `iso` does not begin with one of its holder's `inserts` seats, an insert material that the turning config does not define, and an operation that cuts with an insert tool when the plan's `turning_material` is undeclared or is not one of the insert's `materials`. A plan changes inserts by naming another tool (one holder, another insert), so each operation names the grade it cuts with.
 
+### Availability
+
+A shop can hand every status to an inventory: `[sheet] inventory` names a TOML file, or a directory whose `*.toml` files merge as a shop directory's do (a key in two files is refused, naming both), relative to the shop directory (or a shop file's folder).
+
+```toml
+# In the shop:
+[sheet]
+inventory = "../inventory"
+
+# In the inventory, any section; the key is the shop record's:
+[tools.insert-tcmt-21-51-hfp]
+status = "to_order"  # "on_hand", "not_received", "to_order" or "to_make"
+[stock.rod-1018-quarter]
+status = "on_hand"
+```
+
+A stock record takes its status from the inventory's `[stock]` section. A tool, gauge, holder or insert takes it from whichever other section holds its key; a key in two of those sections is refused. With an inventory, every status lives there: a `status` on a plan tool or on any shop record is refused.
+
+Each setup's usage is derived from the plan's structure:
+- a tool an operation names in `tool`, with the holder and insert of an indexable tool;
+- a gauge its `gauge_checks` read (the plan tool whose `ref` is that gauge, where one is);
+- the stock, which the first setup uses;
+- every tool a setup's or operation's `uses` lists: an array of plan tool ids for items the instructions name but no structured field does, such as soft jaws, a pin read by hand, an end mill used only to touch off, or blackening supplies.
+
+The sheet's "This job" notes then end with one row per status of the items not on hand: "To buy" (to order), "Bought, not received" and "To make". Items are grouped by the setups that use them, as `Setups 2–5: AR turning tool's insert (TCMT110204-HFP HTP15, Haas 02-0677); Setup 3: Radius gauges`. Each item is named by its plan tool's name (else its description), stock by its record. A plan with no "This job" block gets one, first. Those rows are derived, so a plan that writes one of those labels itself is refused. The tooling list's and the stock line's status marks come from the same inventory.
+
+The `availability` check (`src/prechips/availability.py`) refuses:
+- an item a setup uses that the inventory does not record, including a plan tool with no `ref`;
+- a plan tool that no setup uses;
+- a gauge not on hand with no plan tool to name it.
+
+Without an inventory it checks nothing. `prechips availability PLAN.toml` prints each used item's key, kind, label, status and setups as JSON, for a consumer's own bill of materials to compare against.
+
 ## Profiles
 
 | Preset | Setup diagrams | Operation instructions | Enforcement |
@@ -593,7 +626,7 @@ features = ["setup_diagrams", "detailed_instructions"]
 enforce = []  # Explicitly skip every check; allow missing diagrams.
 ```
 
-Add `"setup_diagrams"` to `enforce` to require one for every setup; it must also appear in `features`. Add `"stock_fit"` to require CAD and fitting blank dimensions independently of diagrams; add `"turning_deflection"` to enforce the declared longitudinal-turning screen. These and the declared-input keys (`cutting_speeds`, `tool_sizing`, `indexing`, `gauge_capability`, `lathe_holding`, `vise_holding`, `milling_deflection`, `machine_capacity`, `drill_pecking`, `turning_inserts`) are the supported enforcement keys. Feature keys are `setup_diagrams` and `detailed_instructions`: custom profiles must explicitly enable the latter to select detailed operation text or steps (and the spaced step layout), regardless of profile name or diagram selection. Unknown keys are errors.
+Add `"setup_diagrams"` to `enforce` to require one for every setup; it must also appear in `features`. Add `"stock_fit"` to require CAD and fitting blank dimensions independently of diagrams; add `"turning_deflection"` to enforce the declared longitudinal-turning screen. These and the declared-input keys (`cutting_speeds`, `tool_sizing`, `indexing`, `gauge_capability`, `lathe_holding`, `vise_holding`, `milling_deflection`, `machine_capacity`, `drill_pecking`, `turning_inserts`, `availability`) are the supported enforcement keys. Feature keys are `setup_diagrams` and `detailed_instructions`: custom profiles must explicitly enable the latter to select detailed operation text or steps (and the spaced step layout), regardless of profile name or diagram selection. Unknown keys are errors.
 
 ## Shared tools, stock and cutting settings
 
@@ -637,7 +670,7 @@ feed = "0.02 mm/rev"
 
 Tool `name`, `description` and `status` overrides are independent, as are operation `rpm` and `feed` overrides. A referenced setting must match the tool's shared identity and the plan's `material_key`, even when both cutting fields are overridden. These identities are explicit; printed material descriptions are not parsed.
 
-A shop `[tools.<key>]`, `[gauges.<key>]`, `[workholding.<key>]` or `[stock.<key>]` record may record ownership with `status`: `"on_hand"`, `"not_received"`, `"to_order"` or `"to_make"` (a shop-made item not yet made); any other value is refused, and an absent `status` means not recorded. A plan names the stock it needs with `stock_refs`, a nonempty array of `[stock]` keys; it requires `shop`, and unknown or repeated keys are refused. A stock record takes `description` (required), `name` and `status`, nothing else. The plan's `material` and `stock` text stay required and remain what the sheet prints. A tool whose status is not `on_hand` is marked beside its tooling-list entry, **(to order)**, **(not received)** or **(to make)**, and each such referenced stock record adds **(to order: name)**, **(not received: name)** or **(to make: name)** to the stock line (its `description` when it has no `name`). `on_hand` and an unrecorded status print nothing, so those sheets are unchanged. Gauge and workholding status is never printed.
+A shop `[tools.<key>]`, `[gauges.<key>]`, `[workholding.<key>]` or `[stock.<key>]` record may record ownership with `status`: `"on_hand"`, `"not_received"`, `"to_order"` or `"to_make"` (a shop-made item not yet made); any other value is refused, and an absent `status` means not recorded. A shop with an inventory (see Availability) keeps every status there instead. A plan names the stock it needs with `stock_refs`, a nonempty array of `[stock]` keys; it requires `shop`, and unknown or repeated keys are refused. A stock record takes `description` (required), `name` and `status`, nothing else. The plan's `material` and `stock` text stay required and remain what the sheet prints. A tool whose status is not `on_hand` is marked beside its tooling-list entry, **(to order)**, **(not received)** or **(to make)**, and each such referenced stock record adds **(to order: name)**, **(not received: name)** or **(to make: name)** to the stock line (its `description` when it has no `name`). `on_hand` and an unrecorded status print nothing, so those sheets are unchanged. Gauge and workholding status is never printed.
 
 Shared strings are literal. Plan-owned overrides retain CAD/process bindings. Missing references, mismatched identities and invalid selected records fail before output. Inline-only plans remain supported, and no shared input file (each `*.toml` of a shop directory) can be used as the output. This is an authored library, not tool selection; the only calculation is a setting's declared surface speed and feed rate (see [Cutting speeds](#cutting-speeds)).
 

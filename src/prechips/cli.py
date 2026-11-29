@@ -1,6 +1,7 @@
 """Command-line interface for printable travelers."""
 
 import argparse
+import json
 import sys
 import tomllib
 from dataclasses import replace
@@ -69,6 +70,14 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME",
         help="with --placeholder: the shared traveler's file name, printed on it",
     )
+    listing = commands.add_parser(
+        "availability",
+        help=(
+            "print, as JSON, each item a plan's setups use with its inventory "
+            "status and setups (a shop with an inventory)"
+        ),
+    )
+    listing.add_argument("plan", type=Path, metavar="PLAN.toml")
     standing = commands.add_parser(
         "standing",
         help="render a shop's [standing] instructions page as printable HTML",
@@ -78,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "standing":
         return _standing(args.shop, args.out)
+    if args.command == "availability":
+        return _availability(args.plan)
     try:
         if args.shared_file is not None and args.placeholder is None:
             raise PlanError("--shared-file: requires --placeholder")
@@ -165,6 +176,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"prechips: {error}", file=sys.stderr)
         return 2
     print(f"Wrote {args.out}")
+    return 0
+
+
+def _availability(path: Path) -> int:
+    try:
+        derived = load_plan(path).data.get("availability")
+        if derived is None:
+            raise PlanError("availability: the plan's shop names no [sheet] inventory")
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError, PlanError) as error:
+        print(f"prechips: {error}", file=sys.stderr)
+        return 2
+    items = [
+        {
+            "key": item.key,
+            "kind": item.kind,
+            "label": item.label,
+            "status": item.status,
+            "setups": sorted(item.setups),
+        }
+        for item in derived["items"]
+    ]
+    print(json.dumps({"items": items, "unused": derived["unused"]}, indent=1))
     return 0
 
 

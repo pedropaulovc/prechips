@@ -12,7 +12,7 @@ from math import floor, isfinite
 from pathlib import Path
 from xml.etree import ElementTree
 
-from prechips import indexing, milling, palette, speeds
+from prechips import availability, indexing, milling, palette, speeds
 from prechips.cad import Agreed, CadData, CadError, bind_data, bind_text, load_cad
 from prechips.checks import CheckError, positive_mm
 from prechips.checks import fields as check_fields
@@ -230,8 +230,60 @@ def _project(shop: dict) -> str:
         return ""
     if not isinstance(sheet, dict):
         raise PlanError("shop.sheet: expected a table")
-    _keys(sheet, {"project"}, "shop.sheet")
-    return _text(sheet, "project", "shop.sheet")
+    _keys(sheet, {"project", "inventory"}, "shop.sheet")
+    return _text(sheet, "project", "shop.sheet", optional=True) or ""
+
+
+def _derive_availability(
+    plan: dict, inventory: dict, tool_refs: dict[str, str], stock_keys: list[str]
+) -> None:
+    """Bind the inventory's statuses and add the derived availability rows to
+    the sheet's "This job" notes (a new first block if it has none)."""
+    labels = set(availability.ROWS.values())
+    for index, block in enumerate(plan.get("notes", []), 1):
+        for label, _ in block.get("rows", []):
+            if label in labels:
+                raise PlanError(
+                    f"notes[{index}].rows: {label!r} is derived from the inventory; "
+                    "the plan does not write it"
+                )
+    try:
+        derived = availability.derive(plan, inventory, tool_refs, stock_keys)
+    except availability.InventoryError as error:
+        raise PlanError(str(error)) from error
+    plan["availability"] = derived
+    if not derived["rows"]:
+        return
+    notes = plan.setdefault("notes", [])
+    for index, block in enumerate(notes):
+        if block.get("title") == "This job" and "rows" in block:
+            notes[index] = block | {"rows": [*block["rows"], *derived["rows"]]}
+            return
+    notes.insert(0, {"title": "This job", "rows": derived["rows"]})
+
+
+def _inventory(shop: dict, shop_path: Path) -> tuple[dict | None, list[Path]]:
+    """The inventory the shop's ``[sheet] inventory`` names (a path relative to
+    the shop directory, or to a shop file's folder), and its files."""
+    sheet = shop.get("sheet")
+    if not isinstance(sheet, dict) or "inventory" not in sheet:
+        return None, []
+    base = shop_path if shop_path.is_dir() else shop_path.parent
+    path = (base / _text(sheet, "inventory", "shop.sheet")).resolve()
+    try:
+        inventory, files = availability.load_inventory(path)
+    except availability.InventoryError as error:
+        raise PlanError(str(error)) from error
+    # One status per item, in the inventory: no shop record states its own.
+    for section, records in shop.items():
+        if isinstance(records, dict):
+            for key, record in records.items():
+                if isinstance(record, dict) and "status" in record:
+                    raise PlanError(
+                        f"shop.{section}.{key}.status: the inventory "
+                        f"({path.name}) holds every status"
+                    )
+    return inventory, files
 
 
 @cache
@@ -745,10 +797,13 @@ def load_plan(path: Path) -> LoadedPlan:
     shop_path = None
     shop = {}
     shop_files = []
+    inventory = None
     if "shop" in plan:
         shop_path = (path.parent / _text(plan, "shop", "plan")).resolve()
         shop, shop_files = load_shop(shop_path)
         _project(shop)
+        inventory, inventory_files = _inventory(shop, shop_path)
+        shop_files = [*shop_files, *inventory_files]
         plan.pop("shop")
     material_key = _text(plan, "material_key", "plan", optional=True)
     plan.pop("material_key", None)
@@ -787,6 +842,7 @@ def load_plan(path: Path) -> LoadedPlan:
         if shop_path is None:
             raise PlanError("plan.stock_refs: requires plan.shop")
         stock = []
+        stock_keys = list(refs)
         for index, ref in enumerate(refs, 1):
             where = f"stock_refs[{index}]"
             if ref in refs[: index - 1]:
@@ -824,6 +880,8 @@ def load_plan(path: Path) -> LoadedPlan:
             where,
         )
         tool_id = _text(tool, "id", where)
+        if inventory is not None and "status" in tool:
+            raise PlanError(f"{where}.status: the shop's inventory holds every status")
         if "number" in tool:
             number = tool["number"]
             if type(number) is not int or number < 1:
@@ -1042,6 +1100,16 @@ def load_plan(path: Path) -> LoadedPlan:
                     raise PlanError(
                         f"{table_where}.rows: expected nonempty rows matching the columns"
                     )
+    tool_ids = {tool["id"] for tool in plan.get("tools", [])}
+    for index, setup in enumerate(plan.get("setups", []), 1):
+        where = f"setups[{index}]"
+        availability.uses(setup, where, tool_ids)
+        for op_index, operation in enumerate(setup.get("operations", []), 1):
+            availability.uses(operation, f"{where}.operations[{op_index}]", tool_ids)
+    if inventory is not None:
+        _derive_availability(
+            plan, inventory, tool_refs, stock_keys if "stock_refs" in plan else []
+        )
     return LoadedPlan(
         plan,
         path.resolve(),
