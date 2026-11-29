@@ -279,6 +279,22 @@ def test_a_placeholder_points_one_part_to_the_shared_traveler(tmp_path):
     assert pro.read_text(encoding="utf-8") == html
 
 
+def test_a_placeholder_prints_code_spans_with_their_style(tmp_path):
+    plan = _copy(
+        tmp_path,
+        DEMO,
+        ('material = "1018 cold-finished', 'material = "`1018` cold-finished'),
+        ('title = "Fronts: outside face', 'title = "Fronts: `G54` outside face'),
+    )
+    out = tmp_path / "front.html"
+    result = _cli(plan, out, "pro", "--placeholder", "front")
+    assert result.returncode == 0, result.stderr
+    html = out.read_text(encoding="utf-8")
+    assert "<strong><code>1018</code> cold-finished" in html
+    assert "Setup 7 — Fronts: <code>G54</code> outside face" in html
+    assert "code { font-family: " in html
+
+
 def test_a_placeholder_is_refused_with_its_traveler(tmp_path):
     # Not a part of the family; not a family; a plan that refuses.
     out = tmp_path / "x.html"

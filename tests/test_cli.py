@@ -270,6 +270,8 @@ def test_code_spans_print_in_every_text_field(tmp_path):
     ):
         assert f"<code>{code}</code>" in html
     assert "`" not in html.split("</style>", 1)[1]
+    # The heading is a flex row: a marked-up title stays one item.
+    assert "<h2><span>Setup 1 — Face stock at <code>G54</code></span><span" in html
     assert "code { font-family: " in html
     assert "print-color-adjust: exact" in html
     # A sheet without a code span keeps its exact bytes, with no code style.

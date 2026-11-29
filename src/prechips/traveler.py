@@ -1509,8 +1509,9 @@ def render_placeholder(
         f'<td class="text">{_html(", ".join(setup.get("programs", [])) or "none")}</td></tr>'
         for number, setup in setups_serving(loaded, part)
     ]
-    # A setup title with a code span takes the code style.
-    code = RICH_CSS if any("<code>" in row for row in rows) else ""
+    material = _inline(plan["material"])
+    # A setup title or the material with a code span takes the code style.
+    code = RICH_CSS if any("<code>" in text for text in [material, *rows]) else ""
     lines = [
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',
@@ -1519,7 +1520,7 @@ def render_placeholder(
         f"<h1>{_html(name(part))}</h1>",
         '<div class="meta">',
         f"<p>{_html(plan['revision'])}</p>",
-        f"<p><strong>{_html(plan['material'])}.</strong></p>",
+        f"<p><strong>{material}.</strong></p>",
         "</div>",
         (
             '<p class="text">This part has no traveler of its own. It is made on the '
@@ -1639,9 +1640,15 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
     pictures_on = "setup_diagrams" in profile.features
     operation_number = 0
     for setup_number, setup in enumerate(plan["setups"], 1):
+        # The heading is a flex row: a title with markup is one item, its
+        # elements kept off the row in a span; a plain title keeps its bytes.
+        title = _inline(setup["title"])
+        if title != _html(setup["title"]):
+            title = f"<span>Setup {setup_number} — {title}</span>"
+        else:
+            title = f"Setup {setup_number} — {title}"
         heading = (
-            f"<h2>Setup {setup_number} — {_inline(setup['title'])}"
-            f'<span class="machine">{_html(setup["machine"])}</span></h2>'
+            f'<h2>{title}<span class="machine">{_html(setup["machine"])}</span></h2>'
         )
         index = indexing.setting(
             loaded, setup, f"setup {setup_number} ({setup['title']})"
