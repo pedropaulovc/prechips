@@ -1073,6 +1073,7 @@ code { font-family: """
     + """; font-size: 0.95em; }
 .steps { margin: 0; padding-left: 0.22in; white-space: pre-wrap; }
 .steps-spaced > li + li { margin-top: 0.04in; }
+.steps-one { list-style: none; padding-left: 0; }
 .step-check, .step-stop { padding-left: 0.05in; }
 .step-check { border-left: 1px solid var(--ink); }
 .step-stop { border-left: 3px solid var(--ink); font-weight: bold; }
@@ -1183,7 +1184,8 @@ class StepLayout(Enum):
 
 
 def _steps_html(steps: list[dict], layout: StepLayout) -> str:
-    """Numbered steps; check and stop lines carry a label, rule and weight."""
+    """Numbered steps; check and stop lines carry a label, rule and weight.
+    A lone step is not a sequence, so it prints with no number."""
     rows = []
     for step in steps:
         text = _inline(step["text"])
@@ -1194,6 +1196,8 @@ def _steps_html(steps: list[dict], layout: StepLayout) -> str:
         rows.append(
             f'<li class="step-{step["kind"]}"><strong>{label}</strong> {text}</li>'
         )
+    if len(rows) == 1:
+        return f'<ul class="{layout.value} steps-one">' + rows[0] + "</ul>"
     return f'<ol class="{layout.value}">' + "".join(rows) + "</ol>"
 
 
