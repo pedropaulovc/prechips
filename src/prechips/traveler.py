@@ -222,8 +222,10 @@ def _running(top_left: str, top_right: str, bottom_left: str) -> str:
 
 
 def _identity(loaded: "LoadedPlan", part: str | None = None) -> str:
-    """Each part's slug and drawing number, then the revision, from the feature
-    manifests; the plan's own part and revision lines without CAD data."""
+    """Each part's slug and drawing number, set apart by a middle dot, then
+    the revision, from the feature manifests; the plan's own part and revision
+    lines without CAD data. Parts are separated by commas, so a family's
+    slug and number still read as one pair."""
     plan = loaded.data
     if part is not None:
         cads = [loaded.parts[part][0]]
@@ -238,11 +240,11 @@ def _identity(loaded: "LoadedPlan", part: str | None = None) -> str:
         return f"{plan['part']} · REV {plan['revision']}"
     revisions = dict.fromkeys(v["revision"] for v in values)
     if len(revisions) == 1:
-        parts = " · ".join(f"{v['part']} {v['drawing_number']}" for v in values)
+        parts = ", ".join(f"{v['part']} · {v['drawing_number']}" for v in values)
         return f"{parts} · REV {next(iter(revisions))}"
     # Parts at different revisions: each carries its own.
-    return " · ".join(
-        f"{v['part']} {v['drawing_number']} REV {v['revision']}" for v in values
+    return ", ".join(
+        f"{v['part']} · {v['drawing_number']} · REV {v['revision']}" for v in values
     )
 
 
