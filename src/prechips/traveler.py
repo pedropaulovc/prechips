@@ -1428,43 +1428,36 @@ def _tool_number(tool: dict) -> str:
     return f"T{tool['number']} " if "number" in tool else ""
 
 
-def _labelled(record: dict) -> str:
-    """A holder or insert's own name (else description), and its status mark."""
+def _mark_html(record: dict) -> str:
+    """`` <strong>(to order)</strong>`` for a record not on hand, else nothing."""
     mark = _status_mark(record)
-    status = f" <strong>({mark})</strong>" if mark else ""
-    return f"{_inline(record.get('name') or record['description'])}{status}"
+    return f" <strong>({mark})</strong>" if mark else ""
 
 
-def _insert_label(insert: dict) -> str:
-    """``CCMT09T304 C2, uncoated``: ISO designation, grade and coating."""
-    grade = f" {insert['grade']}" if "grade" in insert else ""
-    return _html(f"{insert['iso']}{grade}, {insert['coating']}")
-
-
-def _turning_line(tool: dict) -> str:
-    """An insert tool's hand, holder and insert, for its operations' tool
-    cell: ``RH · SCLCR holder · CCMT09T304 C2, uncoated (1691N15)``."""
+def _turning_line(tool: dict, *, listed: bool = False) -> str:
+    """An insert tool's hand, holder and insert: ``RH · SCLCR RH ·
+    CCMT09T304 C2, uncoated (1691N15)`` in its operations' tool cell. The
+    tooling list (``listed``) adds the insert's ANSI code beside its name and
+    each part's status mark, so a missing insert is marked and an owned
+    holder is not."""
     holder, insert = tool["holder"], tool["insert"]
-    name = f" ({_inline(insert['name'])})" if "name" in insert else ""
-    return (
+    labels = [_inline(insert["name"])] if "name" in insert else []
+    if listed and "ansi" in insert:
+        labels.append(_html(insert["ansi"]))
+    named = f" ({', '.join(labels)})" if labels else ""
+    grade = f" {insert['grade']}" if "grade" in insert else ""
+    line = (
         f"{HANDS[holder['hand']]} · {_inline(holder.get('name') or holder['description'])}"
-        f" · {_insert_label(insert)}{name}"
+        f"{_mark_html(holder) if listed else ''}"
+        f" · {_html(insert['iso'] + grade + ', ' + insert['coating'])}{named}"
     )
+    return f"{line}{_mark_html(insert)}" if listed else line
 
 
 def _tool_html(tool: dict) -> str:
-    mark = _status_mark(tool)
-    status = f" <strong>({mark})</strong>" if mark else ""
-    text = f"{_tool_number(tool)}{_inline(tool['description'])}{status}"
+    text = f"{_tool_number(tool)}{_inline(tool['description'])}{_mark_html(tool)}"
     if "insert" in tool:
-        insert = tool["insert"]
-        materials = ", ".join(name.replace("_", " ") for name in insert["materials"])
-        ansi = f" ({_html(insert['ansi'])})" if "ansi" in insert else ""
-        return (
-            f"{text}: {HANDS[tool['holder']['hand']]} holder "
-            f"{_labelled(tool['holder'])}; insert {_labelled(insert)}, "
-            f"{_insert_label(insert)}{ansi}, for {_html(materials)}"
-        )
+        return f"{text}: {_turning_line(tool, listed=True)}"
     if "hand" in tool:
         return f"{text} ({HANDS[tool['hand']]})"
     return text

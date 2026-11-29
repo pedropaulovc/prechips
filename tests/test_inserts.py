@@ -36,7 +36,12 @@ def test_the_tool_cell_names_hand_holder_and_insert():
     html = render_traveler(load_plan(PLUG))
     assert '<div class="text tool-insert">RH · AR · TCMT110208, uncoated</div>' in html
     assert '<div class="text tool">Blade · neutral</div>' in html
-    assert "(TCMT-21.52), for steel 1018, steel o1, brass" in html
+    # The tooling list says it once: the tool, then hand, holder and insert.
+    assert (
+        "AR carbide turning/facing tool: RH · AR · TCMT110208, uncoated (TCMT-21.52)"
+        in html
+    )
+    assert " holder " not in html and "for steel" not in html
     checks.run("turning_inserts", load_plan(PLUG), CONFIG)
 
 
@@ -109,6 +114,8 @@ def test_a_broken_shared_turning_field_refuses_though_the_plan_overrides_it(tmp_
 
 
 def test_status_marks_print_in_the_tooling_list_only(tmp_path):
+    """An owned holder with an insert to order: the list marks the insert
+    alone; the operation cell prints no mark."""
     plan = _copy(
         tmp_path,
         shop_edit=(
@@ -118,4 +125,24 @@ def test_status_marks_print_in_the_tooling_list_only(tmp_path):
     )
     html = render_traveler(load_plan(plan))
     assert "RH · AR · TCMT110208, uncoated (T-52)</div>" in html
-    assert "insert T-52 <strong>(to order)</strong>, TCMT110208, uncoated" in html
+    assert (
+        "AR carbide turning/facing tool: RH · AR · TCMT110208, uncoated"
+        " (T-52, TCMT-21.52) <strong>(to order)</strong>"
+    ) in html
+    assert "tool <strong>" not in html and "AR <strong>" not in html
+
+
+def test_a_holder_not_on_hand_is_marked_after_its_own_label(tmp_path):
+    plan = _copy(
+        tmp_path,
+        shop_edit=(
+            'inserts = ["TCMT1102"]\n',
+            'inserts = ["TCMT1102"]\nstatus = "not_received"\n',
+        ),
+    )
+    html = render_traveler(load_plan(plan))
+    assert (
+        "AR carbide turning/facing tool: RH · AR <strong>(not received)</strong>"
+        " · TCMT110208, uncoated (TCMT-21.52)</td>"
+    ) in html
+    assert '<div class="text tool-insert">RH · AR · TCMT110208, uncoated</div>' in html
