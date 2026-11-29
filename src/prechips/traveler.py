@@ -84,31 +84,30 @@ _INSERT_FIELDS = {
 }
 
 
-def _names(table: dict, key: str, where: str) -> None:
-    value = table.get(key)
-    if (
-        not isinstance(value, list)
-        or not value
-        or any(not isinstance(item, str) or not item.strip() for item in value)
-    ):
-        raise PlanError(f"{where}.{key}: expected a nonempty array of strings")
+def _turning_form(table: dict, where: str) -> None:
+    """A one-piece tool states a valid ``hand``; an insert tool names both
+    ``holder`` and ``insert`` and takes its hand from the holder."""
+    if "holder" not in table and "insert" not in table:
+        _choice(table, "hand", set(HANDS), where)
+        return
+    for key in ("holder", "insert"):
+        if key not in table:
+            raise PlanError(f"{where}.{key}: a holder and its insert go together")
+        _text(table, key, where)
+    if "hand" in table:
+        raise PlanError(f"{where}.hand: an insert tool takes its holder's hand")
 
 
 def _turning(tool: dict, shop: dict, shop_path, where: str) -> None:
     """Resolve a turning tool's ``holder`` and ``insert`` shop records in
     place; a one-piece tool states only its ``hand``."""
-    if "holder" not in tool and "insert" not in tool:
-        _choice(tool, "hand", set(HANDS), where)
+    _turning_form(tool, where)
+    if "holder" not in tool:
         return
-    for key in ("holder", "insert"):
-        if key not in tool:
-            raise PlanError(f"{where}.{key}: a holder and its insert go together")
-    if "hand" in tool:
-        raise PlanError(f"{where}.hand: an insert tool takes its holder's hand")
     if shop_path is None:
         raise PlanError(f"{where}.holder: requires plan.shop")
     for key, allowed in (("holder", _HOLDER_FIELDS), ("insert", _INSERT_FIELDS)):
-        ref = _text(tool, key, where)
+        ref = tool[key]
         record = _shop_record(shop, "tools", ref, f"{where}.{key}")
         record_where = f"shop.tools.{ref}"
         _keys(record, allowed, record_where)
@@ -116,16 +115,14 @@ def _turning(tool: dict, shop: dict, shop_path, where: str) -> None:
         _text(record, "name", record_where, optional=True)
         _choice(record, "status", set(STATUSES), record_where)
         if key == "holder":
-            if "hand" not in record:
-                raise PlanError(f"{record_where}.hand: expected right, left or neutral")
-            _choice(record, "hand", set(HANDS), record_where)
-            _names(record, "inserts", record_where)
+            _choice(record, "hand", set(HANDS), record_where, optional=False)
+            _names(record, "inserts", record_where, optional=False)
         else:
             for field_name in ("iso", "coating"):
                 _text(record, field_name, record_where)
             for field_name in ("ansi", "grade"):
                 _text(record, field_name, record_where, optional=True)
-            _names(record, "materials", record_where)
+            _names(record, "materials", record_where, optional=False)
         tool[key] = {"key": ref, **record}
 
 
@@ -320,11 +317,11 @@ def _cutting_settings(table: dict, where: str) -> None:
             raise PlanError(f"{where}.rpm: expected a positive integer")
 
 
-def _names(table: dict, key: str, where: str) -> None:
-    """An optional nonempty array of distinct nonempty strings."""
-    if key not in table:
+def _names(table: dict, key: str, where: str, *, optional: bool = True) -> None:
+    """A nonempty array of distinct nonempty strings, optional by default."""
+    if optional and key not in table:
         return
-    names = table[key]
+    names = table.get(key)
     if (
         not isinstance(names, list)
         or not names
@@ -334,9 +331,13 @@ def _names(table: dict, key: str, where: str) -> None:
         raise PlanError(f"{where}.{key}: expected a nonempty array of distinct names")
 
 
-def _choice(table: dict, key: str, choices: set[str], where: str) -> None:
-    if key in table and (not isinstance(table[key], str) or table[key] not in choices):
-        raise PlanError(f"{where}.{key}: expected {' or '.join(sorted(choices))}")
+def _choice(
+    table: dict, key: str, choices: set[str], where: str, *, optional: bool = True
+) -> None:
+    value = table.get(key)
+    if (optional and key not in table) or (isinstance(value, str) and value in choices):
+        return
+    raise PlanError(f"{where}.{key}: expected {' or '.join(sorted(choices))}")
 
 
 STEP_KINDS = {"action", "check", "stop"}
@@ -849,6 +850,7 @@ def load_plan(path: Path) -> LoadedPlan:
             _choice(shared, "status", set(STATUSES), shared_where)
             _text(shared, "description", shared_where)
             _text(shared, "name", shared_where, optional=True)
+            _turning_form(shared, shared_where)
             for key in shared:
                 if key not in tool:
                     tool[key] = shared[key]
@@ -1437,10 +1439,10 @@ def _insert_label(insert: dict) -> str:
 def _turning_line(tool: dict) -> str:
     """An insert tool's hand, holder and insert, for its operations' tool
     cell: ``RH · SCLCR holder · CCMT09T304 C2, uncoated (1691N15)``."""
-    insert = tool["insert"]
-    name = f" ({_labelled(insert)})" if "name" in insert else ""
+    holder, insert = tool["holder"], tool["insert"]
+    name = f" ({_html(insert['name'])})" if "name" in insert else ""
     return (
-        f"{HANDS[tool['holder']['hand']]} · {_labelled(tool['holder'])}"
+        f"{HANDS[holder['hand']]} · {_html(holder.get('name') or holder['description'])}"
         f" · {_insert_label(insert)}{name}"
     )
 

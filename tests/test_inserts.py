@@ -84,9 +84,38 @@ def test_an_insert_tool_needs_the_turning_material(tmp_path):
             "an insert tool takes its holder's hand",
         ),
         (('hand = "right"\n', 'hand = "up"\n'), "expected left or neutral or right"),
+        (('hand = "right"\n', ""), r"demo-ar-holder\.hand: expected left or neutral"),
+        (('inserts = ["TCMT1102"]\n', ""), r"demo-ar-holder\.inserts: expected"),
+        (
+            ('materials = ["steel_1018", "steel_o1", "brass"]\n', ""),
+            r"demo-tcmt-21-52\.materials: expected",
+        ),
         (('coating = "uncoated"\n', ""), "coating: expected a nonempty string"),
     ],
 )
 def test_malformed_turning_records_refuse(tmp_path, edit, message):
     with pytest.raises(PlanError, match=message):
         load_plan(_copy(tmp_path, shop_edit=edit))
+
+
+def test_a_broken_shared_turning_field_refuses_though_the_plan_overrides_it(tmp_path):
+    plan = _copy(
+        tmp_path,
+        shop_edit=('hand = "neutral"\n', 'hand = "up"\n'),
+        plan_edit=('ref = "shaft-blade"\n', 'ref = "shaft-blade"\nhand = "neutral"\n'),
+    )
+    with pytest.raises(PlanError, match=r"shop\.tools\.shaft-blade\.hand"):
+        load_plan(plan)
+
+
+def test_status_marks_print_in_the_tooling_list_only(tmp_path):
+    plan = _copy(
+        tmp_path,
+        shop_edit=(
+            'coating = "uncoated"\n',
+            'coating = "uncoated"\nname = "T-52"\nstatus = "to_order"\n',
+        ),
+    )
+    html = render_traveler(load_plan(plan))
+    assert "RH · AR · TCMT110208, uncoated (T-52)</div>" in html
+    assert "insert T-52 <strong>(to order)</strong>, TCMT110208, uncoated" in html

@@ -52,8 +52,8 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         metavar="FILE.toml",
         help=(
-            "override turning, milling, drilling and drill-pecking coefficients and limits "
-            "(partial TOML config)"
+            "override turning, milling, drilling and drill-pecking coefficients and limits, "
+            "and the materials turning inserts are checked against (partial TOML config)"
         ),
     )
     traveler.add_argument(
@@ -101,7 +101,8 @@ def main(argv: list[str] | None = None) -> int:
             _refuse_shop_toml(args.out, plan.shop)
         if args.profile not in {"pro", "hobby"}:
             inputs.append(Path(args.profile))
-        # Turning, milling and drill pecking read the same packaged/override file.
+        # Turning, milling, drill pecking and turning inserts read the same
+        # packaged/override file.
         readers = [
             name
             for name in ("turning_deflection", *checks.CHECKS)
