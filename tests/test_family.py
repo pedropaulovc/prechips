@@ -68,7 +68,7 @@ def test_the_page_header_names_each_part_and_its_revision(tmp_path):
     # manifests; parts at different revisions each print their own.
     header = '@top-right {{ content: "{}";'
     html = render_traveler(load_plan(DEMO))
-    same = "clamp-front · DEMO-CLAMP-FRONT · clamp-back · DEMO-CLAMP-BACK · REV v51"
+    same = "clamp-front · DEMO-CLAMP-FRONT, clamp-back · DEMO-CLAMP-BACK · REV v51"
     assert header.format(same) in html
     back = (DEMO.parent / "cad/clamp-back-v51.toml").read_text(encoding="utf-8")
     manifest = tmp_path / "clamp-back-v52.toml"
@@ -81,9 +81,7 @@ def test_the_page_header_names_each_part_and_its_revision(tmp_path):
         (f"{DEMO.parent.as_posix()}/cad/clamp-back-v51.toml", manifest.as_posix()),
         ('revision = "{{cad.revision}}"', 'revision = "mixed"'),
     )
-    mixed = (
-        "clamp-front · DEMO-CLAMP-FRONT REV v51 · clamp-back · DEMO-CLAMP-BACK REV v52"
-    )
+    mixed = "clamp-front · DEMO-CLAMP-FRONT · REV v51, clamp-back · DEMO-CLAMP-BACK · REV v52"
     assert header.format(mixed) in render_traveler(load_plan(plan))
 
 
