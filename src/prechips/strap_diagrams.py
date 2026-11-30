@@ -242,8 +242,8 @@ def _outline_plan(
     groups["part-kept"].append(_el("path", d=_path(inner)))
     (x, y), _ = _hub(plan, values)
     flange = _param(parameters, "bushing_flange_dia_mm") * plan.scale / 2
-    # Screw, washer and plug are hardware, not a clamp in the key's sense;
-    # drawn with the holes so they lie over the strap.
+    # Screw and washer are hardware, not a clamp in the key's sense; drawn
+    # with the holes so they lie over the strap.
     groups["holes"].append(
         _el("circle", cx=x, cy=y, r=flange, **{"class": "part-rest"})
     )
@@ -261,7 +261,7 @@ def _outline_plan(
             (slot + plan.front) / 2,
             ["tape under the whole blank,", "no edge clamps"],
         ),
-        (x, y, ["screw, washer and plug", "in the hub hole"]),
+        (x, y, ["screw and washer", "at the hub hole"]),
         (
             tip,
             plan.y0 - plan.fence * plan.scale / 2,
