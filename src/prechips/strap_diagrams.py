@@ -209,36 +209,35 @@ def _faces(
         _line(start + radius + 4, middle, plan.px(plan.length) - 8, middle)
     )
     _label(groups, plan.px(plan.length / 2), middle - 8, "cutter path", "middle")
-    items = [
-        (
-            plan.px(plan.clamps[0]),
-            plan.front + _CLAMP,
-            ["edge clamps at X {{cad.clamp_stations_in}},", "tops below the cut"],
-        ),
-        (
-            plan.px(plan.length * 0.7),
-            plan.front,
-            [
-                "blank {{process.blank_length_in:g}} × {{process.blank_width_in:g}},",
-                "full face cut",
-            ],
-        ),
-    ]
+    blank = (plan.px(plan.length * 0.7), plan.front)
     if step == "rough":
-        # The first plate picture names the vise and its parallels once.
+        # The first plate picture names the fixture, the vise and its
+        # parallels once; later ones label only what changes.
         jaw_end = (plan.px(plan.plate[0]) + plan.px(plan.plate[1])) / 2 + (
             _param(parameters, "vise_jaw_width_mm") * plan.scale / 2
         )
-        items.append(
+        items = [
+            (
+                plan.px(plan.clamps[0]),
+                plan.front + _CLAMP,
+                ["edge clamps at X {{cad.clamp_stations_in}},", "tops below the cut"],
+            ),
+            (
+                *blank,
+                [
+                    "blank {{process.blank_length_in:g}} × {{process.blank_width_in:g}},",
+                    "full face cut",
+                ],
+            ),
             (
                 jaw_end - 12,
                 bottom - _JAW / 2,
-                [
-                    "vise jaws,",
-                    "{{process.parallel_height_mm:in.2f}} in parallels",
-                ],
-            )
-        )
+                ["vise jaws,", "{{process.parallel_height_mm:in.2f}} in parallels"],
+            ),
+        ]
+    else:
+        face = "face 1 up" if step == "finish" else "face 2 up"
+        items = [(*blank, [f"blank reseated, {face},", "full face cut"])]
     if step == "hub":
         (x, y), radius = _hub(plan, values)
         groups["holes"].append(_el("circle", cx=x, cy=y, r=radius))
