@@ -25,7 +25,7 @@ _BALANCE = ("twin_part", "spacer")
 # which case the hold's sizes and faces are the plate's.
 _GRIPS = ("part", "plate")
 # What a machined fixed-jaw face's square rests on when the moving jaw bears
-# flat on an unmachined face: the stock as bought, with the stated reason the
+# flat on an as-bought face: the stock as bought, with the stated reason the
 # cut need not be square to that face beyond what the stock holds.
 _SQUARE_BASES = ("stock",)
 _FIELDS = {"vise", "overhang_mm", *_POSITIVE, *_NON_NEGATIVE, *_CHOICES}
