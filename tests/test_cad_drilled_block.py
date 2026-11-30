@@ -349,6 +349,12 @@ def test_a_through_hole_clear_of_a_hex_necks_flats_leaves_at_the_collar(tmp_path
             _CONE_NECK.replace('["dia"]', "[]").replace("[11.9, 12.4]", "[12.4, 11.9]"),
             "neck.dia: reversed band",
         ),
+        (
+            _PIN,
+            _CROSS,
+            _CONE_NECK.replace("[11.9, 12.4]", "[10.8, 12.4]"),
+            "neck.dia: its least is not over the small end",
+        ),
         # A neck off the pin hole's axis line never ends it: it runs on and is
         # walled by that neck as by any parallel outside along its run.
         (

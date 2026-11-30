@@ -434,6 +434,8 @@ def _cone(name: str, feature: dict, shape: _Shape, values: dict) -> None:
         low, high = (_number(item, f"{name}.dia") for item in band)
         if low > high:
             raise CadError(f"{name}.dia: reversed band")
+        if low <= small:
+            raise CadError(f"{name}.dia: its least is not over the small end")
         large_most = max(large, high)
     shape.cylinders[name] = (index, (span[0], span[1]), small, large_most / 2)
     _bind(
