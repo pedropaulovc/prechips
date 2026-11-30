@@ -5,7 +5,7 @@ and gauge facts, and only records a plan actually references are validated.
 """
 
 from itertools import pairwise
-from math import isfinite
+from math import isclose, isfinite
 
 from prechips.checks import CheckError
 
@@ -100,14 +100,17 @@ def _feed_chart(value: object, where: str) -> list[dict]:
             "setting",
         }:
             raise CheckError(f"{row_where}: expected motion, feed_mm_rev and setting")
+        motion = _MOTION(row["motion"], f"{row_where}.motion")
+        feed = _positive(row["feed_mm_rev"], f"{row_where}.feed_mm_rev")
+        if any(
+            other["motion"] == motion and isclose(other["feed_mm_rev"], feed)
+            for other in rows
+        ):
+            raise CheckError(f"{row_where}: a second {motion} row at {feed:g} mm/rev")
         rows.append(
             {
-                "motion": _choice("longitudinal", "cross")(
-                    row["motion"], f"{row_where}.motion"
-                ),
-                "feed_mm_rev": _positive(
-                    row["feed_mm_rev"], f"{row_where}.feed_mm_rev"
-                ),
+                "motion": motion,
+                "feed_mm_rev": feed,
                 "setting": _text(row["setting"], f"{row_where}.setting"),
             }
         )
@@ -121,6 +124,10 @@ def _choice(*choices: str):
         return value
 
     return validate
+
+
+# A lathe's power-feed motions: along the bed, or across it.
+_MOTION = _choice("longitudinal", "cross")
 
 
 # Ownership of a shop item: tools, gauges, workholding and stock may record it
@@ -193,6 +200,9 @@ def record(shop: dict, section: str, key: object, where: str) -> dict:
         raise CheckError(
             f"{name}.rpm_range_settings: expected one per rpm_ranges entry"
         )
+    charted = {"feed_chart", "feed_chart_fallback"} & result.keys()
+    if charted and result.get("kind") != "lathe":
+        raise CheckError(f'{name}.{min(charted)}: requires kind = "lathe"')
     result["where"] = name
     return result
 

@@ -96,6 +96,8 @@ def per_rev_feed(
             f"{op_where}.power_feed: requires the setup machine's feed_chart "
             "or feed_chart_fallback"
         )
+    if not isinstance(motion, str) or motion not in FEED_MOTIONS:
+        raise CheckError(f"{op_where}.power_feed: expected longitudinal or cross")
     label = FEED_MOTIONS[motion]
     rows = [row for row in machine.get("feed_chart", []) if row["motion"] == motion]
     if not rows:
@@ -109,9 +111,11 @@ def per_rev_feed(
         row for row in rows if row["feed_mm_rev"] <= shared["feed_mm_rev"] * (1 + 1e-9)
     ]
     if not fits:
+        finest = min(row["feed_mm_rev"] for row in rows)
         raise CheckError(
-            f"{op_where}: {where}.feed_mm_rev {text} is finer than "
-            f"{machine['where']}.feed_chart's finest {motion} feed"
+            f"{op_where}: {where}.feed_mm_rev {text} ({shared['feed_mm_rev']:g} "
+            f"mm/rev) is finer than {machine['where']}.feed_chart's finest "
+            f"{motion} feed, {finest:g} mm/rev"
         )
     row = max(fits, key=lambda item: item["feed_mm_rev"])
     chosen = per_rev_text(row["feed_mm_rev"], unit, f"{machine['where']}.feed_chart")
@@ -166,13 +170,13 @@ def setting_values(
         flutes = shared.get("flutes")
         if type(flutes) is not int or flutes < 1:
             raise CheckError(f"{where}.flutes: expected a positive integer")
-        if shared.get("feed_unit", "mm/min") not in {"mm/min", "in/min"}:
+        if shared.get("feed_unit", "mm/min") not in ("mm/min", "in/min"):
             raise CheckError(f"{where}.feed_unit: expected mm/min or in/min")
     if "sfm" in shared:
         _positive(shared["sfm"], f"{where}.sfm")
     if per_rev:
         _positive(shared["feed_mm_rev"], f"{where}.feed_mm_rev")
-        if shared.get("feed_unit", "mm/rev") not in {"mm/rev", "in/rev"}:
+        if shared.get("feed_unit", "mm/rev") not in ("mm/rev", "in/rev"):
             raise CheckError(f"{where}.feed_unit: expected mm/rev or in/rev")
     if "power_feed" in operation and (not per_rev or "feed" in operation):
         raise CheckError(
@@ -181,6 +185,11 @@ def setting_values(
         )
 
     values = {}
+    machine = None
+    if machine_ref is not None and (per_rev or "sfm" in shared):
+        machine = shop.record(
+            shop_data, "machines", machine_ref, f"{op_where}.machine_ref"
+        )
     rpm = operation.get("rpm", shared.get("rpm"))
     if "rpm" not in operation and "sfm" in shared:
         if "cut_diameter_mm" not in operation:
@@ -190,9 +199,7 @@ def setting_values(
         )
         if machine_ref is None:
             raise CheckError(f"{op_where}: {where}.sfm requires setup machine_ref")
-        machine = shop.record(
-            shop_data, "machines", machine_ref, f"{op_where}.machine_ref"
-        )
+        assert machine is not None
         ranges = shop.fact(machine, "rpm_ranges")
         rpm = calculated_rpm(12 * shared["sfm"] / (pi * diameter / 25.4), ranges)
     if rpm is not None:
@@ -200,11 +207,6 @@ def setting_values(
     if "feed" in shared:
         values["feed"] = shared["feed"]
     if per_rev and "feed" not in operation:
-        machine = None
-        if machine_ref is not None:
-            machine = shop.record(
-                shop_data, "machines", machine_ref, f"{op_where}.machine_ref"
-            )
         values["feed"] = per_rev_feed(shared, where, operation, op_where, machine)
     if chip_load and "feed" not in operation:
         if rpm is None:

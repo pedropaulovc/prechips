@@ -255,6 +255,19 @@ def test_cli_prints_range_and_feed_selection(tmp_path, capsys):
             CHART.replace('["belt A", "belt B"]', '["belt A"]'),
             "rpm_range_settings: expected one per rpm_ranges entry",
         ),
+        (
+            PLAN.replace(
+                'settings = "finish"\n',
+                'settings = "finish"\npower_feed = "longitudinal"\n',
+            ),
+            CHART.replace("0.1143, setting", "0.09652, setting"),
+            "a second longitudinal row at 0.09652 mm/rev",
+        ),
+        (
+            PLAN,
+            CHART.replace('kind = "lathe"', 'kind = "mill"'),
+            'feed_chart: requires kind = "lathe"',
+        ),
     ],
 )
 def test_feed_chart_refusals(tmp_path, capsys, plan_text, shop_text, message):
