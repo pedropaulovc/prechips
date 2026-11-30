@@ -204,6 +204,195 @@ def test_a_hole_outside_a_turned_outsides_length_is_not_walled_by_it(tmp_path):
     assert values["bolt_hole_wall_to_outside_worst_mm"] > 0
 
 
+_PIN = '"at" = [0.0, 6.6, 8.89]\n"axis" = [0, 0, -1]\n"thru" = true'
+_CROSS = '"at" = [3.0, 6.6, 4.0]\n"into" = "pin_hole"'
+_NECK = (
+    '"kind" = "outside_cylinder"\n"requirements" = ["dia"]\n"at" = [0.0, 0.0, 0.0]\n'
+    '"dia" = [10.9, 11.0]\n"nominal_dia" = 11.0'
+)
+# A hex neck, its flats square to y 6.0 mm off the axis.
+_HEX_NECK = (
+    '"kind" = "hex_prism"\n"requirements" = []\n"at" = [0.0, 0.0, 0.0]\n'
+    '"af_ref" = 12.0\n"corner" = [1, 0, 0]'
+)
+# A taper whose large end may turn to Ø12.4 over its Ø12 nominal.
+_CONE_NECK = (
+    '"kind" = "outside_cone"\n"requirements" = ["dia"]\n"at" = [0.0, 0.0, 0.0]\n'
+    '"dia" = [11.9, 12.4]\n"nominal_dia" = 12.0\n"small_dia_ref" = 10.8'
+)
+
+
+def _collar_and_neck(
+    tmp_path: Path, pin: str = _PIN, cross: str = _CROSS, neck: str = _NECK
+) -> Path:
+    """The disc as a stepped turned part: the disc a collar, a smaller neck
+    turned behind it, a pin hole reamed through the collar off its axis and a
+    cross hole drilled square to it."""
+    pin_requirements = '["dia", "depth"]' if '"depth"' in pin else '["dia"]'
+    return _variant(
+        tmp_path,
+        DISC,
+        '["features"."bore"]',
+        f"""["features"."neck"]
+"frame" = "model"
+{neck}
+"axis" = [0, 0, -1]
+"length_nominal" = 3.0
+
+["features"."pin_hole"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = {pin_requirements}
+{pin}
+"dia" = [0.99, 1.0]
+"process" = "ream"
+
+["features"."cross_hole"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["dia"]
+{cross}
+"axis" = [-1, 0, 0]
+"dia" = [0.5, 0.55]
+"process" = "drill"
+
+["features"."bore"]""",
+    )
+
+
+def test_a_through_hole_leaves_the_part_at_the_collar_face_it_exits(tmp_path):
+    # The pin hole runs 6.1-7.1 mm off the axis: it leaves the collar's back
+    # face into air, 0.6 mm clear of the Ø11 neck behind it, so the neck is
+    # not its wall. The eccentric bore overlaps the neck, so it runs on
+    # through it and is walled by both.
+    values = load_drilled_block(_collar_and_neck(tmp_path), {}, "drilled-disc").values
+    assert "pin_hole_wall_to_neck_worst_mm" not in values
+    assert values["pin_hole_wall_to_outside_worst_mm"] == pytest.approx(
+        14.5542 / 2 - 6.6 - 0.5
+    )
+    assert values["bore_wall_to_neck_worst_mm"] == pytest.approx(
+        10.9 / 2 - 2.1082 - 6.3881 / 2
+    )
+    assert values["cross_hole_into_axis_mm"] == pytest.approx(3.0)
+
+
+def test_a_through_hole_clear_of_a_hex_necks_flats_leaves_at_the_collar(tmp_path):
+    # The pin hole (6.1-7.1 mm off the axis) lies inside the hex neck's
+    # corner circle (6.93 mm) but clear of its flat at 6.0 mm.
+    path = _collar_and_neck(tmp_path, neck=_HEX_NECK)
+    values = load_drilled_block(path, {}, "drilled-disc").values
+    assert "pin_hole_wall_to_neck_worst_mm" not in values
+    assert values["bore_wall_to_neck_worst_mm"] == pytest.approx(
+        6.0 - 2.1082 - 6.3881 / 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("pin", "cross", "neck", "message"),
+    [
+        # The pin hole ends at the collar's back face: nothing to cross below.
+        (
+            _PIN,
+            _CROSS.replace("4.0", "-1.5"),
+            _NECK,
+            "cross_hole.into: pin_hole does not reach its axis",
+        ),
+        # Over the neck behind the collar, it breaks out of the neck.
+        (_PIN.replace("6.6", "5.9"), _CROSS, _NECK, "pin_hole: breaks out of neck"),
+        # Entered in the air beside the neck, it breaks out of it.
+        (
+            '"at" = [0.0, 6.6, -3.0]\n"axis" = [0, 0, 1]\n"thru" = true',
+            _CROSS,
+            _NECK,
+            "pin_hole: breaks out of neck",
+        ),
+        # Off the collar in its bounding box's corner, it is in the air.
+        (
+            '"at" = [6.5, 6.5, 8.89]\n"axis" = [0, 0, -1]\n"thru" = true',
+            '"at" = [3.0, 6.5, 4.0]\n"into" = "pin_hole"',
+            _NECK,
+            "pin_hole: breaks out of outside",
+        ),
+        # A blind pin hole's drill point through the collar's back face.
+        (
+            _PIN.replace('"thru" = true', '"depth" = [8.5, 8.7]'),
+            _CROSS,
+            _NECK,
+            "pin_hole: its blind end breaks out of the part",
+        ),
+        # The same over the neck: its point is walled by the neck.
+        (
+            _PIN.replace("6.6", "5.9").replace('"thru" = true', '"depth" = [8.5, 8.7]'),
+            _CROSS.replace("6.6", "5.9"),
+            _NECK,
+            "pin_hole: breaks out of neck",
+        ),
+        # Run into a hole crossing below the collar's back face.
+        (
+            _PIN.replace('"thru" = true', '"into" = "cross_hole"'),
+            '"at" = [3.0, 6.6, -1.5]\n"thru" = true',
+            _NECK,
+            "pin_hole: leaves the part before reaching cross_hole",
+        ),
+        # A taper neck's large end may turn over the pin hole's inner edge.
+        (_PIN, _CROSS, _CONE_NECK, "pin_hole: breaks out of neck"),
+        # Printed beside its nominal unlisted, the band still counts.
+        (
+            _PIN,
+            _CROSS,
+            _CONE_NECK.replace('["dia"]', "[]"),
+            "pin_hole: breaks out of neck",
+        ),
+        (
+            _PIN,
+            _CROSS,
+            _CONE_NECK.replace('["dia"]', "[]").replace("[11.9, 12.4]", "[12.4, 11.9]"),
+            "neck.dia: reversed band",
+        ),
+        (
+            _PIN,
+            _CROSS,
+            _CONE_NECK.replace("[11.9, 12.4]", "[10.8, 12.4]"),
+            "neck.dia: its least is not over the small end",
+        ),
+        # A neck off the pin hole's axis line never ends it: it runs on and is
+        # walled by that neck as by any parallel outside along its run.
+        (
+            _PIN,
+            _CROSS,
+            _NECK.replace("[0.0, 0.0, 0.0]", "[0.0, -20.0, 0.0]"),
+            "pin_hole: breaks out of neck",
+        ),
+    ],
+)
+def test_a_hole_past_where_its_collar_turns_clear_of_it_is_refused(
+    tmp_path, pin, cross, neck, message
+):
+    path = _collar_and_neck(tmp_path, pin, cross, neck)
+    with pytest.raises(CadError, match=message):
+        load_drilled_block(path, {}, "drilled-disc")
+
+
+def test_a_through_hole_runs_on_past_its_outside_into_material_no_outside_bounds(
+    tmp_path,
+):
+    # A hub behind the disc exported as a plain diameter, not a turned
+    # outside: nothing shows where the bore leaves the material, so it runs
+    # to the back face and a tap below the disc still reaches it.
+    path = _variant(
+        tmp_path,
+        DISC,
+        '"axis" = "z", "value" = 0 }',
+        '"axis" = "z", "value" = -3.0 }',
+        '"at" = [0.0, -7.3025, 4.064]',
+        '"at" = [0.0, -7.3025, -1.5]',
+        '"station" = [3.81, 4.318]\n"station_nominal" = 4.064',
+        '"station" = [1.4, 1.6]\n"station_nominal" = 1.5',
+    )
+    values = load_drilled_block(path, {}, "drilled-disc").values
+    assert values["radial_tap_into_axis_in"] == pytest.approx(0.2875 - 0.083, abs=1e-4)
+
+
 def test_a_located_band_without_a_nominal_is_checked_against_its_band(tmp_path):
     nominal = '"station_nominal" = 12.446\n"station_from"'
     path = _variant(tmp_path, BRACKET, nominal, '"station_from"')
