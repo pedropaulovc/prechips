@@ -303,25 +303,31 @@ PROVEN_MARK = "✓"
 
 def _measured(shop: dict, inventory: dict | None) -> set[str] | None:
     """The shop settings proven on the machine: the keys of the inventory's
-    ``measured_cuts`` records (prechips reads nothing else of them). None when
-    the inventory keeps no such section: the sheet then marks nothing."""
-    if inventory is None or "measured_cuts" not in inventory:
+    ``measured_cuts`` records (prechips reads nothing else of them). The shop
+    opts in with ``[sheet] unproven_note``, the footnote that explains the
+    mark; without it, None: the sheet marks nothing."""
+    sheet = shop.get("sheet")
+    if not isinstance(sheet, dict) or "unproven_note" not in sheet:
         return None
+    if PROVEN_MARK not in sheet["unproven_note"]:
+        raise PlanError(
+            f"shop.sheet.unproven_note: explains the {PROVEN_MARK} mark, "
+            "so it holds the mark"
+        )
+    if inventory is None:
+        raise PlanError(
+            "shop.sheet.unproven_note: requires an inventory, whose measured_cuts "
+            "name the proven settings"
+        )
     settings = shop.get("settings", {})
     if not isinstance(settings, dict):
         raise PlanError("shop.settings: expected a table")
-    for key, record in inventory["measured_cuts"].items():
+    for key, record in inventory.get("measured_cuts", {}).items():
         if not isinstance(record, dict):
             raise PlanError(f"inventory measured_cuts.{key}: expected a table")
         if not isinstance(settings.get(key), dict):
             raise PlanError(f"inventory measured_cuts.{key}: names no shop setting")
-    note = shop["sheet"].get("unproven_note")
-    if note is None or PROVEN_MARK not in note:
-        raise PlanError(
-            "shop.sheet.unproven_note: an inventory with measured_cuts needs the "
-            f"footnote that explains the {PROVEN_MARK} mark, the mark in its text"
-        )
-    return set(inventory["measured_cuts"])
+    return set(inventory.get("measured_cuts", {}))
 
 
 @cache

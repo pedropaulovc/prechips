@@ -377,15 +377,26 @@ def test_without_measured_cuts_nothing_is_marked(tmp_path):
     assert 'class="proven"' not in html and "unproven" not in html
 
 
-def test_measured_cuts_need_a_setting_and_the_footnote(tmp_path):
+def test_measured_cuts_need_a_setting_and_the_note_its_mark(tmp_path):
     other = '[measured_cuts.no-such-setting]\nnote = "x"\n'
     plan = _plug(tmp_path, inventory=INVENTORY + other, shop_edit=SHEET)
     with pytest.raises(PlanError, match="measured_cuts.no-such-setting: names no"):
         load_plan(plan)
     (tmp_path / "bare").mkdir()
-    plan = _plug(tmp_path / "bare", inventory=INVENTORY + MEASURED)
-    with pytest.raises(PlanError, match="unproven_note: an inventory with measured"):
+    no_mark = (
+        'inventory = "inventory"\n',
+        'inventory = "inventory"\nunproven_note = "x"\n',
+    )
+    plan = _plug(tmp_path / "bare", inventory=INVENTORY + MEASURED, shop_edit=no_mark)
+    with pytest.raises(PlanError, match="unproven_note: explains the ✓ mark"):
         load_plan(plan)
+
+
+def test_without_the_note_measured_cuts_mark_nothing(tmp_path):
+    # The note opts in: a shop whose inventory records measured cuts but
+    # prints no footnote keeps its sheets as they were.
+    html = render_traveler(load_plan(_plug(tmp_path, inventory=INVENTORY + MEASURED)))
+    assert 'class="proven"' not in html and "unproven" not in html
 
 
 @pytest.mark.parametrize(
