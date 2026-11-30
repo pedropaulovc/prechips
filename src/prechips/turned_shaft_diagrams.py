@@ -40,8 +40,10 @@ One picture per setup, drawn from the ``turned_shaft`` adapter's values.
 
 ``data-end-label`` names the one end a picture names, in the plan's words:
 the inspection's x0 end, or a turned-round blank's out end in its caption.
-``data-piece="offcut"`` on a ``blank`` hold not turned round names the
-chucked piece a trial offcut (caption and jaw label), e.g. the offcut a
+``data-piece="offcut"`` on a ``blank`` hold not turned round (its
+``data-done`` may only list ``face-datum``/``face-far``) names the
+chucked piece a trial offcut (caption and jaw label), faced by
+``process.trial_face_in`` when given, e.g. the offcut a
 radius turner is set on; the default ``blank`` names the sawn blank.
 
 Every tool drawn has its feed arrowed (the ball turner its sweep); a
@@ -345,11 +347,11 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         )
     piece = root.attrib.pop("data-piece", "blank")
     if piece not in ("blank", "offcut") or (
-        piece == "offcut" and (hold != "blank" or done)
+        piece == "offcut" and (hold != "blank" or done - {"face-datum", "face-far"})
     ):
         raise CadError(
             "turned-shaft: data-piece is blank or offcut, the latter on a"
-            " blank hold not turned round"
+            " blank hold not turned round (its data-done only faces)"
         )
     if hold not in _HOLDS:
         raise CadError(
@@ -425,7 +427,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     title = _TITLES[hold]
     if piece == "offcut":
         title = "Trial offcut in the chuck, seen from the operator's side"
-    if hold == "blank" and done:
+    if hold == "blank" and done and piece != "offcut":
         named = end_label or f"{out} end"
         title = f"Turned round, the {named} out, seen from the operator's side"
     _title(groups, 20, 24, title)
@@ -551,6 +553,9 @@ def _lathe(
                 )
     elif hold == "blank":
         face = float(values["face_stock_per_end_mm"]) if "face" in work else 0.0
+        if face and piece == "offcut" and "trial_face_in" in parameters:
+            # A trial offcut is only skimmed true: process.trial_face_in.
+            face = _param(parameters, "trial_face_in") * 25.4
         jaw = float(values["end_jaw_z_mm"])
     else:
         if f"{grip}_dia_mm" not in values:
@@ -712,9 +717,10 @@ def _lathe(
     if tool != "ball-turner":
         turning.add("dome")
     if work & turning:
-        # The turning tool, beside the out end, clear of the labels, its feed
-        # arrowed: in across the face when facing, else toward the chuck.
-        x = view.x(bar_end) + 4
+        # The turning tool at the end of its cut, under the faced end (Z0,
+        # or a centre stub's face), clear of the labels, its feed arrowed:
+        # in across the face when facing, else toward the chuck.
+        x = view.x(stub) + 4
         groups["cutter"].append(
             _el("path", d=f"M{x:.2f} {bottom + 6:.2f}l18 5v28h-18z")
         )
