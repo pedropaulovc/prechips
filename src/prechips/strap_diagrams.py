@@ -131,14 +131,28 @@ class _Plan:
         return self.py(self.width)
 
 
+_JAW = 10.0  # schematic vise-jaw depth beyond the plate's long side, px
+
+
 def _fixture(
-    groups: Groups, plan: _Plan, clamps: list[float], notches: list[list[float]]
+    groups: Groups,
+    plan: _Plan,
+    clamps: list[float],
+    notches: list[list[float]],
+    parameters: dict,
 ) -> float:
-    """Plate, fence with its notches, end stop and edge clamps; returns the
-    lowest fixture y."""
+    """Plate in the vise jaws, fence with its notches, end stop and edge
+    clamps; returns the lowest fixture y."""
     left, right = plan.px(plan.plate[0]), plan.px(plan.plate[1])
     back = plan.y0 - plan.fence * plan.scale
     bottom = back + plan.plate_width * plan.scale
+    # The jaws grip the plate's long sides, centred along it.
+    half = _param(parameters, "vise_jaw_width_mm") * plan.scale / 2
+    middle = (left + right) / 2
+    groups["clamp"] += [
+        _rect(middle - half, back - _JAW, 2 * half, _JAW),
+        _rect(middle - half, bottom, 2 * half, _JAW),
+    ]
     groups["fixture-plate"] += [
         _rect(left, back, right - left, bottom - back),
         _rect(left, back, right - left, plan.y0 - back),
@@ -148,9 +162,9 @@ def _fixture(
             _rect(plan.px(start), back, (end - start) * plan.scale, plan.y0 - back)
         )
     groups["datum"].append(_line(left, plan.y0, right, plan.y0))
-    _datum_label(groups, right, back - 8, "Y0: fence face", "end")
+    _datum_label(groups, right, back - _JAW - 6, "Y0: fence face", "end")
     groups["datum"].append(_line(plan.px(0), plan.y0, plan.px(0), plan.front))
-    _datum_label(groups, plan.px(0) + 4, back - 8, "X0: end stop", "start")
+    _datum_label(groups, plan.px(0) + 4, back - _JAW - 6, "X0: end stop", "start")
     # The end stop is a block on the plate, not a clamp.
     groups["fixture-support"].append(
         _rect(plan.px(0) - _CLAMP, plan.y0, _CLAMP, _CLAMP)
@@ -165,7 +179,7 @@ def _fixture(
     ]
     _label(groups, left + 40, bottom + 35, "+X")
     _label(groups, left + 6, bottom + 14, "+Y")
-    return bottom
+    return bottom + _JAW
 
 
 def _blank_plan(groups: Groups, plan: _Plan, roles: tuple[str, ...]) -> None:
@@ -184,11 +198,12 @@ def _hub(plan: _Plan, values: dict) -> tuple[Point, float]:
 def _faces(
     groups: Groups, plan: _Plan, values: dict, parameters: dict, step: str
 ) -> Layout:
-    bottom = _fixture(groups, plan, plan.clamps, [])
+    bottom = _fixture(groups, plan, plan.clamps, [], parameters)
     _blank_plan(groups, plan, ("part-arriving", "part-kept"))
     radius = _param(parameters, "face_cutter_dia_mm") / 2 * plan.scale
     middle = (plan.y0 + plan.front) / 2
-    start = plan.px(0) - radius - 6
+    # On its pass over the blank, entering at the end-stop end.
+    start = plan.px(0) + radius
     groups["cutter"].append(_el("circle", cx=start, cy=middle, r=radius))
     groups["arrow"].append(
         _line(start + radius + 4, middle, plan.px(plan.length) - 8, middle)
@@ -209,6 +224,21 @@ def _faces(
             ],
         ),
     ]
+    if step == "rough":
+        # The first plate picture names the vise and its parallels once.
+        jaw_end = (plan.px(plan.plate[0]) + plan.px(plan.plate[1])) / 2 + (
+            _param(parameters, "vise_jaw_width_mm") * plan.scale / 2
+        )
+        items.append(
+            (
+                jaw_end - 12,
+                bottom - _JAW / 2,
+                [
+                    "vise jaws,",
+                    "{{process.parallel_height_mm:in.2f}} in parallels",
+                ],
+            )
+        )
     if step == "hub":
         (x, y), radius = _hub(plan, values)
         groups["holes"].append(_el("circle", cx=x, cy=y, r=radius))
@@ -227,8 +257,17 @@ def _outline_plan(
             "plate-strap: the outline step needs the bonded-outline parameters"
         )
     notches = [values["fence_notch_left_x_mm"], values["fence_notch_right_x_mm"]]
-    bottom = _fixture(groups, plan, [], notches)
+    bottom = _fixture(groups, plan, [], notches, parameters)
     _blank_plan(groups, plan, ("bond", "part-arriving"))
+    # The outline cutter on its first pass: the fence sliver inside the right
+    # notch, along +X just in front of the fence face.
+    cut = _param(parameters, "outline_cutter_dia_mm") / 2 * plan.scale
+    notch_start, notch_end = (plan.px(x) for x in notches[1])
+    cutter_x, cutter_y = notch_start + cut + 2, plan.y0 + cut
+    groups["cutter"].append(_el("circle", cx=cutter_x, cy=cutter_y, r=cut))
+    groups["arrow"].append(
+        _line(cutter_x + cut + 2, cutter_y, notch_end - 2, cutter_y)
+    )
     points = _loop(outline)
     inner = [plan.model(outline, point) for point in points]
     outer = [
@@ -247,7 +286,7 @@ def _outline_plan(
     groups["holes"].append(
         _el("circle", cx=x, cy=y, r=flange, **{"class": "part-rest"})
     )
-    tip = plan.px(sum(notches[1]) / 2)
+    tip = (notch_start + notch_end) / 2
     # The tape shows between the slot and the blank's front edge: midway
     # across that strip, over the bottom arc 0.6 of the way out to its end.
     reach = -0.6 * outline["foot"][0]
@@ -265,7 +304,7 @@ def _outline_plan(
         (
             tip,
             plan.y0 - plan.fence * plan.scale / 2,
-            ["fence notched under", "both tips"],
+            ["fence notched under both tips;", "end mill's first pass there"],
         ),
     ]
     return _finish(groups, _callouts(groups, items, bottom + 40, above=False))
