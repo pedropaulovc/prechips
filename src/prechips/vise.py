@@ -24,7 +24,12 @@ _BALANCE = ("twin_part", "spacer")
 # What the jaws grip: the part, or a fixture plate the part is clamped to, in
 # which case the hold's sizes and faces are the plate's.
 _GRIPS = ("part", "plate")
+# What a machined fixed-jaw face's square rests on when the moving jaw bears
+# flat on an unmachined face: the stock as bought, with the stated reason the
+# cut need not be square to that face beyond what the stock holds.
+_SQUARE_BASES = ("stock",)
 _FIELDS = {"vise", "overhang_mm", *_POSITIVE, *_NON_NEGATIVE, *_CHOICES}
+_OPTIONAL = {"grips", "square_basis", "square_basis_reason"}
 # Authored overhangs are rounded to 0.01 mm; their sum with the gripped length
 # may differ from along_jaws_mm by that much without contradicting it.
 ROUNDING_MM = 0.01
@@ -51,7 +56,7 @@ def hold(shop_data: dict, value: object, where: str) -> dict:
     if not isinstance(value, dict):
         raise CheckError(f"{where}: expected a table")
     fields = _FIELDS | ({"balance"} if value.get("jaw_offset") == "balanced" else set())
-    unknown = value.keys() - fields - {"grips"}
+    unknown = value.keys() - fields - _OPTIONAL
     if unknown:
         raise CheckError(f"{where}: unknown field(s): {', '.join(sorted(unknown))}")
     missing = fields - value.keys()
@@ -85,6 +90,19 @@ def hold(shop_data: dict, value: object, where: str) -> dict:
         if value["balance"] not in _BALANCE:
             raise CheckError(f"{where}.balance: expected {' or '.join(_BALANCE)}")
         held["balance"] = value["balance"]
+    held["square_basis"] = value.get("square_basis")
+    if held["square_basis"] is not None:
+        if held["square_basis"] not in _SQUARE_BASES:
+            raise CheckError(
+                f"{where}.square_basis: expected {' or '.join(_SQUARE_BASES)}"
+            )
+        reason = value.get("square_basis_reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise CheckError(
+                f"{where}.square_basis_reason: expected the stated justification"
+            )
+    elif "square_basis_reason" in value:
+        raise CheckError(f"{where}.square_basis_reason: needs square_basis")
     held["vise"] = shop.record(shop_data, "workholding", value["vise"], f"{where}.vise")
     if shop.fact(held["vise"], "kind") != "vise":
         raise CheckError(f"{where}.vise: {held['vise']['where']} is not a vise")
@@ -211,10 +229,16 @@ def _check(shop_data: dict, held: dict, at: str) -> None:
     if fixed == "sawn":
         raise CheckError(f"{at}: a sawn face must not seat against the fixed jaw")
     rod = held["moving_jaw_contact"] == "rod"
-    if fixed == "machined" and moving != "machined" and not rod:
+    unsquared = fixed == "machined" and moving != "machined" and not rod
+    if unsquared and held["square_basis"] is None:
         raise CheckError(
             f"{at}: fixed-jaw face machined, moving-jaw face {moving} needs "
-            "moving_jaw_contact = rod"
+            "moving_jaw_contact = rod, or square_basis = stock with its reason"
+        )
+    if held["square_basis"] is not None and not unsquared:
+        raise CheckError(
+            f"{at}: square_basis declares the stock as bought only for a machined "
+            "fixed-jaw face against an unmachined moving-jaw face held flat"
         )
 
 

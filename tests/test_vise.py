@@ -95,6 +95,12 @@ def _plan(setup, limits=LIMITS):
         _hold(fixed_jaw_face="machined", moving_jaw_face="machined"),
         _hold(moving_jaw_face="sawn"),
         _hold(grips="plate"),  # a fixture plate in the jaws: the same rules
+        # The cut need not be square to the machined fixed-jaw face: stock holds.
+        _hold(
+            fixed_jaw_face="machined",
+            square_basis="stock",
+            square_basis_reason="the title block's 1° holds the cut",
+        ),
     ],
 )
 def test_boundaries_pass(hold):
@@ -187,6 +193,23 @@ def test_limits_must_be_declared():
         (
             {"vise_hold": _hold(fixed_jaw_face="machined")},
             "moving-jaw face as_bought needs moving_jaw_contact = rod",
+        ),
+        (
+            {"vise_hold": _hold(fixed_jaw_face="machined", square_basis="stock")},
+            "square_basis_reason: expected the stated justification",
+        ),
+        (
+            {"vise_hold": _hold(square_basis_reason="because")},
+            "square_basis_reason: needs square_basis",
+        ),
+        (
+            {"vise_hold": _hold(square_basis="rod", square_basis_reason="x")},
+            "square_basis: expected stock",
+        ),
+        (
+            # Nothing to waive: both jaws on as-bought faces.
+            {"vise_hold": _hold(square_basis="stock", square_basis_reason="x")},
+            "square_basis declares the stock as bought only for a machined",
         ),
     ],
 )
