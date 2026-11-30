@@ -204,9 +204,15 @@ def test_a_hole_outside_a_turned_outsides_length_is_not_walled_by_it(tmp_path):
     assert values["bolt_hole_wall_to_outside_worst_mm"] > 0
 
 
-def _collar_and_neck(tmp_path: Path, pin_offset: float) -> Path:
+_PIN = '"at" = [0.0, 6.6, 8.89]\n"axis" = [0, 0, -1]\n"thru" = true'
+_CROSS = '"at" = [3.0, 6.6, 4.0]\n"into" = "pin_hole"'
+
+
+def _collar_and_neck(tmp_path: Path, pin: str = _PIN, cross: str = _CROSS) -> Path:
     """The disc as a stepped turned part: the disc a collar, a smaller neck
-    turned behind it, and a pin hole reamed through the collar off its axis."""
+    turned behind it, a pin hole reamed through the collar off its axis and a
+    cross hole drilled square to it."""
+    pin_requirements = '["dia", "depth"]' if '"depth"' in pin else '["dia"]'
     return _variant(
         tmp_path,
         DISC,
@@ -224,12 +230,19 @@ def _collar_and_neck(tmp_path: Path, pin_offset: float) -> Path:
 ["features"."pin_hole"]
 "kind" = "hole"
 "frame" = "model"
-"requirements" = ["dia", "thru"]
-"at" = [0.0, {pin_offset}, 8.89]
-"axis" = [0, 0, -1]
+"requirements" = {pin_requirements}
+{pin}
 "dia" = [0.99, 1.0]
 "process" = "ream"
-"thru" = true
+
+["features"."cross_hole"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["dia"]
+{cross}
+"axis" = [-1, 0, 0]
+"dia" = [0.5, 0.55]
+"process" = "drill"
 
 ["features"."bore"]""",
     )
@@ -240,9 +253,7 @@ def test_a_through_hole_leaves_the_part_at_the_collar_face_it_exits(tmp_path):
     # face into air, 0.6 mm clear of the Ø11 neck behind it, so the neck is
     # not its wall. The eccentric bore overlaps the neck, so it runs on
     # through it and is walled by both.
-    values = load_drilled_block(
-        _collar_and_neck(tmp_path, 6.6), {}, "drilled-disc"
-    ).values
+    values = load_drilled_block(_collar_and_neck(tmp_path), {}, "drilled-disc").values
     assert "pin_hole_wall_to_neck_worst_mm" not in values
     assert values["pin_hole_wall_to_outside_worst_mm"] == pytest.approx(
         14.5542 / 2 - 6.6 - 0.5
@@ -250,11 +261,51 @@ def test_a_through_hole_leaves_the_part_at_the_collar_face_it_exits(tmp_path):
     assert values["bore_wall_to_neck_worst_mm"] == pytest.approx(
         10.9 / 2 - 2.1082 - 6.3881 / 2
     )
+    assert values["cross_hole_into_axis_mm"] == pytest.approx(3.0)
 
 
-def test_a_through_hole_overlapping_the_neck_behind_its_collar_breaks_out(tmp_path):
-    path = _collar_and_neck(tmp_path, 5.9)
-    with pytest.raises(CadError, match="pin_hole: breaks out of neck"):
+@pytest.mark.parametrize(
+    ("pin", "cross", "message"),
+    [
+        # The pin hole ends at the collar's back face: nothing to cross below.
+        (
+            _PIN,
+            _CROSS.replace("4.0", "-1.5"),
+            "cross_hole.into: pin_hole does not reach its axis",
+        ),
+        # Over the neck behind the collar, it breaks out of the neck.
+        (_PIN.replace("6.6", "5.9"), _CROSS, "pin_hole: breaks out of neck"),
+        # Entered in the air beside the neck, it breaks out of it.
+        (
+            '"at" = [0.0, 6.6, -3.0]\n"axis" = [0, 0, 1]\n"thru" = true',
+            _CROSS,
+            "pin_hole: breaks out of neck",
+        ),
+        # Off the collar in its bounding box's corner, it is in the air.
+        (
+            '"at" = [6.5, 6.5, 8.89]\n"axis" = [0, 0, -1]\n"thru" = true',
+            '"at" = [3.0, 6.5, 4.0]\n"into" = "pin_hole"',
+            "pin_hole: breaks out of outside",
+        ),
+        # A blind pin hole's drill point through the collar's back face.
+        (
+            _PIN.replace('"thru" = true', '"depth" = [8.5, 8.7]'),
+            _CROSS,
+            "pin_hole: its blind end breaks out of the part",
+        ),
+        # Run into a hole crossing below the collar's back face.
+        (
+            _PIN.replace('"thru" = true', '"into" = "cross_hole"'),
+            '"at" = [3.0, 6.6, -1.5]\n"thru" = true',
+            "pin_hole: leaves the part before reaching cross_hole",
+        ),
+    ],
+)
+def test_a_hole_past_where_its_collar_turns_clear_of_it_is_refused(
+    tmp_path, pin, cross, message
+):
+    path = _collar_and_neck(tmp_path, pin, cross)
+    with pytest.raises(CadError, match=message):
         load_drilled_block(path, {}, "drilled-disc")
 
 
