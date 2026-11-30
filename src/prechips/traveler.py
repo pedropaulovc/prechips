@@ -308,8 +308,12 @@ def _measured(shop: dict, inventory: dict | None) -> set[str] | None:
     if inventory is None or "measured_cuts" not in inventory:
         return None
     settings = shop.get("settings", {})
-    for key in inventory["measured_cuts"]:
-        if key not in settings:
+    if not isinstance(settings, dict):
+        raise PlanError("shop.settings: expected a table")
+    for key, record in inventory["measured_cuts"].items():
+        if not isinstance(record, dict):
+            raise PlanError(f"inventory measured_cuts.{key}: expected a table")
+        if not isinstance(settings.get(key), dict):
             raise PlanError(f"inventory measured_cuts.{key}: names no shop setting")
     note = shop["sheet"].get("unproven_note")
     if note is None or PROVEN_MARK not in note:
@@ -945,6 +949,7 @@ def load_plan(path: Path) -> LoadedPlan:
             _choice(shared, "status", set(STATUSES), shared_where)
             _text(shared, "description", shared_where)
             _text(shared, "name", shared_where, optional=True)
+            _text(shared, "short", shared_where, optional=True)
             _turning_form(shared, shared_where)
             for key in shared:
                 if key not in tool:
@@ -1098,8 +1103,11 @@ def load_plan(path: Path) -> LoadedPlan:
                         operation[key] = value
                 # A measured setting proves the feed and speed it prints; an
                 # operation's own rpm or feed is not what was measured.
-                if measured is not None and ref in measured and not authored:
-                    operation["proven"] = True
+                # Every op on a setting records whether it is proven, so a
+                # feed-only setting counts toward the sheet's footnote too.
+                operation["proven"] = (
+                    measured is not None and ref in measured and not authored
+                )
                 # milling_deflection reads the chip load behind a calculated
                 # feed and the feed as printed; an authored feed has neither.
                 if "chip_load_mm_per_tooth" in shared and not authored_feed:
@@ -1152,7 +1160,7 @@ def load_plan(path: Path) -> LoadedPlan:
     _cell_labels(plan)
     # One footnote per sheet that prints a speed not proven on the machine.
     if measured is not None and any(
-        "rpm" in operation and not operation.get("proven")
+        ("rpm" in operation or "proven" in operation) and not operation.get("proven")
         for setup in plan["setups"]
         for operation in setup["operations"]
     ):
@@ -1617,18 +1625,34 @@ def _cell_labels(plan: dict) -> None:
                 label = f"{label} · {HANDS[hand(tool)]}"
         tool["cell_label"] = label
         groups.setdefault(" ".join(label.casefold().split()), []).append(tool)
+
+    def refuse(group: list[dict], label: str) -> None:
+        authored = [tool["id"] for tool in group if "short" in tool]
+        raise PlanError(
+            f"tools {', '.join(repr(tool['id']) for tool in group)}: their "
+            f"operations would print the same label {label!r}; "
+            f"give {', '.join(repr(key) for key in authored)} a short of its own"
+        )
+
+    fallen = []
     for group in groups.values():
         if len(group) < 2:
             continue
-        authored = [tool["id"] for tool in group if "short" in tool]
-        if authored:
-            raise PlanError(
-                f"tools {', '.join(repr(tool['id']) for tool in group)}: their "
-                f"operations would print the same label {group[0]['cell_label']!r}; "
-                f"give {', '.join(repr(key) for key in authored)} a short of its own"
-            )
+        if any("short" in tool for tool in group):
+            refuse(group, group[0]["cell_label"])
         for tool in group:
             tool["cell_label"] = None
+            fallen.append(tool)
+    # A full form prints the name and the hand (an insert tool its holder and
+    # insert too): it may not read as another tool's authored short.
+    for tool in fallen:
+        if "insert" in tool:
+            continue
+        name = tool.get("name", tool["description"])
+        full = f"{name} · {HANDS[tool['hand']]}" if "hand" in tool else name
+        for other in groups.get(" ".join(full.casefold().split()), []):
+            if "short" in other:
+                refuse([tool, other], full)
 
 
 def setups_serving(loaded: LoadedPlan, part: str) -> list[tuple[int, dict]]:

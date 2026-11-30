@@ -386,3 +386,26 @@ def test_measured_cuts_need_a_setting_and_the_footnote(tmp_path):
     plan = _plug(tmp_path / "bare", inventory=INVENTORY + MEASURED)
     with pytest.raises(PlanError, match="unproven_note: an inventory with measured"):
         load_plan(plan)
+
+
+@pytest.mark.parametrize(
+    ("inventory", "message"),
+    [
+        ("[measured_cuts]\nshaft-face-carbide-1018 = false\n", "expected a table"),
+        ('[measured_cuts.shaft-ar]\nnote = "x"\n', "names no shop setting"),
+    ],
+)
+def test_a_measured_cut_is_a_table_naming_a_setting(tmp_path, inventory, message):
+    plan = _plug(tmp_path, inventory=INVENTORY + inventory, shop_edit=SHEET)
+    with pytest.raises(PlanError, match=message):
+        load_plan(plan)
+
+
+def test_a_measured_cut_is_never_an_item_status():
+    # A measured_cuts record keyed like a tool and carrying a status: the
+    # tool's status still comes from its own record, and no key clash.
+    inventory = {
+        "tools": {"k": {"status": "on_hand"}},
+        "measured_cuts": {"k": {"status": "x"}},
+    }
+    assert availability.status(inventory, "k") == "on_hand"
