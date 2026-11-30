@@ -701,9 +701,10 @@ def _load_base_bar(path: Path, parameters: dict, part: str) -> CadData:
     return CadData(values, StockRequirement("in", tuple(envelope)), path.resolve())
 
 
-# ``{{cad.KEY}}``, or ``{{cad.PART.KEY}}`` in a plan that binds several parts.
+# ``{{cad.KEY}}``, or ``{{cad.PART.KEY}}`` in a plan that binds several parts;
+# ``{{fluid.OPERATION}}`` or ``{{fluid.GROUP.OPERATION}}`` names a cutting fluid.
 _TOKEN = re.compile(
-    r"\{\{(cad|process|view)\.(?:([a-z][a-z0-9_]*)\.)?([A-Za-z_][A-Za-z_0-9]*)"
+    r"\{\{(cad|process|view|fluid)\.(?:([a-z][a-z0-9_]*)\.)?([A-Za-z_][A-Za-z_0-9]*)"
     r"(?::([^{}]+))?\}\}"
 )
 _FORMAT = re.compile(r"(?:[+ -])?(?:[1-9][0-9]?)?(?:\.[0-9])?[fge%]|d")
@@ -792,14 +793,36 @@ class Agreed(Mapping):
         return sum(1 for _ in self)
 
 
+# A fluid token's resolver: its reference ("op" or "group.op") -> the printed name.
+FluidToken = Callable[[str], str]
+
+
+def _fluid_ref(match: re.Match) -> str:
+    """A ``{{fluid.*}}`` token's reference; a format is refused."""
+    if match[4] is not None:
+        raise CadError(f"{match[0]}: a fluid token takes no format")
+    return f"{match[2]}.{match[3]}" if match[2] else match[3]
+
+
+def fluid_refs(text: str) -> list[str]:
+    """The references of the ``{{fluid.*}}`` tokens in ``text``."""
+    return [_fluid_ref(match) for match in _TOKEN.finditer(text) if match[1] == "fluid"]
+
+
 def _lookup(
     match: re.Match,
     cad: CadData,
     parameters: dict,
     extra: dict | None,
     parts: dict | None = None,
+    fluid: FluidToken | None = None,
 ) -> object:
     namespace, part, key, _ = match.groups()
+    if namespace == "fluid":
+        ref = _fluid_ref(match)
+        if fluid is None:
+            raise CadError(f"unknown binding {match[0]}")
+        return fluid(ref)
     name = f"{namespace}.{key}"
     if part is not None:
         # A family plan's part by name, whatever part the text belongs to.
@@ -825,14 +848,16 @@ def bind_text(
     extra: dict | None = None,
     xml: bool = False,
     parts: dict | None = None,
+    fluid: FluidToken | None = None,
 ) -> str:
     """Substitute bounded named scalar tokens, without evaluating expressions.
 
     ``parts`` maps a family plan's part ids to their ``(CadData, parameters)``
-    for ``{{cad.PART.KEY}}`` and ``{{process.PART.KEY}}``."""
+    for ``{{cad.PART.KEY}}`` and ``{{process.PART.KEY}}``; ``fluid`` resolves
+    ``{{fluid.*}}`` tokens."""
 
     def replace(match: re.Match) -> str:
-        value = _lookup(match, cad, parameters, extra, parts)
+        value = _lookup(match, cad, parameters, extra, parts, fluid)
         spec = match[4]
         if type(value) in (int, float):
             _number(value, match[0])
@@ -897,27 +922,32 @@ def bind_data(
     *,
     scalar_mode: str = "text",
     parts: dict | None = None,
+    fluid: FluidToken | None = None,
 ) -> object:
     """Bind recursively; native mode preserves exact whole-field numeric tokens."""
     if scalar_mode not in {"text", "native"}:
         raise ValueError(f"unsupported binding scalar mode {scalar_mode!r}")
     if isinstance(value, str):
         token = _TOKEN.fullmatch(value)
-        if token and token[4] is None:
+        if token and token[4] is None and token[1] != "fluid":
             result = _lookup(token, cad, parameters, None, parts)
             if isinstance(result, list) or (
                 scalar_mode == "native" and type(result) in (int, float)
             ):
                 return result
-        return bind_text(value, cad, parameters, parts=parts)
+        return bind_text(value, cad, parameters, parts=parts, fluid=fluid)
     if isinstance(value, list):
         return [
-            bind_data(item, cad, parameters, scalar_mode=scalar_mode, parts=parts)
+            bind_data(
+                item, cad, parameters, scalar_mode=scalar_mode, parts=parts, fluid=fluid
+            )
             for item in value
         ]
     if isinstance(value, dict):
         return {
-            key: bind_data(item, cad, parameters, scalar_mode=scalar_mode, parts=parts)
+            key: bind_data(
+                item, cad, parameters, scalar_mode=scalar_mode, parts=parts, fluid=fluid
+            )
             for key, item in value.items()
         }
     return value

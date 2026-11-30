@@ -690,6 +690,38 @@ A shop `[tools.<key>]`, `[gauges.<key>]`, `[workholding.<key>]` or `[stock.<key>
 
 Shared strings are literal. Plan-owned overrides retain CAD/process bindings. Missing references, mismatched identities and invalid selected records fail before output. Inline-only plans remain supported, and no shared input file (each `*.toml` of a shop directory) can be used as the output. This is an authored library, not tool selection; the only calculation is a setting's declared surface speed and feed rate (see [Cutting speeds](#cutting-speeds)).
 
+### Cutting fluids
+
+A traveler names the fluid for each operation that uses one from the shop's material × operation table, never from text written per operation. The shop lists each product once and, per material group, the fluid each operation takes:
+
+```toml
+# In the shop file:
+[fluids.demo-cutting-oil]   # the key is also the inventory key, as for tools
+name = "Demo cutting oil"   # required, printed
+# status = "on_hand"        # as for tools; refused with an inventory
+
+[cutting_fluids.steel]      # a group: [a-z][a-z0-9_]*
+materials = ["shaft-1018-cold-finished"]  # plan material_key / setting material values
+drill = "demo-cutting-oil"  # any other key is an operation: a [fluids] key or "dry"
+turn = "dry"
+
+[settings.shaft-face-carbide-1018]
+fluid = "turn"              # inherited by every operation on the setting
+```
+
+```toml
+# In the plan:
+[[setups.operations]]
+fluid = "drill"             # or "brass.drill": that group, whatever the plan's material
+instruction = "Drill through with {{fluid.drill}}."
+```
+
+A reference is `"<operation>"`, looked up in the group whose `materials` hold the material (an operation's: the plan's `material_key`; a setting's: its own `material`), or `"<group>.<operation>"`, for a second material cut in the same plan. An operation's own `fluid` replaces its setting's. `{{fluid.<operation>}}` and `{{fluid.<group>.<operation>}}` print the fluid's `name` (or `dry`) anywhere plan text binds and in setup and operation pictures' SVG text (escaped; a plan without CAD binds its pictures' tokens too); they take no format, and shop text holds no tokens. The table is checked whole on the first reference: a material in two groups and an operation value that is neither `"dry"` nor a `[fluids]` key are refused, as are an unknown group or operation, an undotted reference without a material and a material in no group, each naming the reference and where it is.
+
+An operation with a fluid prints it on its own line of the settings cell, after the speed and feed: the name, or `Dry`. An operation whose work spans the settings column (no tool, no speed) prints it after its feed at the cell's top right. Sheets that name no fluid are unchanged.
+
+With an inventory (see [Availability](#availability)), each non-dry fluid an operation's field, its setting or a token resolves to is an item of the setup it is in (kind `fluid`, named by its `name`), its status looked up as a tool's is; a token in plan text outside any setup (the head notes, the title, a tool's description) counts toward Setup 1. `prechips availability` lists them.
+
 ## Process TOML
 
 Dimensions and manual feed instructions are strings with explicit units; spindle speeds are positive integer rpm. Tool identifiers connect operations to descriptions and are not printed.
@@ -730,6 +762,7 @@ instruction = "The cut, dimensions and coordinates"
 # steps_detailed = [{ kind = "stop", text = "A condition that stops the job" }]
 # rpm = 1000              # Supply the actual authored spindle setting.
 feed = "Authored feed with units, or a manual-feed instruction"
+# fluid = "drill"         # Optional: a cutting_fluids operation (see Cutting fluids).
 inspection = "Operation-specific inspection and acceptance limits"
 # diagram = { file = "diagrams/stage.svg", alt = "A stage of this setup" }  # Optional.
 

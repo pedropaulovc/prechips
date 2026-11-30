@@ -4,15 +4,17 @@ A shop whose ``[sheet]`` table names an ``inventory`` (a TOML file, or a
 directory whose files merge as a shop directory's do) owns every status: a
 record ``[<section>.<key>] status = "..."`` gives the status of the shop record
 with the same key. Stock looks in the inventory's ``stock`` section; a tool,
-gauge, holder or insert in any other section, where a key in two sections is
-refused. With an inventory, no plan entry or shop record states a ``status``
-of its own: one fact, one place.
+gauge, holder, insert or cutting fluid in any other section, where a key in
+two sections is refused. With an inventory, no plan entry or shop record
+states a ``status`` of its own: one fact, one place.
 
 A setup uses each tool an operation names in ``tool`` (an indexable tool's
 holder and insert with it), each gauge its ``gauge_checks`` read, each plan
 tool its own or an operation's ``uses`` lists (an item the text names but no
-structured field does), and the plan's stock (its first setup). Each item not
-on hand joins one row of the sheet's "This job" notes, by status, after the
+structured field does), each non-dry cutting fluid its operations' ``fluid``
+(else their settings') and its text and pictures name (text outside any setup
+counts toward the first), and the plan's stock (its first setup). Each item
+not on hand joins one row of the sheet's "This job" notes, by status, after the
 plan's own rows: "To buy" (to order), "Bought, not received" and "To make",
 the items grouped by the setups that use them (``Setups 2–5: ...``).
 
@@ -190,11 +192,13 @@ def derive(
     inventory: dict,
     tool_refs: dict[str, str],
     stock_keys: list[str],
+    fluids: list[tuple[int, str, str]],
 ) -> dict:
     """Bind every plan tool's and stock record's inventory status into the
     plan and return ``{"items": [...], "unused": [...], "rows": [[label,
     text], ...]}``. Stock keys and the other sections' keys are apart, as the
-    inventory keeps them; a plan tool without a ``ref`` is its own item."""
+    inventory keeps them; a plan tool without a ``ref`` is its own item.
+    ``fluids`` holds each non-dry fluid a setup uses: (setup, key, name)."""
     tools = {tool["id"]: tool for tool in plan.get("tools", [])}
     items: dict[tuple[str, str], Item] = {}
     statuses: dict[tuple[str, str], str | None] = {}
@@ -215,6 +219,10 @@ def derive(
         """The item under ``key``; ``plain`` names it when two tools that
         share it (one holder, two inserts) would name it apart."""
         entry = items.get((space, key))
+        if entry is not None and (kind == "fluid") != (entry.kind == "fluid"):
+            raise InventoryError(
+                f"{key!r} is the key of both a cutting fluid and a tool or gauge"
+            )
         if entry is None:
             entry = items[space, key] = Item(key, label, lookup(space, key), kind=kind)
         elif entry.label is None:
@@ -274,6 +282,8 @@ def derive(
                     use_tool(tool_id, number, "gauge")
                 if gauge not in by_ref:
                     item("shop", gauge, None, "gauge").setups.add(number)
+    for number, key, name in fluids:
+        item("shop", key, name, "fluid").setups.add(number)
     if setups:
         for key, record in zip(stock_keys, plan.get("stock_refs", []), strict=True):
             label = record.get("name") or record["description"]
