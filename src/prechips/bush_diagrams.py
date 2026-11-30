@@ -664,12 +664,11 @@ def _setup(
     # A through hole drilled in a setup that parts the bar runs past the
     # parting line through the kerf, in every picture of the setup: the
     # kerf is kept on the page then even when this picture does not part.
+    through_hole = ("bore" in holes and "bore_dia_mm" in values) or (
+        "tap" in holes and values.get("tap_kind") == "thru"
+    )
     parted = 0.0
-    if (
-        hold in ("bar", "block")
-        and "part_kerf_in" in parameters
-        and "drill" in work | done
-    ):
+    if hold in ("bar", "block") and "part_kerf_in" in parameters and through_hole:
         parted = _param(parameters, "part_kerf_in") * 25.4
     # The parting line: past the part's chuck-side end by what a regrip
     # will face off, as a station from the datum end.
@@ -837,7 +836,7 @@ def _setup(
         dished = "recess" in holes and "recess_z0_mm" in values
         if through == "tap" and out == "datum" and dished:
             x_hole = page.x(values["recess_z0_mm"], shift)
-        if parted and not (through == "tap" and out == "datum" and dished):
+        elif parted:
             # A through hole is drilled past the parting line of a part
             # parted off this setup, in every picture of it: from the hole's
             # chuck-side end it runs on through any regrip allowance and the
@@ -879,7 +878,7 @@ def _setup(
         if hold == "regrip" and jaw_end > datum_x - 4 - 3 * CHAR:
             # Jaws reaching under the label's place: it goes past the facing
             # tool, on the tailstock side of the line.
-            _datum_label(groups, datum_x + 22, low + 24, "Z0", "start")
+            _datum_label(groups, datum_x + 36, low + 24, "Z0", "start")
         else:
             _datum_label(groups, datum_x - 4, low + 24, "Z0", "end")
     if "turn" in work:
@@ -996,8 +995,8 @@ def _setup(
             # tailstock centre: the wrench turns with the tap.
             xw = x_tail + _STICK - 6
             groups["cutter"].append(_rect(xw - 3, _AXIS - 40, 6, 80))
-            head = "T-handle tap wrench, shank on the tailstock centre:"
-        above.append((*anchor, [head, *(lines[t] for t in hole_work)]))
+            head = "T-handle tap wrench,\nshank on the tailstock centre:"
+        above.append((*anchor, [*head.split("\n"), *(lines[t] for t in hole_work)]))
     if "chamfer" in work and chamfers:
         below.append(
             (

@@ -41,7 +41,8 @@ One picture per setup, drawn from the ``turned_shaft`` adapter's values.
 ``data-end-label`` names the one end a picture names, in the plan's words:
 the inspection's x0 end, or a turned-round blank's out end in its caption.
 ``data-piece="offcut"`` on a ``blank`` hold not turned round (its
-``data-done`` may only list ``face-datum``/``face-far``) names the
+``data-done`` may only list ``face-<out>``, its out end faced; no
+``data-end-label``) names the
 chucked piece a trial offcut (caption and jaw label), faced by
 ``process.trial_face_in`` when given, e.g. the offcut a
 radius turner is set on; the default ``blank`` names the sawn blank.
@@ -749,9 +750,9 @@ def _lathe(
         groups["cutter"].append(
             _el("path", d="M" + "L".join(_pt(*p) for p in points) + "Z")
         )
-        # Fed in along the axis, onto the dome.
-        low = bottom_side[-1][1] + 10
-        groups["arrow"].append(_line(back + 6, low, back - 24, low))
+        # Fed in along the axis onto the dome, arrowed behind the tool,
+        # clear of the turning tool and its arrow under the part.
+        groups["arrow"].append(_line(back + 34, _AXIS - 6, back + 8, _AXIS - 6))
         # Its label's leader ends on the tool body, just under its top edge.
         text = _dome_text(values, prefix)
         if "steps" in work:
@@ -766,6 +767,8 @@ def _lathe(
             if "blade_width_in" in parameters
             else kerf
         )
+        if blade > kerf + 1e-9:
+            raise CadError("process.blade_width_in: wider than part_kerf_in")
         x = view.x(line - blade)
         groups["cutter"].append(_rect(x, bottom + 4, blade * scale, 40))
         right = x + blade * scale + 6

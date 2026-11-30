@@ -764,10 +764,20 @@ def test_the_reamer_pocket_and_recessed_drill_are_drawn_to_scale():
         return (max(xs) - min(xs), max(ys), rise, _scale(picture.decode(), stock_in))
 
     # A reaming picture without the drill: the reamer at the bore, square
-    # ended and drawn round, through to the bore's far end.
+    # ended and drawn round, through the bore and on past the parting line
+    # (any regrip allowance, then the kerf), as the drill ran.
     width, corner, rise, scale = tool(cup, 0.5, work="face ream part")
     assert width == pytest.approx(cup.values["bore_dia_mm"] * scale, abs=px)
     assert rise == pytest.approx(0.12 * width, abs=px)
+    run = (
+        cup.values["bore_z1_mm"]
+        + cup.values.get("regrip_allowance_mm", 0.0)
+        + params["part_kerf_in"] * 25.4
+    )
+    assert corner + rise - axis == pytest.approx(run * scale, abs=px)
+    # Unparted, it stops at the bore's far end.
+    unparted = {k: v for k, v in params.items() if k != "part_kerf_in"}
+    width, corner, rise, scale = tool(cup, 0.5, params=unparted, work="face ream")
     assert corner + rise - axis == pytest.approx(
         cup.values["bore_z1_mm"] * scale, abs=px
     )
@@ -1029,6 +1039,16 @@ def test_a_basic_bore_under_a_plus_band_makes_the_band_middle(tmp_path):
     assert values["bore_basic_in"] == pytest.approx(0.16)
     assert values["bore_dia_mm"] == pytest.approx(4.09575)
     assert values["bore_dia_min_in"] == pytest.approx(0.161)
+    # The band is the acceptance then, printed to four places (a band under
+    # .002 in wide), never the basic size under it.
+    params = BAR | {"stock_dia_in": 0.5}
+    cad = load_turned_bush(source, params, "turned-cup")
+    reamed = render_cad_svg(
+        _svg(hold="bar", out="datum", work="ream", done="face turn drill"), cad, params
+    ).decode()
+    assert "ream Ø.1610–.1615 thru" in reamed
+    inspect = render_cad_svg(_svg(hold="inspect"), cad, params).decode()
+    assert "Ø.1610–.1615 ream" in inspect
     # A nominal over its band is still refused.
     source.write_text(
         text.replace(
