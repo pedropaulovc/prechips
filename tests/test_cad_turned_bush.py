@@ -764,10 +764,20 @@ def test_the_reamer_pocket_and_recessed_drill_are_drawn_to_scale():
         return (max(xs) - min(xs), max(ys), rise, _scale(picture.decode(), stock_in))
 
     # A reaming picture without the drill: the reamer at the bore, square
-    # ended and drawn round, through to the bore's far end.
+    # ended and drawn round, through the bore and on past the parting line
+    # (any regrip allowance, then the kerf), as the drill ran.
     width, corner, rise, scale = tool(cup, 0.5, work="face ream part")
     assert width == pytest.approx(cup.values["bore_dia_mm"] * scale, abs=px)
     assert rise == pytest.approx(0.12 * width, abs=px)
+    run = (
+        cup.values["bore_z1_mm"]
+        + cup.values.get("regrip_allowance_mm", 0.0)
+        + params["part_kerf_in"] * 25.4
+    )
+    assert corner + rise - axis == pytest.approx(run * scale, abs=px)
+    # Unparted, it stops at the bore's far end.
+    unparted = {k: v for k, v in params.items() if k != "part_kerf_in"}
+    width, corner, rise, scale = tool(cup, 0.5, params=unparted, work="face ream")
     assert corner + rise - axis == pytest.approx(
         cup.values["bore_z1_mm"] * scale, abs=px
     )
@@ -868,10 +878,12 @@ def test_a_recess_named_on_a_part_without_one_leaves_the_drill_through():
     knob = load_turned_bush(KNOB, KNOB_BAR, "turned-knob")
     for key in [k for k in knob.values if k.startswith("recess_")]:
         del knob.values[key]
+    # Not parted in this setup (no kerf): the drill stops at the far end.
+    unparted = {k: v for k, v in KNOB_BAR.items() if k != "part_kerf_in"}
     picture = render_cad_svg(
         _svg(hold="bar", out="datum", work="face drill", holes="recess"),
         knob,
-        KNOB_BAR,
+        unparted,
     ).decode()
     points, _, _ = _tailstock(picture)
     shoulder = sorted({p[1] for p in points})[-2]
@@ -972,7 +984,7 @@ def test_as_supplied_binds_the_bar_and_rough_sizes_raise_the_least_bar():
     assert rough.stock_requirement.axes[0].required_mm == pytest.approx(0.52 * 25.4)
 
 
-def test_a_reamed_bore_prints_four_places_and_its_reamer(tmp_path):
+def test_a_reamed_bore_prints_its_reamer_size(tmp_path):
     text = CUP.read_text(encoding="utf-8")
     old = '"dia" = [4.0894, 4.191]\n"nominal_dia" = 4.0894\n"thru" = true\n"process" = "drill"'
     assert text.count(old) == 1
@@ -987,18 +999,18 @@ def test_a_reamed_bore_prints_four_places_and_its_reamer(tmp_path):
     )
     params = BAR | {"stock_dia_in": 0.5}
     cad = load_turned_bush(source, params, "turned-cup")
-    # A .0005 band: three places would print .162-.163, a band it is not.
+    # The reamer makes the bore: it prints the reamer's size, never a band.
     reamed = render_cad_svg(
         _svg(hold="bar", out="datum", work="face centre drill ream part"), cad, params
     ).decode()
     assert "drill under the reamer" in reamed
-    assert "ream the Ø.1620–.1625 hole" in reamed
+    assert "ream Ø.1620 thru" in reamed
     drilled = render_cad_svg(
-        _svg(hold="bar", out="datum", work="face centre drill part"), cad, params
+        _svg(hold="bar", out="datum", work="drill", done="face turn"), cad, params
     ).decode()
-    assert "drill the Ø.1620–.1625 hole" in drilled
+    assert "drill under the reamer" in drilled
     inspect = render_cad_svg(_svg(hold="inspect"), cad, params).decode()
-    assert "Ø.1620–.1625" in inspect
+    assert "Ø.1620 ream" in inspect and "Ø.1620–.1625" not in inspect
     # A wider band keeps three places (the cup's own .161-.165 drilled hole).
     wide = load_turned_bush(CUP, params, "turned-cup")
     picture = render_cad_svg(_svg(hold="inspect"), wide, params).decode()
@@ -1027,6 +1039,16 @@ def test_a_basic_bore_under_a_plus_band_makes_the_band_middle(tmp_path):
     assert values["bore_basic_in"] == pytest.approx(0.16)
     assert values["bore_dia_mm"] == pytest.approx(4.09575)
     assert values["bore_dia_min_in"] == pytest.approx(0.161)
+    # The band is the acceptance then, printed to four places (a band under
+    # .002 in wide), never the basic size under it.
+    params = BAR | {"stock_dia_in": 0.5}
+    cad = load_turned_bush(source, params, "turned-cup")
+    reamed = render_cad_svg(
+        _svg(hold="bar", out="datum", work="ream", done="face turn drill"), cad, params
+    ).decode()
+    assert "ream Ø.1610–.1615 thru" in reamed
+    inspect = render_cad_svg(_svg(hold="inspect"), cad, params).decode()
+    assert "Ø.1610–.1615 ream" in inspect
     # A nominal over its band is still refused.
     source.write_text(
         text.replace(
