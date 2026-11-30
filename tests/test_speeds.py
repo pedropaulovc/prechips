@@ -184,3 +184,102 @@ def test_refusals_are_located(tmp_path, capsys, plan_text, shop_text, message):
     assert code == 2
     assert message in err
     assert not out.exists()
+
+
+CHART = SHOP.replace(
+    "rpm_ranges = [[70, 380], [380, 2000]]\n",
+    'rpm_ranges = [[70, 380], [380, 2000]]\nrpm_range_settings = ["belt A", "belt B"]\n'
+    "feed_chart = [\n"
+    '  { motion = "longitudinal", feed_mm_rev = 0.0635, setting = "gears 1, knob C" },\n'
+    '  { motion = "longitudinal", feed_mm_rev = 0.09652, setting = "gears 3, knob C" },\n'
+    '  { motion = "longitudinal", feed_mm_rev = 0.1143, setting = "gears 5, knob C" },\n'
+    "]\n"
+    'feed_chart_fallback = "from the headstock chart"\n',
+).replace("feed_mm_rev = 0.05\n", 'feed_mm_rev = 0.1016\nfeed_unit = "in/rev"\n')
+
+
+@pytest.mark.parametrize(
+    ("motion", "feed"),
+    [
+        # The nearest charted feed not above the setting's .004.
+        ("longitudinal", ".0038 in/rev longitudinal power feed: gears 3, knob C"),
+        # No cross row recorded: the setting's feed and the fallback.
+        ("cross", ".004 in/rev cross power feed: from the headstock chart"),
+    ],
+)
+def test_feed_chart_selection(tmp_path, motion, feed):
+    text = PLAN.replace(
+        'settings = "finish"\n', f'settings = "finish"\npower_feed = "{motion}"\n'
+    )
+    plan, _ = prepare(tmp_path, text, CHART)
+    assert operation(plan)["feed"] == feed
+
+
+def test_cli_prints_range_and_feed_selection(tmp_path, capsys):
+    text = PLAN.replace(
+        'settings = "finish"\n', 'settings = "finish"\npower_feed = "longitudinal"\n'
+    )
+    code, err, out = run(tmp_path, capsys, text, CHART)
+    assert code == 0, err
+    assert (
+        "1700 rpm, belt B; .0038 in/rev longitudinal power feed: gears 3, knob C"
+        in out.read_text(encoding="utf-8")
+    )
+
+
+@pytest.mark.parametrize(
+    ("plan_text", "shop_text", "message"),
+    [
+        (
+            PLAN,
+            CHART,
+            "operations[1].power_feed: required by shop.machines.lathe's feed chart",
+        ),
+        (
+            PLAN.replace(
+                'settings = "finish"\n', 'settings = "finish"\npower_feed = "cross"\n'
+            ),
+            SHOP,
+            "operations[1].power_feed: requires the setup machine's feed_chart",
+        ),
+        (
+            PLAN.replace(
+                'settings = "finish"\n',
+                'settings = "finish"\npower_feed = "longitudinal"\n',
+            ),
+            CHART.replace("feed_mm_rev = 0.1016", "feed_mm_rev = 0.0508"),
+            "is finer than shop.machines.lathe.feed_chart's finest longitudinal feed",
+        ),
+        (
+            PLAN,
+            CHART.replace('["belt A", "belt B"]', '["belt A"]'),
+            "rpm_range_settings: expected one per rpm_ranges entry",
+        ),
+        (
+            PLAN.replace(
+                'settings = "finish"\n',
+                'settings = "finish"\npower_feed = "longitudinal"\n',
+            ),
+            CHART.replace("0.1143, setting", "0.09652, setting"),
+            "a second longitudinal row at 0.09652 mm/rev",
+        ),
+        (
+            PLAN,
+            CHART.replace('kind = "lathe"', 'kind = "mill"'),
+            'feed_chart: requires kind = "lathe"',
+        ),
+    ],
+)
+def test_feed_chart_refusals(tmp_path, capsys, plan_text, shop_text, message):
+    code, err, out = run(tmp_path, capsys, plan_text, shop_text)
+    assert code == 2
+    assert message in err
+    assert not out.exists()
+
+
+def test_hand_fed_operation_authors_its_feed_on_a_charted_machine(tmp_path):
+    text = PLAN.replace(
+        'settings = "finish"\n', 'settings = "finish"\nfeed = "compound handwheel"\n'
+    )
+    plan, _ = prepare(tmp_path, text, CHART)
+    assert operation(plan)["feed"] == "compound handwheel"
