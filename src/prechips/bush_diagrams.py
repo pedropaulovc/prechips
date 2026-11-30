@@ -1059,16 +1059,40 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     if "recess_dia_mm" in values:
         items.append((*_recess_anchor(page, values), _recess_lines()))
     countersinks = []
+    # Where the countersinks' label lands: on a mouth cone when one is drawn.
+    csk_anchor = (page.x(values["length_mm"] / 2), _AXIS)
+    hole = values.get("bore_dia_mm", values.get("tap_major_mm"))
     for name in _countersinks(values):
         ends = values[f"{name}_ends"]
         where = "both ends" if len(ends) > 1 else _CSK_ENDS[ends[0]]
         head, tail = _csk_text(name).split(" × ")
         countersinks += [head, f"× {tail}, {where}"]
+        if hole is None:
+            continue
+        # The mouth cones at the hole's ends, hidden: the countersink's
+        # largest diameter at the face, down its angle to the hole.
+        mouth = values[f"{name}_dia_max_mm"] / 2
+        depth = (mouth - hole / 2) / math.tan(
+            math.radians(values[f"{name}_angle_deg"] / 2)
+        )
+        for end, inward in (("datum_end", 1), ("far_end", -1)):
+            if end not in ends or depth <= 0:
+                continue
+            face = 0.0 if end == "datum_end" else length
+            x0, x1 = page.x(face), page.x(face + inward * depth)
+            groups["hidden"].append(
+                _el(
+                    "path",
+                    d=f"M{x0:.2f} {page.up(mouth):.2f}L{x1:.2f} {page.up(hole / 2):.2f}"
+                    f"M{x0:.2f} {page.up(-mouth):.2f}L{x1:.2f} {page.up(-hole / 2):.2f}",
+                )
+            )
+            csk_anchor = ((x0 + x1) / 2, page.up(-(mouth + hole / 2) / 2))
     if values.get("tap_kind") == "thru":
         lines = ["{{cad.tap_thread}} through,", *countersinks]
         items.append((page.x(values["length_mm"] / 2), _AXIS, lines))
     elif countersinks:
-        items.append((page.x(values["length_mm"] / 2), _AXIS, countersinks))
+        items.append((*csk_anchor, countersinks))
     if "bore_dia_mm" in values:
         items.append(
             (
