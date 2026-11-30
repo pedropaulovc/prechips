@@ -12,7 +12,7 @@ from math import floor, isfinite
 from pathlib import Path
 from xml.etree import ElementTree
 
-from prechips import availability, indexing, milling, palette, speeds
+from prechips import availability, indexing, palette, speeds
 from prechips.cad import Agreed, CadData, CadError, bind_data, bind_text, load_cad
 from prechips.checks import CheckError, positive_mm
 from prechips.checks import fields as check_fields
@@ -1849,12 +1849,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
         )
         programs = setup.get("programs")
         facts = []
-        if (
-            "holding" in setup
-            or "datum" in setup
-            or index is not None
-            or programs
-        ):
+        if "holding" in setup or "datum" in setup or index is not None or programs:
             facts.append("<dl>")
             for key in ("holding", "datum"):
                 if key in setup:

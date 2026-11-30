@@ -89,11 +89,18 @@ def test_an_accepted_bond_prints_no_bond_line(tmp_path):
     assert derated in text
     text = text.replace(derated, 'accepted_by = "the shop owner, 2026-01-05"')
     plan.write_text(text, encoding="utf-8")
-    html = render_traveler(load_plan(plan))
+    loaded = load_plan(plan)
+    # The accepted basis is still read and checked like any bond.
+    from prechips import milling
+    from prechips.turning import load_config
+
+    milling.check(loaded, load_config(None))
+    html = render_traveler(loaded)
     # The basis stays in the plan; the sheet prints no provenance line.
     assert "Bond:" not in html
     assert "accepted by" not in html
     assert "data sheet" not in html
+    assert "the shop owner" not in html
 
 
 def test_the_bonded_outline_binds_depths_notches_and_bonded_areas():
@@ -192,7 +199,7 @@ def test_strap_pictures_land_leaders_on_features_and_key_roles_truthfully():
     svg = "{http://www.w3.org/2000/svg}"
     words = " ".join(text.text for text in key.iter(f"{svg}text"))
     assert "vise jaw, work holder" in words and "tape, bond" in words
-    assert "<dt>Bond:</dt>" not in html  # data-sheet strengths print nothing
+    assert "<dt>Bond:</dt>" not in html
     assert not {"strap", "clamp", "hold-down"} & set(re.split(r"[ ,]+", words))
 
     def group(root, role):

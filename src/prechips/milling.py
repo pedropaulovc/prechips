@@ -67,7 +67,7 @@ _BASIS_NOTE = {
 _TAB_KEYS = {"stations_mm", "section_mm", "length_mm"}
 # A bond's strengths have exactly one basis: a data sheet's, derated by the
 # plan, or figures the shop accepts on a named person's word (accepted_by),
-# used as written and printed on the sheet as accepted.
+# used as written; the basis stays in the plan and is not printed.
 _BOND_KEYS = {"shear_mpa", "tensile_mpa", "pieces"}
 _BOND_BASIS = {"derating", "accepted_by"}
 _PIECE_KEYS = {
