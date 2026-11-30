@@ -205,8 +205,9 @@ def test_strap_pictures_land_leaders_on_features_and_key_roles_truthfully():
     def group(root, role):
         return root.find(f"{svg}g[@class='{role}']")
 
-    # Bonded outline: tape under the blank, no clamp, the hub screw as hardware.
-    assert len(group(outline, "bond")) == 1 and len(group(outline, "clamp")) == 0
+    # Bonded outline: tape under the blank, no edge clamp (only the two vise
+    # jaws hold the plate), the hub screw as hardware.
+    assert len(group(outline, "bond")) == 1 and len(group(outline, "clamp")) == 2
     hardware = [
         e for e in outline.iter(f"{svg}circle") if e.get("class") == "part-rest"
     ]
