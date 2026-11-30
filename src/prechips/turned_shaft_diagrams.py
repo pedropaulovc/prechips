@@ -3,14 +3,17 @@
 One picture per setup, drawn from the ``turned_shaft`` adapter's values.
 ``data-hold`` names how the work is held:
 
-- ``saw``: the round stock (``process.stock_dia_in``) with the saw cut at
-  ``process.blank_length_in`` from its end, the blank dimensioned (a kerf
-  ``process.saw_kerf_in`` drawn when stated);
+- ``saw``: the round stock (``process.stock_dia_in``) on the saw bed, its
+  long end in the saw's vise (schematic), the blade on the waste side of
+  ``process.blank_length_in`` from the bar end with its feed arrowed, the
+  blank dimensioned (the blade's thickness, the kerf, from
+  ``process.saw_kerf_in`` when stated, else schematic);
 - ``bar``: round bar in the chuck, ``process.parts_per_pull`` parts (one by
   default) out past the jaws, each a ``cad.pitch_mm`` along the bar; with
   ``process.centre_stub_in`` (inside ``process.face_allowance_in``, and
   ``face`` in ``data-work``), that much bar is kept beyond the out end's Z0
-  as a stub, a tailstock dead centre in its centre hole;
+  as a stub, a tailstock dead centre in its centre hole; the parting blade
+  drawn at ``process.blade_width_in`` when given (else the kerf);
 - ``blank``: a sawn blank in the chuck, ``cad.end_stickout_mm`` out, the
   ``cad.face_stock_per_end_mm`` on its out end (``data-wrap="shim"`` on a
   bar or blank draws the jaws over a shim wrap);
@@ -40,6 +43,12 @@ the inspection's x0 end, or a turned-round blank's out end in its caption.
 ``data-piece="offcut"`` on a ``blank`` hold not turned round names the
 chucked piece a trial offcut (caption and jaw label), e.g. the offcut a
 radius turner is set on; the default ``blank`` names the sawn blank.
+
+Every tool drawn has its feed arrowed (the ball turner its sweep); a
+ball turner sweeping the dome draws no turning tool for it, so a picture
+with ``data-work="dome"`` shows that one tool. The vise draws its end mill
+at one moment in both views: on the first flat from above, its pass
+arrowed, and over the flat in the end view, whose parallel is broken off.
 
 Lathe holds are side elevations, chuck at the left, ``data-out`` (``datum``
 or ``far``) the part's end toward the tailstock. ``data-work`` lists what the
@@ -86,7 +95,7 @@ from xml.etree import ElementTree
 from prechips.bush_diagrams import _AXIS, _JAW, _SHIM, _chuck
 from prechips.cad import CadError
 from prechips.cad_diagrams import Element, Layout, _bound, _cad, _el, _line, _rect
-from prechips.jig_diagrams import _datum_label, _finish, _groups, _param, _title
+from prechips.jig_diagrams import _datum_label, _finish, _groups, _label, _param, _title
 from prechips.shaft_diagrams import (
     CHAR,
     _break,
@@ -125,6 +134,14 @@ _END_VIEW_HALF = 60.0
 # With no process.jaw_top_over_od_mm, the jaw tops drawn this far above
 # the rod's centre, px (schematic).
 _JAW_TOP_DRAWN = 4.0
+# The saw picture: bar drawn past the cut for the saw's vise, px; the
+# blade's drawn thickness when no process.saw_kerf_in states it, px; the
+# blade drawn this far above the bar, then broken off, px; the saw bed's
+# drawn depth, px. All schematic.
+_SAW_REST = 170.0
+_SAW_BLADE = 5.0
+_SAW_BLADE_UP = 56.0
+_SAW_BED = 16.0
 
 
 @dataclass(frozen=True)
@@ -442,6 +459,18 @@ def _ball_turner(
         for i in range(_ARC + 1)
     ]
     groups["hidden"].append(_el("path", d="M" + "L".join(_pt(*p) for p in arc)))
+    # The sweep arrowed beside the tip's path, from the apex toward the
+    # operator, just outside it.
+    outside = [
+        (
+            view.x(-radius + (radius + 8 / view.scale) * math.cos(sweep * i / _ARC)),
+            view.down((radius + 8 / view.radial) * math.sin(sweep * i / _ARC)),
+        )
+        for i in range(_ARC // 3, _ARC + 1)
+    ]
+    groups["arrow"].append(
+        _el("path", d="M" + "L".join(_pt(*p) for p in outside), fill="none")
+    )
     tip = arc[-1]
     # The bit: a narrow bar from the pivot to the tip. A large radius puts
     # the pivot left of the window (inside the jaws): the bar then starts at
@@ -678,12 +707,21 @@ def _lathe(
     other = "far" if out == "datum" else "datum"
     to_length = hold == "regrip" or f"face-{other}" in made
     _labels(values, view, work, z_of, out, above, below, to_length, stub=stub)
-    if work & {"face", "turn", "dome", "groove", "chamfer"}:
-        # The turning tool, beside the out end, clear of the labels.
+    # A ball turner sweeps the dome itself: no turning tool for it.
+    turning = {"face", "turn", "groove", "chamfer"}
+    if tool != "ball-turner":
+        turning.add("dome")
+    if work & turning:
+        # The turning tool, beside the out end, clear of the labels, its feed
+        # arrowed: in across the face when facing, else toward the chuck.
         x = view.x(bar_end) + 4
         groups["cutter"].append(
             _el("path", d=f"M{x:.2f} {bottom + 6:.2f}l18 5v28h-18z")
         )
+        if "face" in work:
+            groups["arrow"].append(_line(x + 28, bottom + 38, x + 28, bottom + 10))
+        else:
+            groups["arrow"].append(_line(x + 48, bottom + 20, x + 24, bottom + 20))
     prefix = f"dome_{out}"
     if "dome" in work and tool == "ball-turner":
         _ball_turner(groups, values, view, prefix, below)
@@ -700,6 +738,9 @@ def _lathe(
         groups["cutter"].append(
             _el("path", d="M" + "L".join(_pt(*p) for p in points) + "Z")
         )
+        # Fed in along the axis, onto the dome.
+        low = bottom_side[-1][1] + 10
+        groups["arrow"].append(_line(back + 6, low, back - 24, low))
         # Its label's leader ends on the tool body, just under its top edge.
         text = _dome_text(values, prefix)
         if "steps" in work:
@@ -707,10 +748,19 @@ def _lathe(
         above.append((back - 12, top_side[0][1] + 4, text))
     if "part" in work:
         line = -length - float(values.get("regrip_allowance_mm", 0.0))
-        x = view.x(line - kerf)
-        groups["cutter"].append(_rect(x, bottom + 4, kerf * scale, 40))
+        # The blade at its own width (process.blade_width_in, else the
+        # kerf), its tailstock-side face on the parting line, plunged in.
+        blade = (
+            _param(parameters, "blade_width_in") * 25.4
+            if "blade_width_in" in parameters
+            else kerf
+        )
+        x = view.x(line - blade)
+        groups["cutter"].append(_rect(x, bottom + 4, blade * scale, 40))
+        right = x + blade * scale + 6
+        groups["arrow"].append(_line(right, bottom + 40, right, bottom + 10))
         below.append(
-            (x + kerf * scale / 2, bottom + 44, ["parting blade:", "part off"])
+            (x + blade * scale / 2, bottom + 44, ["parting blade:", "part off"])
         )
     if "thread" in work and "thread_z0_mm" in values:
         radius = values[f"{values['thread_on']}_dia_mm"] / 2
@@ -727,6 +777,8 @@ def _lathe(
                     f"H{x - 7:.2f}V{y - 12:.2f}Z",
                 )
             )
+            # Fed along the thread toward the chuck.
+            groups["arrow"].append(_line(x + 34, y - 26, x + 12, y - 26))
             above.append((x, y - 40, ["single-point threading bit:", *lines]))
         else:
             x = view.x(face) + 40
@@ -737,6 +789,10 @@ def _lathe(
                 _rect(x, view.down(radius), 14, 16),
                 _rect(x + 14, _AXIS - 12, 40, 24),
             ]
+            # Run on toward the chuck.
+            groups["arrow"].append(
+                _line(x + 30, view.down(radius) + 26, x + 6, view.down(radius) + 26)
+            )
             above.append(
                 (x + 7, view.up(radius) - 16, ["die from the tailstock:", *lines])
             )
@@ -1152,7 +1208,9 @@ def _size(values: dict, name: str) -> list[str]:
     if values.get(f"{name}_stock"):
         return [f"Ø{{{{cad.{name}_ref_in:.4dot}}}}", "as bought"]
     if values.get(f"{name}_as_supplied"):
-        return [f"Ø{_band(f'{name}_dia', 4)}", "as supplied"]
+        # Left as supplied: the bar was checked against the band when the
+        # plan loaded; the picture quotes the nominal, as a reference.
+        return [f"(Ø{{{{cad.{name}_nominal_mm:in.4dot}}}})", "as supplied"]
     if f"{name}_dia_min_in" in values:
         return [f"Ø{_band(f'{name}_dia', 4)}"]
     if f"{name}_interference_min_in" in values:
@@ -1426,12 +1484,32 @@ def _vise(
     width = 2 * big
     if "parallel_thickness_mm" in parameters:
         width = min(_param(parameters, "parallel_thickness_mm") * k, 2 * big)
-    groups["fixture-support"].append(_rect(cx - width / 2, cy + big, width, 22))
+    # Drawn short: its foot is a break line.
+    foot, x = cy + big + 22, cx - width / 2
+    zig = "".join(
+        f"L{_pt(x + width * (1 - (i + 0.5) / 4), foot + (3 if i % 2 else -3))}"
+        for i in range(4)
+    )
+    groups["fixture-support"].append(
+        _el(
+            "path",
+            d=f"M{_pt(x, cy + big)}H{x + width:.2f}V{foot:.2f}{zig}L{_pt(x, foot)}Z",
+        )
+    )
     # The end mill over the flat at its own diameter to this view's scale,
     # its square end (drawn round) on the flat: centred on the flat, where
     # every crossing of its width passes. Drawn short to a break line
     # _SHANK_ABOVE over the flat or the jaw tops, whichever is higher.
     groups["cutter"].append(_tool(cx, cutter, flat_y, view_top, broken=True))
+    # The same moment from above: the end mill on the first flat at its start,
+    # centred across it as the end view draws it, its pass along the flat
+    # arrowed.
+    a, b = sorted((view.x(values[f"{f}_z0_mm"]), view.x(values[f"{f}_z1_mm"])))
+    rx, ry = mill / 2 * scale, mill / 2 * radial
+    groups["cutter"].append(
+        _el("ellipse", cx=f"{a + rx:.2f}", cy=_AXIS, rx=f"{rx:.2f}", ry=f"{ry:.2f}")
+    )
+    groups["arrow"].append(_line(a + rx, _AXIS, max(b - rx, a + rx + 24), _AXIS))
     groups["label"].append(
         _el("text", "end view", x=cx, y=cy + big + 40, text_anchor="middle")
     )
@@ -1442,25 +1520,24 @@ def _vise(
 
 
 def _saw(groups: Groups, values: dict, parameters: dict) -> Layout:
-    """The stock with the saw cut a blank's length from its end."""
+    """The stock on the saw bed, its long end in the saw's vise, the blade on
+    the waste side of the blank's length, feeding down."""
     blank = _param(parameters, "blank_length_in") * 25.4
     stock = _param(parameters, "stock_dia_in") * 12.7
     kerf = (
         _param(parameters, "saw_kerf_in") * 25.4 if "saw_kerf_in" in parameters else 0.0
     )
-    rest = 0.25 * blank
-    scale = min(14.0, 520.0 / (blank + kerf + rest))
+    scale = min(14.0, (520.0 - _SAW_REST) / (blank + kerf))
     radial = min(max(scale, 24.0 / stock), 70.0 / stock)
     view = _View(60.0, 0.0, scale, radial)
     _title(groups, 20, 24, _TITLES["saw"] + _exaggerated(scale, radial))
     top, bottom = view.up(stock), view.down(stock)
-    end = view.x(blank + kerf + rest)
+    cut = view.x(blank)
+    end = view.x(blank + kerf) + _SAW_REST
     groups["part-arriving"].append(_rect(view.x(0), top, end - view.x(0), bottom - top))
     groups["part-kept"].append(_rect(view.x(0), top, blank * scale, bottom - top))
     if kerf:
-        groups["part-removed"].append(
-            _rect(view.x(blank), top, kerf * scale, bottom - top)
-        )
+        groups["part-removed"].append(_rect(cut, top, kerf * scale, bottom - top))
     groups["part-rest"].append(
         _el(
             "path",
@@ -1468,25 +1545,56 @@ def _saw(groups: Groups, values: dict, parameters: dict) -> Layout:
             f"{_break(end, top, bottom)}H{view.x(blank + kerf):.2f}Z",
         )
     )
-    x = view.x(blank + kerf / 2)
-    groups["cutter"].append(_rect(x - 3, top - 46, 6, 40))
+    # The blade edge-on, its thickness the stated kerf (else schematic), on
+    # the waste side of the blank's length: its edge on the length, the
+    # waste beyond it. Its tip touches the bar; the blade is broken off above.
+    blade = max(kerf * scale, 2.0) if kerf else _SAW_BLADE
+    high = top - _SAW_BLADE_UP
+    zig = blade / 4
+    groups["cutter"].append(
+        _el(
+            "path",
+            d=f"M{_pt(cut, top)}V{high:.2f}"
+            f"L{_pt(cut + zig, high - 4)}L{_pt(cut + 3 * zig, high + 4)}"
+            f"L{_pt(cut + blade, high)}V{top:.2f}Z",
+        )
+    )
+    groups["arrow"].append(_line(cut - 10, high + 6, cut - 10, top - 6))
+    # The saw bed under the bar, slotted under the blade, and the saw's vise
+    # on the long end: the moving jaw in front of the bar, the fixed jaw
+    # behind it standing above. Schematic sizes.
+    floor = bottom + _SAW_BED
+    groups["fixture-table"] += [
+        _rect(view.x(0) - 30, bottom, cut - 4 - (view.x(0) - 30), _SAW_BED),
+        _rect(cut + blade + 4, bottom, end + 20 - (cut + blade + 4), _SAW_BED),
+    ]
+    jaw = view.x(blank + kerf) + 30
+    groups["fixture-vise"].append(_rect(jaw, top - 18, 50, bottom - top + 18))
+    groups["clamp"].append(_rect(jaw, top - 8, 50, bottom - top + 8))
+    _label(groups, view.x(0) - 24, floor - 4, "saw bed")
     groups["centre-line"].append(_line(view.x(0) - 20, _AXIS, end + 20, _AXIS))
     _dimension(
         groups,
         view.x(0),
-        view.x(blank),
-        bottom + 30,
+        cut,
+        floor + 26,
         bottom + 2,
         "blank {{process.blank_length_in:.3dot}}",
     )
     above = [
-        (x, top - 46, ["saw"]),
+        (
+            cut + blade / 2,
+            high - 4,
+            ["saw blade, feeding down,", "on the waste side"]
+            + ([] if kerf else ["(thickness schematic)"]),
+        ),
+        (jaw + 25, top - 18, ["saw vise (schematic):", "jaw in front of the bar"]),
         (view.x(0) + 30, top, ["bar Ø{{process.stock_dia_in:.4dot}}"]),
     ]
-    head = _callouts(groups, above, top - 56, above=True)
+    head = _callouts(groups, above, high - 10, above=True)
     if head < 34:
         raise CadError("turned-shaft: labels run off the top of the picture")
-    return _finish(groups, bottom + 50)
+    return _finish(groups, floor + 40)
 
 
 TURNED_SHAFT_LAYOUTS = {"turned-shaft": _layout}

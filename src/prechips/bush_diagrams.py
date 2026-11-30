@@ -33,6 +33,16 @@ here where those passes run over it, else as it arrived, for a later setup;
 in a regrip the others are finished already; ``data-chamfers`` names the
 chamfers a setup with ``chamfer`` cuts (all by default); ``data-chuck``
 (``3-jaw`` or ``4-jaw``) names the chuck;
+On a bar or block a part not turned (``turn`` in neither ``data-work`` nor
+``data-done``) stands at the bar's size. ``data-done`` (a bar or block
+hold) lists what an earlier setup or
+operation made, drawn made with no tool and no callout, from ``face`` (Z0
+marked), ``turn`` (the part stands turned, no arriving bar over it),
+``drill``, ``ream``, ``pocket``, ``tap`` and ``recess`` (their holes drawn),
+so one operation's picture shows only its own tool; every tool drawn has
+its feed arrowed, and the parting blade is drawn at
+``process.blade_width_in`` when given (else the kerf), its tailstock-side
+face on the parting line;
 ``data-member`` draws a member on its own bar (the default member when
 omitted or named). Part
 sizes come from the adapter; chuck, jaws, lathe bits, bolt and nut are
@@ -73,6 +83,8 @@ _WORK = (
     "chamfer",
     "part",
 )
+# What an earlier setup or operation made, drawn made with no tool.
+_DONE = ("face", "turn", "drill", "ream", "pocket", "tap", "recess")
 _CHUCKS = ("3-jaw", "4-jaw")
 _TITLES = {
     "bar": "Bar in the chuck, seen from the operator's side",
@@ -171,10 +183,23 @@ def _bore_band(values: dict) -> str:
     return _band("bore_dia", 4 if spread < 0.002 else 3)
 
 
+def _ream_size(values: dict) -> str:
+    """The reamer's size: the bore's basic size under a plus band, else its
+    nominal. A reamed bore is made by its reamer; the picture quotes that
+    size, never a band the drawing may only imply."""
+    if "bore_basic_in" in values:
+        return "Ø{{cad.bore_basic_in:.4dot}}"
+    return "Ø{{cad.bore_dia_mm:in.4dot}}"
+
+
 def _size(values: dict, name: str) -> list[str]:
     """The printed acceptance of one turned diameter, on two lines."""
     if values.get(f"{name}_stock"):
         return [f"Ø{{{{cad.{name}_ref_in:.4dot}}}}", "bar as bought"]
+    if values.get(f"{name}_as_supplied"):
+        # Left as supplied: the bar's size was checked against the band when
+        # the plan loaded; the picture quotes the nominal, as a reference.
+        return [f"(Ø{{{{cad.{name}_nominal_mm:in.4dot}}}})", "as supplied"]
     fit = [f"{_band(f'{name}_clearance', 4)} under its mate"]
     if f"{name}_dia_min_in" in values:
         spread = values[f"{name}_dia_max_in"] - values[f"{name}_dia_min_in"]
@@ -189,9 +214,13 @@ def _size(values: dict, name: str) -> list[str]:
 
 
 def _length_text(values: dict) -> str:
+    # A disc (axial size under a quarter of its O.D.) has a thickness.
+    word = "length"
+    if values["length_mm"] < values.get("outer_dia_mm", 0.0) / 4:
+        word = "thickness"
     if values.get("length_supply"):
-        return "length {{cad.length_min_in:.2dot}} MIN"
-    return "length {{cad.length_min_in:.3dot}}–{{cad.length_max_in:.3dot}}"
+        return f"{word} {{{{cad.length_min_in:.2dot}}}} MIN"
+    return f"{word} {{{{cad.length_min_in:.3dot}}}}–{{{{cad.length_max_in:.3dot}}}}"
 
 
 class _Page:
@@ -380,6 +409,7 @@ def _tailstock(
                 f"V{_AXIS + 5:.2f}H{x + 8:.2f}Z",
             )
         )
+        groups["arrow"].append(_line(x + 60, _AXIS + 14, x + 30, _AXIS + 14))
         return x + 26, _AXIS - 5
     dia, end, point_deg = tool
     width = dia * page.scale
@@ -396,6 +426,9 @@ def _tailstock(
     )
     element[1]["transform"] = f"rotate(90 {page.x_out:.2f} {_AXIS:.2f})"
     groups["cutter"].append(element)
+    # Fed in toward the chuck, arrowed under it.
+    y = _AXIS + width / 2 + 10
+    groups["arrow"].append(_line(x_tail + 50, y, x_tail + 20, y))
     return x_tail + _STICK / 2, _AXIS - width / 2
 
 
@@ -407,6 +440,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     out = root.attrib.pop("data-out", "datum")
     work = set(root.attrib.pop("data-work", "").split())
     holes = set(root.attrib.pop("data-holes", "").split())
+    done = set(root.attrib.pop("data-done", "").split())
     chuck = root.attrib.pop("data-chuck", "4-jaw" if hold == "block" else "3-jaw")
     grip = root.attrib.pop("data-grip", "outer")
     member = root.attrib.pop("data-member", None)
@@ -437,6 +471,11 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     if holes - set(_HOLES):
         raise CadError(
             f"turned-bush: unknown data-holes {', '.join(sorted(holes - set(_HOLES)))}"
+        )
+    if done - set(_DONE) or done & work or (done and hold not in ("bar", "block")):
+        raise CadError(
+            f"turned-bush: data-done names what is made before, from"
+            f" {', '.join(_DONE)}, none in data-work, on a bar or block hold"
         )
     if chuck not in _CHUCKS:
         raise CadError("turned-bush: data-chuck must be 3-jaw or 4-jaw")
@@ -497,11 +536,12 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     _title(groups, 20, 24, _TITLES[hold])
     if hold == "inspect":
         return _inspect(groups, values, outer, datum_label or "Z0 datum end")
-    if "drill" in work:
+    made = work | done
+    if "drill" in made:
         holes.add("bore" if "bore_dia_mm" in values else "tap")
-    if "ream" in work:
+    if "ream" in made:
         holes.add("bore")
-    holes |= work & {"pocket", "tap", "recess"}
+    holes |= made & {"pocket", "tap", "recess"}
     names = [seg[0] for seg in _segments(values, outer)]
     turned = set(names)
     if turn is not None:
@@ -542,6 +582,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         chamfers,
         seat or "chuck",
         z0,
+        done,
     )
 
 
@@ -560,6 +601,7 @@ def _setup(
     chamfers: list,
     seat: str,
     z0_at: str,
+    done: set,
 ) -> Layout:
     length = _cad(values, "length_mm")
     segments = _segments(values, outer)
@@ -590,6 +632,9 @@ def _setup(
             seg if seg[0] in turned else (*seg[:3], left if seg[3] < left else stock)
             for seg in segments
         ]
+    if hold in ("bar", "block") and "turn" not in work | done:
+        # Not turned yet: the part stands at the bar's (or blank's) size.
+        segments = [(*seg[:3], stock) for seg in segments]
     face = 0.0
     if "face" in work and hold == "regrip":
         # The regrip faces off what the parting left on the parted end.
@@ -637,7 +682,9 @@ def _setup(
                 f"{_break(back, low, y)}Z",
             )
         )
-        groups["part-arriving"].append(_rect(back, y, x_tail - back, low - y))
+        if "turn" not in done:
+            # Turned earlier: the part stands as turned, not in the bar.
+            groups["part-arriving"].append(_rect(back, y, x_tail - back, low - y))
         _chuck(groups, page, _LEFT, x_jaw, stock, 0.0)
         bar = (
             f"bar Ø{{{{process.{stock_key}:.4dot}}}}"
@@ -759,14 +806,25 @@ def _setup(
         dished = "recess" in holes and "recess_z0_mm" in values
         if through == "tap" and out == "datum" and dished:
             x_hole = page.x(values["recess_z0_mm"], shift)
-        if kerf and hold in ("bar", "block") and {"drill", "part"} <= work:
-            # A through hole is drilled past the parting line: from the
-            # hole's chuck-side end it runs on through any regrip allowance
-            # and the kerf.
+        parted = (
+            _param(parameters, "part_kerf_in") * 25.4
+            if "part_kerf_in" in parameters
+            else 0.0
+        )
+        if (
+            parted
+            and hold in ("bar", "block")
+            and "drill" in work | done
+            and not (through == "tap" and out == "datum" and dished)
+        ):
+            # A through hole is drilled past the parting line of a part
+            # parted off this setup, in every picture of it: from the hole's
+            # chuck-side end it runs on through any regrip allowance and the
+            # kerf.
             radius = (
                 values[f"{'bore' if through == 'bore' else 'tap_drill'}_dia_mm"] / 2
             )
-            x_cut = page.x(beyond, shift) - kerf * scale
+            x_cut = page.x(beyond, shift) - parted * scale
             a, b = sorted((x_end, x_cut))
             groups["hidden"].append(_rect(a, page.up(radius), b - a, page.size(radius)))
             x_hole = a
@@ -787,7 +845,8 @@ def _setup(
         groups["part-removed"].append(
             _rect(page.x_out, page.up(radius), face * scale, page.size(radius))
         )
-    if not (hold in ("bar", "block") and (out == "far" or "face" not in work)):
+    faced = "face" in work | done
+    if not (hold in ("bar", "block") and (out == "far" or not faced)):
         datum_x = page.x(0.0)
         if hold == "regrip" and z0_at == "out":
             # A regrip that turns, or one set by data-z0="out", sets its DRO
@@ -846,15 +905,34 @@ def _setup(
             text = ["face the end", "square"]
         below.append((page.x_out + 1, 2 * _AXIS - top_y, text))
     if "turn" in work or "face" in work or "chamfer" in work:
+        y = 2 * _AXIS - top_y + 6
         groups["cutter"].append(
-            _el("path", d=f"M{page.x_out:.2f} {2 * _AXIS - top_y + 6:.2f}l18 5v44h-18z")
+            _el("path", d=f"M{page.x_out:.2f} {y:.2f}l18 5v44h-18z")
         )
+        # Its feed arrowed: in across the face when facing, else toward the
+        # chuck.
+        x = page.x_out
+        if "face" in work:
+            groups["arrow"].append(_line(x + 28, y + 40, x + 28, y + 8))
+        else:
+            groups["arrow"].append(_line(x + 50, y + 22, x + 26, y + 22))
     if "part" in work:
-        a = page.x(beyond) - kerf * scale
-        groups["cutter"].append(_rect(a, 2 * _AXIS - top_y + 4, kerf * scale, 46))
+        # The blade at its own width (process.blade_width_in, else the
+        # kerf), its tailstock-side face on the parting line, plunged in.
+        blade = (
+            _param(parameters, "blade_width_in") * 25.4
+            if "blade_width_in" in parameters
+            else kerf
+        )
+        a = page.x(beyond) - blade * scale
+        y = 2 * _AXIS - top_y + 4
+        groups["cutter"].append(_rect(a, y, blade * scale, 46))
+        groups["arrow"].append(
+            _line(a + blade * scale + 6, y + 40, a + blade * scale + 6, y + 8)
+        )
         below.append(
             (
-                a + kerf * scale / 2,
+                a + blade * scale / 2,
                 2 * _AXIS - top_y + 50,
                 ["parting blade:", "part off"],
             )
@@ -873,11 +951,11 @@ def _setup(
             "centre": "centre drill",
             # A reamed bore: the drill opens it under the reamer, which
             # makes the printed size.
-            "drill": "drill under the reamer"
-            if "ream" in work
             # An assembly bore: the part leaves it under size for the ream.
-            else "drill under the assembly ream"
+            "drill": "drill under the assembly ream"
             if values.get("bore_at_assembly")
+            else "drill under the reamer"
+            if "ream" in work or values.get("bore_process") == "ream"
             else f"drill the Ø{_bore_band(values)} hole"
             if "bore_dia_mm" in values
             else "drill through"
@@ -888,7 +966,7 @@ def _setup(
             "tap": "tap {{cad.tap_thread}}",
         }
         if "ream" in work:
-            lines["ream"] = f"ream the Ø{_bore_band(values)} hole"
+            lines["ream"] = f"ream {_ream_size(values)} thru"
         head = "tailstock, in turn:" if len(hole_work) > 1 else "tailstock:"
         above.append((*anchor, [head, *(lines[t] for t in hole_work)]))
     if "chamfer" in work and chamfers:
@@ -981,6 +1059,8 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
                 # here under size, reamed at assembly.
                 ["bore drilled under size,", "reamed at assembly"]
                 if values.get("bore_at_assembly")
+                else ["bore", f"{_ream_size(values)} ream"]
+                if values.get("bore_process") == "ream"
                 else [
                     # A drilled hole is a hole: "bore" would also name a
                     # pocket a boring bar opens on the same sheet.
