@@ -113,9 +113,9 @@ def per_rev_feed(
     if not fits:
         finest = min(row["feed_mm_rev"] for row in rows)
         raise CheckError(
-            f"{op_where}: {where}.feed_mm_rev {text} ({shared['feed_mm_rev']:g} "
-            f"mm/rev) is finer than {machine['where']}.feed_chart's finest "
-            f"{motion} feed, {finest:g} mm/rev"
+            f"{op_where}: {where}.feed_mm_rev {shared['feed_mm_rev']:g} is finer "
+            f"than {machine['where']}.feed_chart's finest {motion} feed, "
+            f"{finest:g} mm/rev"
         )
     row = max(fits, key=lambda item: item["feed_mm_rev"])
     chosen = per_rev_text(row["feed_mm_rev"], unit, f"{machine['where']}.feed_chart")
@@ -186,7 +186,10 @@ def setting_values(
 
     values = {}
     machine = None
-    if machine_ref is not None and (per_rev or "sfm" in shared):
+    if machine_ref is not None and (
+        ("sfm" in shared and "rpm" not in operation)
+        or (per_rev and "feed" not in operation)
+    ):
         machine = shop.record(
             shop_data, "machines", machine_ref, f"{op_where}.machine_ref"
         )
@@ -197,9 +200,8 @@ def setting_values(
         diameter = _positive(
             operation["cut_diameter_mm"], f"{op_where}.cut_diameter_mm"
         )
-        if machine_ref is None:
+        if machine is None:
             raise CheckError(f"{op_where}: {where}.sfm requires setup machine_ref")
-        assert machine is not None
         ranges = shop.fact(machine, "rpm_ranges")
         rpm = calculated_rpm(12 * shared["sfm"] / (pi * diameter / 25.4), ranges)
     if rpm is not None:
