@@ -424,9 +424,9 @@ def _cone(name: str, feature: dict, shape: _Shape, values: dict) -> None:
             shape.extend(other, centre[other] - large / 2, centre[other] + large / 2)
     span = sorted((centre[index], centre[index] + sign * length))
     shape.extend(index, *span)
-    # A banded large end may turn over its nominal.
-    if _is_band(feature.get("dia")):
-        large_most = max(large, feature["dia"][1])
+    # A banded large end the drawing lists may turn over its nominal.
+    if "dia" in feature.get("requirements", ()):
+        large_most = max(large, _band(feature, "dia", name)[1])
     else:
         large_most = large
     shape.cylinders[name] = (index, (span[0], span[1]), small, large_most / 2)
@@ -603,6 +603,11 @@ def _across(point: list, index: int) -> tuple:
     return tuple(point[i] for i in range(3) if i != index)
 
 
+def _offset(at: list, centre: list, index: int) -> float:
+    """How far a point lies off an axis line along a model axis."""
+    return math.dist(_across(at, index), _across(centre, index))
+
+
 def _exit(name: str, feature: dict, values: dict, shape: _Shape) -> None:
     """Where a hole entered in a turned outside or hex prism along its axis
     leaves the material: it runs on through every outside on that axis line
@@ -620,7 +625,7 @@ def _exit(name: str, feature: dict, values: dict, shape: _Shape) -> None:
     for outside, (axis, span, _least, outer) in shape.cylinders.items():
         if axis == index:
             centre = shape.positions[outside]
-            offset = math.hypot(*(at[i] - centre[i] for i in range(3) if i != index))
+            offset = _offset(at, centre, index)
             outsides.append((span, _across(centre, index), offset - radius >= outer))
     for outside, (axis, corner, span, _least, _af, most) in shape.prisms.items():
         if axis == index:
@@ -676,15 +681,24 @@ def _inside(name: str, feature: dict, values: dict, shape: _Shape) -> None:
             raise CadError(f"{name}: breaks out of the part along {_AXES[other]}")
     end = shape.end(name)
     exit_at = shape.exits.get(name)
+    if (
+        run != "thru"
+        and run[0] == "into"
+        and exit_at is not None
+        and sign * (end - exit_at) > _TOLERANCE
+    ):
+        raise CadError(f"{name}: leaves the part before reaching {run[1]}")
+    # How far the hole runs: a blind one to its drill's point.
+    far = end
     if run != "thru" and run[0] == "depth":
         # Every blind hole is drilled first (a reamed one too, its pilot under
         # the reamed size): bound its point with the largest diameter.
         point = feature["dia"][1] / 2 / math.tan(_POINT_HALF_ANGLE)
-        tip = end + sign * point
+        far = end + sign * point
         if (
-            not shape.low[index] - _TOLERANCE <= tip <= shape.high[index] + _TOLERANCE
+            not shape.low[index] - _TOLERANCE <= far <= shape.high[index] + _TOLERANCE
             or exit_at is not None
-            and sign * (tip - exit_at) > _TOLERANCE
+            and sign * (far - exit_at) > _TOLERANCE
         ):
             raise CadError(f"{name}: its blind end breaks out of the part")
     # A thread tapped only part way along a through or cross-drilled hole
@@ -694,21 +708,15 @@ def _inside(name: str, feature: dict, values: dict, shape: _Shape) -> None:
         and feature["thread_depth"][1] > abs(end - at[index]) + _TOLERANCE
     ):
         raise CadError(f"{name}.thread_depth: runs past the hole's length")
-    if (
-        run != "thru"
-        and run[0] == "into"
-        and exit_at is not None
-        and sign * (end - exit_at) > _TOLERANCE
-    ):
-        raise CadError(f"{name}: leaves the part before reaching {run[1]}")
-    extent = sorted((at[index], end))
+    # A blind hole is walled along its point too, at its full diameter.
+    extent = sorted((at[index], far))
     for outside, (cylinder_index, span, least_dia, _outer) in shape.cylinders.items():
         if cylinder_index != index:
             continue
         if extent[1] <= span[0] + _TOLERANCE or extent[0] >= span[1] - _TOLERANCE:
             continue
         centre = shape.positions[outside]
-        offset = math.hypot(*(at[i] - centre[i] for i in range(3) if i != index))
+        offset = _offset(at, centre, index)
         wall = least_dia / 2 - offset - radius
         if wall <= 0:
             raise CadError(f"{name}: breaks out of {outside} at the band extremes")
