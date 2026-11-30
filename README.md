@@ -572,7 +572,7 @@ description = "1/16 in HSS parting blade"
 hand = "neutral"
 ```
 
-Each operation's tool cell prints the hand, holder and insert under the tool's name (`RH · SCLCR RH · CCMT09T304 C2, uncoated (1691N15)`), and a one-piece tool's hand after its name. The tooling list prints the tool's description once, then the same line with the insert's ANSI code beside its name (`RH turning tool: RH · SCLCR RH · CCMT09T304 C2, uncoated (1691N15, CCMT-32.51)`), so the description need not repeat the holder and insert. A holder or insert not on hand prints its status mark after its own label, there only: an owned holder with an insert to order marks the insert alone. The materials an insert is for are checked (below), not printed. Holder and insert records are read only when a tool names them, and they take no other fields.
+The tooling list prints the tool's description once, then its hand, holder and insert with the insert's ANSI code beside its name (`RH turning tool: RH · SCLCR RH · CCMT09T304 C2, uncoated (1691N15, CCMT-32.51)`), so the description need not repeat the holder and insert; each operation's tool cell prints only a short label (see Shared tools: `short`), the full form only when no unique short one exists. A holder or insert not on hand prints its status mark after its own label, there only: an owned holder with an insert to order marks the insert alone. The materials an insert is for are checked (below), not printed. Holder and insert records are read only when a tool names them, and they take no other fields.
 
 `turning_inserts` (`src/prechips/inserts.py`) refuses an insert whose `iso` does not begin with one of its holder's `inserts` seats, an insert material that the turning config does not define, and an operation that cuts with an insert tool when the plan's `turning_material` is undeclared or is not one of the insert's `materials`. A plan changes inserts by naming another tool (one holder, another insert), so each operation names the grade it cuts with.
 
@@ -608,6 +608,20 @@ The `availability` check (`src/prechips/availability.py`) refuses:
 - a gauge not on hand with no plan tool to name it.
 
 Without an inventory it checks nothing. `prechips availability PLAN.toml` prints each used item's key, kind, label, status and setups as JSON, for a consumer's own bill of materials to compare against.
+
+### Proven feeds and speeds
+
+With `[sheet] unproven_note`, an inventory may also record which cutting settings have been proven on the machine (a chatter test, for example): a `[measured_cuts.<setting>]` record per shop `[settings.<setting>]` key. prechips reads only the keys; a key that names no shop setting is refused. Every operation whose rpm and feed come from such a setting, neither overridden by the operation, prints a ✓ after them in its settings cell. A sheet with any other speed or setting feed prints the shop's `[sheet] unproven_note` once, under the tooling list. The note opts the shop in: it must contain the ✓ it explains and needs an inventory (with no `measured_cuts` every speed is unproven); without the note nothing is marked and no note prints, whatever the inventory records. Nothing is marked as unproven one cell at a time: an unmarked speed is a starting value.
+
+```toml
+# In the shop:
+[sheet]
+inventory = "../inventory"
+unproven_note = "Feeds and speeds without ✓ are starting values not yet proven on this machine."
+
+# In the inventory (any other fields are the consumer's own):
+[measured_cuts.em-half-carbide-1018-face]
+```
 
 ## Profiles
 
@@ -667,6 +681,8 @@ material = "shaft-1018-cold-finished"
 rpm = 1200
 feed = "0.02 mm/rev"
 ```
+
+A tool's operation cells print a short label that is unambiguous on its sheet, while the tooling list keeps the full description (Pedro 2026-11-29). A plan tool or shop tool record may author it as `short = "1/2 end mill"`; otherwise it is derived: an insert tool is `turning tool` and any other tool its `name` (else its description), and a turning tool's hand is added only when the sheet's cells hold turning tools of both hands (`RH turning tool`, `Parting blade · LH`). Two tools whose derived labels match print their full form (name, hand, and the holder and insert line); an authored `short` that matches another tool's label is refused.
 
 Tool `name`, `description` and `status` overrides are independent, as are operation `rpm` and `feed` overrides. A referenced setting must match the tool's shared identity and the plan's `material_key`, even when both cutting fields are overridden. These identities are explicit; printed material descriptions are not parsed.
 
@@ -732,7 +748,7 @@ Every printed page of a traveler, a placeholder and the standing page carries a 
 
 An operation's optional `instruction_detailed` must be a nonempty string. With `detailed_instructions` enabled it replaces, never appends to, `instruction`; operations without it retain their ordinary instruction. Put a specific hobby method here rather than repeating the compact paragraph or adding generic tutorials. Both variants share tooling, settings and inspection limits.
 
-An operation's work has two slots, each holding text or steps, never both: the compact slot is `instruction` or `steps` (one is required), the detailed slot `instruction_detailed` or `steps_detailed` (optional). The slots pair independently, so compact text may sit beside detailed steps. `steps` is a nonempty array of `{ kind, text }` tables; `kind` is required and is `"action"`, `"check"` or `"stop"`. Steps print as a numbered list (a lone step prints with no number): a check line carries a bold **Check:** label and a thin rule, a stop line a bold **Stop:** label, bold text and a heavy rule, so they read apart in greyscale. The label comes from `kind`: do not repeat it in `text`. Pro starts each step on its own line with no extra spacing; with `detailed_instructions` enabled, steps are spaced apart.
+An operation's work has two slots, each holding text or steps, never both: the compact slot is `instruction` or `steps` (one is required), the detailed slot `instruction_detailed` or `steps_detailed` (optional). The slots pair independently, so compact text may sit beside detailed steps. `steps` is a nonempty array of `{ kind, text }` tables; `kind` is required and is `"action"`, `"check"` or `"stop"`. Steps print as a numbered list (a lone step prints with no number): a check line carries a bold **Check:** label and a thin black rule, a stop line a bold **Stop:** label and a mid-grey rule beside text of normal weight, so they read apart in greyscale without the stop shouting. The label comes from `kind`: do not repeat it in `text`. Pro starts each step on its own line with no extra spacing; with `detailed_instructions` enabled, steps are spaced apart.
 
 Instruction and step text, and every other text the sheet prints from the plan or shop (head `note`, `standing` and note blocks, material and stock, tool, holder and insert names and descriptions, setup titles, `holding`, `datum`, setup and operation `inspection`, `feed`, operation table columns and cells, the standing page's intro), may use basic markdown: `**bold**`, `*emphasis*` and `` `code` ``. Code spans are literal and print monospaced on a light grey ground, which prints in greyscale too: use them for G-code (`` `G10 L20 P1 Z.0020` ``, `` `M6 T3` ``), console commands (`` `$H` ``) and parameter names. Picture `alt` text, part and revision identities and NC program names print as typed. Emphasis needs a letter or digit just after the opening `*`, and never closes right after `(`, so footnote marks such as `(*)` print as typed; it may close after other punctuation, as in `*Note:*`. In `instruction` and `instruction_detailed`, whole lines starting `1. ` (any number) become a numbered list, and whole lines starting `* ` (asterisk, space) a bulleted list. A numbered list starts at its first number; a later number that jumps ahead prints as written (`10.`, `20.`), and a repeated or lower one counts on, so `1.`, `1.`, `1.` prints 1, 2, 3. A line starting `- ` never makes a list: it always prints as typed, so tolerances such as `+0.05` over `- 0.02 mm`, or stacked limits `- 0.013` over `- 0.028`, keep their minus signs. A blank line between text and a list, or between two lists (numbered or bulleted), prints as a blank line and starts a new list. Text is HTML-escaped first, then marked up, so authored HTML prints as text. Strings without markup render exactly as before, and the steps and markup styles are added to a sheet only when it uses them.
 

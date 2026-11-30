@@ -32,10 +32,12 @@ def _copy(tmp_path: Path, shop_edit=None, plan_edit=None) -> Path:
     return out
 
 
-def test_the_tool_cell_names_hand_holder_and_insert():
+def test_the_tool_cell_is_short_and_the_list_names_hand_holder_and_insert():
     html = render_traveler(load_plan(PLUG))
-    assert '<div class="text tool-insert">RH · AR · TCMT110208, uncoated</div>' in html
-    assert '<div class="text tool">Blade · neutral</div>' in html
+    # One hand on the sheet: the cells need no hand, holder or insert.
+    assert '<div class="text tool">turning tool</div>' in html
+    assert '<div class="text tool">Blade</div>' in html
+    assert "tool-insert" not in html
     # The tooling list says it once: the tool, then hand, holder and insert.
     assert (
         "AR carbide turning/facing tool: RH · AR · TCMT110208, uncoated (TCMT-21.52)"
@@ -124,7 +126,6 @@ def test_status_marks_print_in_the_tooling_list_only(tmp_path):
         ),
     )
     html = render_traveler(load_plan(plan))
-    assert "RH · AR · TCMT110208, uncoated (T-52)</div>" in html
     assert (
         "AR carbide turning/facing tool: RH · AR · TCMT110208, uncoated"
         " (T-52, TCMT-21.52) <strong>(to order)</strong>"
@@ -145,4 +146,81 @@ def test_a_holder_not_on_hand_is_marked_after_its_own_label(tmp_path):
         "AR carbide turning/facing tool: RH · AR <strong>(not received)</strong>"
         " · TCMT110208, uncoated (TCMT-21.52)</td>"
     ) in html
+
+
+def test_both_hands_on_the_sheet_name_each_turning_tool_s_hand(tmp_path):
+    plan = _copy(tmp_path, shop_edit=('hand = "neutral"', 'hand = "left"'))
+    html = render_traveler(load_plan(plan))
+    assert '<div class="text tool">RH turning tool</div>' in html
+    assert '<div class="text tool">Blade · LH</div>' in html
+
+
+def test_two_derived_labels_alike_keep_the_full_form(tmp_path):
+    plan = _copy(tmp_path, plan_edit=('name = "Blade"', 'name = "turning tool"'))
+    html = render_traveler(load_plan(plan))
     assert '<div class="text tool-insert">RH · AR · TCMT110208, uncoated</div>' in html
+    assert '<div class="text tool">turning tool · neutral</div>' in html
+
+
+def test_an_authored_short_shared_with_another_tool_refuses(tmp_path):
+    plan = _copy(tmp_path, plan_edit=('name = "Blade"', 'name = "Blade"\nshort = "AR"'))
+    load_plan(plan)  # "AR" is no other tool's cell label: the AR prints "turning tool"
+    (tmp_path / "again").mkdir()
+    plan = _copy(
+        tmp_path / "again",
+        plan_edit=('name = "Blade"', 'name = "Blade"\nshort = "Turning  tool"'),
+    )
+    with pytest.raises(PlanError, match="would print the same label"):
+        load_plan(plan)
+
+
+SECOND_AR = (
+    '[[tools]]\nid = "centre"\n',
+    '[[tools]]\nid = "ar2"\nname = "AR2"\nref = "shaft-ar"\n\n[[tools]]\nid = "centre"\n',
+)
+
+
+def _two_insert_tools(tmp_path: Path, shop_edit=None) -> Path:
+    """Two insert tools on one sheet: both derive 'turning tool', so both
+    cells fall back to the full form."""
+    plan = _copy(tmp_path, shop_edit=shop_edit, plan_edit=SECOND_AR)
+    text = plan.read_text(encoding="utf-8").replace('tool = "ar"', 'tool = "ar2"', 1)
+    plan.write_text(text, encoding="utf-8")
+    return plan
+
+
+def test_a_fallen_back_insert_cell_prints_no_status_mark(tmp_path):
+    plan = _two_insert_tools(
+        tmp_path,
+        shop_edit=(
+            'coating = "uncoated"\n',
+            'coating = "uncoated"\nstatus = "to_order"\n',
+        ),
+    )
+    html = render_traveler(load_plan(plan))
+    # Every cell of both tools falls back: the four turning operations.
+    assert (
+        html.count('<div class="text tool-insert">RH · AR · TCMT110208, uncoated</div>')
+        == 4
+    )
+    assert "uncoated <strong>(to order)</strong></div>" not in html
+
+
+def test_a_full_form_may_not_read_as_an_authored_short(tmp_path):
+    # The blade and the centre drill both derive "Blade", so both fall back to
+    # their full form; the blade's, "Blade · neutral", is the drill's short.
+    plan = _copy(tmp_path, plan_edit=('name = "#2 centre"', 'name = "Blade"'))
+    text = plan.read_text(encoding="utf-8").replace(
+        'name = "#25 drill"', 'name = "#25 drill"\nshort = "Blade · neutral"'
+    )
+    plan.write_text(text, encoding="utf-8")
+    with pytest.raises(PlanError, match="would print the same label 'Blade · neutral'"):
+        load_plan(plan)
+
+
+def test_a_broken_shared_short_refuses_under_its_shop_record(tmp_path):
+    plan = _copy(
+        tmp_path, shop_edit=('hand = "neutral"\n', 'hand = "neutral"\nshort = ""\n')
+    )
+    with pytest.raises(PlanError, match=r"shop\.tools\.shaft-blade\.short"):
+        load_plan(plan)

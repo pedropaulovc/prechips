@@ -43,6 +43,11 @@ ROWS = {
 assert set(STATUSES) == {"on_hand", *ROWS}
 
 
+# Inventory sections that hold no item statuses: stock is looked up apart,
+# and measured_cuts keys name cutting settings (the traveler's proven marks).
+NOT_ITEMS = frozenset({"stock", "measured_cuts"})
+
+
 class InventoryError(ValueError):
     """The inventory cannot be read, or holds a key twice."""
 
@@ -105,7 +110,7 @@ def status(inventory: dict, key: str, *, stock: bool = False) -> str | None:
         found = [
             (section, records[key])
             for section, records in inventory.items()
-            if section != "stock" and isinstance(records, dict) and key in records
+            if section not in NOT_ITEMS and isinstance(records, dict) and key in records
         ]
         if len(found) > 1:
             raise InventoryError(

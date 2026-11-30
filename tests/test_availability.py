@@ -337,3 +337,86 @@ def test_a_gauge_stays_a_gauge_whichever_field_names_it_first(tmp_path):
         item.key: item.kind for item in load_plan(plan).data["availability"]["items"]
     }
     assert kinds["micrometers"] == "gauge"
+
+
+# A measured setting: the inventory's measured_cuts names it, the shop's sheet
+# explains the mark.
+MEASURED = '[measured_cuts.shaft-face-carbide-1018]\nnote = "any fields"\n'
+NOTE = 'unproven_note = "Feeds and speeds without ✓ are starting values."\n'
+SHEET = ('inventory = "inventory"\n', f'inventory = "inventory"\n{NOTE}')
+
+
+def test_a_measured_setting_marks_its_cells_and_the_sheet_footnotes_the_rest(
+    tmp_path,
+):
+    plan = _plug(tmp_path, inventory=INVENTORY + MEASURED, shop_edit=SHEET)
+    html = render_traveler(load_plan(plan))
+    # Four operations take the measured face setting; parting, centre drill
+    # and drill do not, so the sheet carries the footnote once.
+    assert html.count('class="proven"') == 4
+    assert html.count('<p class="text unproven">') == 1
+    assert "Feeds and speeds without ✓ are starting values." in html
+
+
+def test_an_authored_speed_is_not_the_measured_one(tmp_path):
+    plan = _plug(
+        tmp_path,
+        inventory=INVENTORY + MEASURED,
+        shop_edit=SHEET,
+        plan_edit=(
+            'settings = "shaft-face-carbide-1018"\n',
+            'settings = "shaft-face-carbide-1018"\nrpm = 600\n',
+        ),
+    )
+    html = render_traveler(load_plan(plan))
+    assert html.count('class="proven"') == 3
+
+
+def test_without_measured_cuts_nothing_is_marked(tmp_path):
+    html = render_traveler(load_plan(_plug(tmp_path)))
+    assert 'class="proven"' not in html and "unproven" not in html
+
+
+def test_measured_cuts_need_a_setting_and_the_note_its_mark(tmp_path):
+    other = '[measured_cuts.no-such-setting]\nnote = "x"\n'
+    plan = _plug(tmp_path, inventory=INVENTORY + other, shop_edit=SHEET)
+    with pytest.raises(PlanError, match="measured_cuts.no-such-setting: names no"):
+        load_plan(plan)
+    (tmp_path / "bare").mkdir()
+    no_mark = (
+        'inventory = "inventory"\n',
+        'inventory = "inventory"\nunproven_note = "x"\n',
+    )
+    plan = _plug(tmp_path / "bare", inventory=INVENTORY + MEASURED, shop_edit=no_mark)
+    with pytest.raises(PlanError, match="unproven_note: explains the ✓ mark"):
+        load_plan(plan)
+
+
+def test_without_the_note_measured_cuts_mark_nothing(tmp_path):
+    # The note opts in: a shop whose inventory records measured cuts but
+    # prints no footnote keeps its sheets as they were.
+    html = render_traveler(load_plan(_plug(tmp_path, inventory=INVENTORY + MEASURED)))
+    assert 'class="proven"' not in html and "unproven" not in html
+
+
+@pytest.mark.parametrize(
+    ("inventory", "message"),
+    [
+        ("[measured_cuts]\nshaft-face-carbide-1018 = false\n", "expected a table"),
+        ('[measured_cuts.shaft-ar]\nnote = "x"\n', "names no shop setting"),
+    ],
+)
+def test_a_measured_cut_is_a_table_naming_a_setting(tmp_path, inventory, message):
+    plan = _plug(tmp_path, inventory=INVENTORY + inventory, shop_edit=SHEET)
+    with pytest.raises(PlanError, match=message):
+        load_plan(plan)
+
+
+def test_a_measured_cut_is_never_an_item_status():
+    # A measured_cuts record keyed like a tool and carrying a status: the
+    # tool's status still comes from its own record, and no key clash.
+    inventory = {
+        "tools": {"k": {"status": "on_hand"}},
+        "measured_cuts": {"k": {"status": "x"}},
+    }
+    assert availability.status(inventory, "k") == "on_hand"
