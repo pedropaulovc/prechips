@@ -38,7 +38,8 @@ On a bar or block a part not turned (``turn`` in neither ``data-work`` nor
 hold) lists what an earlier setup or
 operation made, drawn made with no tool and no callout, from ``face`` (Z0
 marked), ``turn`` (the part stands turned, no arriving bar over it),
-``drill``, ``ream``, ``pocket``, ``tap`` and ``recess`` (their holes drawn),
+``centre`` (nothing to draw), ``drill``, ``ream``, ``pocket``, ``tap`` and
+``recess`` (their holes drawn),
 so one operation's picture shows only its own tool; every tool drawn has
 its feed arrowed, and the parting blade is drawn at
 ``process.blade_width_in`` when given (else the kerf), its tailstock-side
@@ -84,7 +85,7 @@ _WORK = (
     "part",
 )
 # What an earlier setup or operation made, drawn made with no tool.
-_DONE = ("face", "turn", "drill", "ream", "pocket", "tap", "recess")
+_DONE = ("face", "turn", "centre", "drill", "ream", "pocket", "tap", "recess")
 _CHUCKS = ("3-jaw", "4-jaw")
 _TITLES = {
     "bar": "Bar in the chuck, seen from the operator's side",
