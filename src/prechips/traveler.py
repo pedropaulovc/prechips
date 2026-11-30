@@ -568,7 +568,10 @@ def _turning_step(operation: dict, where: str) -> None:
             positive_mm(step.get(key), f"{where}.{key}")
         except CheckError as error:
             raise PlanError(str(error)) from error
-    if _step_thousandths(step["length_mm"]) == 0:
+    thousandths = step["length_mm"] / 25.4 * 1000 + 1e-9
+    if not isfinite(thousandths):
+        raise PlanError(f"{where}.length_mm: expected a positive number in mm")
+    if thousandths < 1:
         raise PlanError(f"{where}.length_mm: rounds down to 0 in at three places")
 
 
