@@ -13,9 +13,19 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from prechips import availability, indexing, palette, speeds
-from prechips.cad import Agreed, CadData, CadError, bind_data, bind_text, load_cad
+from prechips.cad import (
+    Agreed,
+    CadData,
+    CadError,
+    FluidToken,
+    bind_data,
+    bind_text,
+    fluid_refs,
+    load_cad,
+)
 from prechips.checks import CheckError, positive_mm
 from prechips.checks import fields as check_fields
+from prechips.fluids import DRY, FluidError, Fluids
 from prechips.profiles import PRO, Profile
 from prechips.shop import STATUSES
 
@@ -238,8 +248,21 @@ def _project(shop: dict) -> str:
     return _text(sheet, "project", "shop.sheet", optional=True)
 
 
+def _fluid(
+    fluids: Fluids, ref: object, material: str | None, where: str
+) -> tuple[str, str]:
+    try:
+        return fluids.resolve(ref, material, where)
+    except FluidError as error:
+        raise PlanError(str(error)) from error
+
+
 def _derive_availability(
-    plan: dict, inventory: dict, tool_refs: dict[str, str], stock_keys: list[str]
+    plan: dict,
+    inventory: dict,
+    tool_refs: dict[str, str],
+    stock_keys: list[str],
+    fluids: list[tuple[int, str, str]],
 ) -> None:
     """Bind the inventory's statuses and add the derived availability rows to
     the sheet's "This job" notes (a new first block if it has none)."""
@@ -257,7 +280,7 @@ def _derive_availability(
                     "the plan does not write it"
                 )
     try:
-        derived = availability.derive(plan, inventory, tool_refs, stock_keys)
+        derived = availability.derive(plan, inventory, tool_refs, stock_keys, fluids)
     except availability.InventoryError as error:
         raise PlanError(str(error)) from error
     plan["availability"] = derived
@@ -633,6 +656,8 @@ class LoadedPlan:
     titles: dict[str, str] = field(default_factory=dict)
     # The inventory the shop's ``[sheet] inventory`` names, if any.
     inventory: Path | None = None
+    # Resolves the ``{{fluid.*}}`` tokens of the plan's pictures.
+    fluid: FluidToken | None = None
 
     def scopes(self, *tables: dict) -> list[tuple[CadData | None, dict]]:
         """The CAD data and parameters a picture is drawn from: the part the
@@ -676,7 +701,7 @@ def _parameters(parameters: object, where: str) -> None:
 
 
 def _load_parts(
-    family: object, path: Path, parameters: dict
+    family: object, path: Path, parameters: dict, fluid: FluidToken
 ) -> tuple[dict, dict, dict]:
     """A family plan's ``[[parts]]``: each part's manifest through its adapter,
     read with the plan's parameters and the part's own over them, and the
@@ -722,7 +747,10 @@ def _load_parts(
         for key, bound in (("label", labels), ("title", titles)):
             if key in entry:
                 bound[entry["id"]] = bind_text(
-                    _text(entry, key, where), *parts[entry["id"]], parts=parts
+                    _text(entry, key, where),
+                    *parts[entry["id"]],
+                    parts=parts,
+                    fluid=fluid,
                 )
     return parts, labels, titles
 
@@ -732,6 +760,40 @@ def load_plan(path: Path) -> LoadedPlan:
         plan = tomllib.load(source)
     parameters = plan.pop("parameters", {})
     _parameters(parameters, "parameters")
+    # The shop is read first: fluid tokens bind from its tables.
+    shop_path = None
+    shop = {}
+    shop_files = []
+    inventory = inventory_path = measured = None
+    if "shop" in plan:
+        shop_path = (path.parent / _text(plan, "shop", "plan")).resolve()
+        shop, shop_files = load_shop(shop_path)
+        _project(shop)
+        inventory, inventory_path, inventory_files = _inventory(shop, shop_path)
+        shop_files = [*shop_files, *inventory_files]
+        measured = _measured(shop, inventory)
+        plan.pop("shop")
+    material_key = _text(plan, "material_key", "plan", optional=True)
+    plan.pop("material_key", None)
+    fluids = Fluids(shop if shop_path is not None else None)
+    # Each non-dry fluid a setup uses (plan text outside a setup counts toward
+    # Setup 1): (setup number, key, name).
+    fluid_uses: list[tuple[int, str, str]] = []
+    # Where the text being bound sits: its setup's number and its location.
+    place = [1, "plan"]
+
+    def fluid(group: str | None, operation: str) -> str:
+        ref = f"{group}.{operation}" if group else operation
+        key, name = fluids.resolve(ref, material_key, f"{place[1]} {{{{fluid.{ref}}}}}")
+        if key != DRY:
+            fluid_uses.append((place[0], key, name))
+        return name
+
+    def drawn(group: str | None, operation: str) -> str:
+        """A picture's token, bound when the picture is drawn."""
+        ref = f"{group}.{operation}" if group else operation
+        return fluids.resolve(ref, material_key, f"{{{{fluid.{ref}}}}}")[1]
+
     cad = None
     config = plan.pop("cad", None)
     family = plan.pop("parts", None)
@@ -752,7 +814,7 @@ def load_plan(path: Path) -> LoadedPlan:
                 _text(config, "part", "cad"),
             )
         if family is not None:
-            parts, labels, titles = _load_parts(family, path, parameters)
+            parts, labels, titles = _load_parts(family, path, parameters, fluid)
             # Text that names no part binds only what every part gives alike.
             shared = (
                 CadData(
@@ -791,19 +853,23 @@ def load_plan(path: Path) -> LoadedPlan:
 
         def bound(table: dict, kind: str, where: str, at: tuple) -> dict:
             """``table`` bound in the scope ``at``, its operations left as they are."""
+            place[1] = where
             # A picture that names a part binds its file and alt text there.
             picture = at
             if isinstance(table.get("diagram"), dict):
                 picture = scope(table["diagram"], f"{where}.diagram", at)
             for key in native[kind] & table.keys():
                 table[key] = bind_data(
-                    table[key], *at, scalar_mode="native", parts=named
+                    table[key], *at, scalar_mode="native", parts=named, fluid=fluid
                 )
             return {
                 key: value
                 if key == "operations"
                 else bind_data(
-                    value, *(picture if key == "diagram" else at), parts=named
+                    value,
+                    *(picture if key == "diagram" else at),
+                    parts=named,
+                    fluid=fluid,
                 )
                 for key, value in table.items()
             }
@@ -815,6 +881,7 @@ def load_plan(path: Path) -> LoadedPlan:
         setups = []
         for index, setup in enumerate(_tables(plan, "setups", "plan"), 1):
             where = f"setups[{index}]"
+            place[0] = index
             at = scope(setup, where, shared)
             operations = [
                 bound(
@@ -830,30 +897,17 @@ def load_plan(path: Path) -> LoadedPlan:
             setup = bound(setup, "setups", where, at)
             setup["operations"] = operations
             setups.append(setup)
+        place[:] = [1, "plan"]
         plan = {
             key: tools
             if key == "tools"
             else setups
             if key == "setups"
-            else bind_data(value, *shared, parts=named)
+            else bind_data(value, *shared, parts=named, fluid=fluid)
             for key, value in plan.items()
         }
-    except CadError as error:
+    except (CadError, FluidError) as error:
         raise PlanError(str(error)) from error
-    shop_path = None
-    shop = {}
-    shop_files = []
-    inventory = inventory_path = measured = None
-    if "shop" in plan:
-        shop_path = (path.parent / _text(plan, "shop", "plan")).resolve()
-        shop, shop_files = load_shop(shop_path)
-        _project(shop)
-        inventory, inventory_path, inventory_files = _inventory(shop, shop_path)
-        shop_files = [*shop_files, *inventory_files]
-        measured = _measured(shop, inventory)
-        plan.pop("shop")
-    material_key = _text(plan, "material_key", "plan", optional=True)
-    plan.pop("material_key", None)
     _keys(
         plan,
         {
@@ -1045,6 +1099,7 @@ def load_plan(path: Path) -> LoadedPlan:
                     "turning_cuts",
                     "turning_step",
                     "part",
+                    "fluid",
                 }
                 | check_fields("operation"),
                 op_where,
@@ -1057,6 +1112,8 @@ def load_plan(path: Path) -> LoadedPlan:
             tool_id = _text(operation, "tool", op_where, optional=True)
             if tool_id and tool_id not in tool_ids:
                 raise PlanError(f"{op_where}.tool: unknown tool {tool_id!r}")
+            # The fluid the operation's setting gives, unless it states its own.
+            resolved = None
             if "settings" in operation:
                 ref = _text(operation, "settings", op_where)
                 if shop_path is None:
@@ -1065,7 +1122,8 @@ def load_plan(path: Path) -> LoadedPlan:
                 shared_where = f"shop.settings.{ref}"
                 _keys(
                     shared,
-                    {"tool", "material", "rpm", "feed"} | speeds.SETTING_FIELDS,
+                    {"tool", "material", "rpm", "feed", "fluid"}
+                    | speeds.SETTING_FIELDS,
                     shared_where,
                 )
                 shared_tool = _text(shared, "tool", shared_where)
@@ -1124,7 +1182,24 @@ def load_plan(path: Path) -> LoadedPlan:
                     operation["feed_mm_min"] = speeds.chip_load_feed(
                         shared, operation["rpm"]
                     )[1]
+                if "fluid" in shared:
+                    resolved = _fluid(
+                        fluids,
+                        shared["fluid"],
+                        shared_material,
+                        f"{shared_where}.fluid",
+                    )
                 operation.pop("settings")
+            if "fluid" in operation:
+                resolved = _fluid(
+                    fluids, operation["fluid"], material_key, f"{op_where}.fluid"
+                )
+            if resolved is not None:
+                # The settings cell's line: the fluid's name, or Dry.
+                fluid_key, fluid_name = resolved
+                operation["fluid"] = "Dry" if fluid_key == DRY else fluid_name
+                if fluid_key != DRY:
+                    fluid_uses.append((index, fluid_key, fluid_name))
             _work(operation, op_where)
             _text(operation, "inspection", op_where, optional=True)
             if "table" in operation:
@@ -1160,8 +1235,29 @@ def load_plan(path: Path) -> LoadedPlan:
                         f"{table_where}.rows: expected nonempty rows matching the columns"
                     )
     if inventory is not None:
+        # A picture's fluid tokens bind when it is drawn; its setup uses their
+        # fluids whichever profile prints it.
+        for number, setup in enumerate(plan["setups"], 1):
+            for table in (setup, *setup["operations"]):
+                if "diagram" not in table:
+                    continue
+                file = table["diagram"]["file"]
+                try:
+                    text = (path.parent / file).read_text(encoding="utf-8")
+                except (OSError, UnicodeError):
+                    continue  # Drawing the picture reports it.
+                for ref in fluid_refs(text):
+                    key, name = _fluid(
+                        fluids, ref, material_key, f"setups[{number}].diagram {file!r}"
+                    )
+                    if key != DRY:
+                        fluid_uses.append((number, key, name))
         _derive_availability(
-            plan, inventory, tool_refs, stock_keys if "stock_refs" in plan else []
+            plan,
+            inventory,
+            tool_refs,
+            stock_keys if "stock_refs" in plan else [],
+            fluid_uses,
         )
     _cell_labels(plan)
     # One footnote per sheet that prints a speed not proven on the machine.
@@ -1183,6 +1279,7 @@ def load_plan(path: Path) -> LoadedPlan:
         labels,
         titles,
         inventory_path,
+        drawn,
     )
 
 
@@ -1474,20 +1571,29 @@ def _diagram_html(
     scopes: list[tuple[CadData | None, dict]],
     caption: str | None = None,
     parts: dict | None = None,
+    fluid: FluidToken | None = None,
 ) -> tuple[str, set[str]]:
     """Return a setup's or operation's picture figure and the roles it draws.
 
     ``scopes`` holds the CAD data and parameters to draw it from: one, or in a
     family plan every part's when the picture names none, which must then all
-    draw the same picture."""
+    draw the same picture. A plan without CAD binds its pictures' tokens as it
+    binds its text, from its parameters and fluids."""
     path = source_dir / diagram["file"]
     try:
         content = path.read_bytes()
-        if scopes[0][0] is not None:
+        if scopes[0][0] is not None or b"{{" in content:
             from prechips.cad_diagrams import render_cad_svg
 
             drawings = {
-                render_cad_svg(content, *scope, parts=parts) for scope in scopes
+                render_cad_svg(
+                    content,
+                    cad if cad is not None else CadData({}, None, path),
+                    parameters,
+                    parts=parts,
+                    fluid=fluid,
+                )
+                for cad, parameters in scopes
             }
             if len(drawings) > 1:
                 raise ValueError(
@@ -1876,6 +1982,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 loaded.scopes(pictures[0], setup),
                 loaded.labels.get(pictures[0].get("part")),
                 loaded.parts or None,
+                loaded.fluid,
             )
             drawn |= roles
             # The picture stands beside the setup's facts at its own width
@@ -1920,6 +2027,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     loaded.scopes(pictures[op_index], operation, setup),
                     loaded.labels.get(pictures[op_index].get("part")),
                     loaded.parts or None,
+                    loaded.fluid,
                 )
                 drawn |= roles
                 op_diagrams = True
@@ -1947,14 +2055,16 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 work = f'<div class="text">{text}</div>'
             reopen = "<tbody>" if body == "closed" and not grouped else ""
             # An operation with no tool and no speed has nothing for the
-            # Tool / settings column but its feed text: its work spans that
-            # column, the feed printed at the cell's top right.
+            # Tool / settings column but its feed text and fluid: its work
+            # spans that column, those printed at the cell's top right.
             spans = tool is None and "rpm" not in operation
             cell = '<td colspan="2">' if spans else "<td>"
-            if spans and "feed" in operation:
+            corner = [_inline(operation["feed"])] if "feed" in operation else []
+            if "fluid" in operation:
+                corner.append(_html(operation["fluid"]))
+            if spans and corner:
                 cell += (
-                    '<div class="text setting-value op-feed">'
-                    f"{_inline(operation['feed'])}</div>"
+                    f'<div class="text setting-value op-feed">{"; ".join(corner)}</div>'
                 )
             lines.append(
                 f'{reopen}<tr><td class="op-number">{operation_number}</td>{cell}{work}'
@@ -2002,6 +2112,11 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                         + "; ".join(settings)
                         + proven
                         + "</div>"
+                    )
+                if "fluid" in operation:
+                    lines.append(
+                        '<div class="text setting-value fluid">'
+                        f"{_html(operation['fluid'])}</div>"
                     )
             lines.append("</td></tr>")
             if grouped:

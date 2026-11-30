@@ -24,6 +24,7 @@ from xml.etree import ElementTree
 from prechips.cad import (
     CadData,
     CadError,
+    FluidToken,
     _trim,
     bind_text,
     id_range,
@@ -701,12 +702,17 @@ LAYOUTS: dict[str, Callable[[dict, dict, ElementTree.Element], Layout]] = {
 
 
 def render_cad_svg(
-    content: bytes, cad: CadData, parameters: dict, *, parts: dict | None = None
+    content: bytes,
+    cad: CadData,
+    parameters: dict,
+    *,
+    parts: dict | None = None,
+    fluid: FluidToken | None = None,
 ) -> bytes:
     """Return the SVG with CAD/process tokens bound and feature groups filled.
 
     ``parts`` is a family plan's part map, for an authored SVG's qualified
-    ``{{cad.PART.KEY}}`` tokens."""
+    ``{{cad.PART.KEY}}`` tokens; ``fluid`` resolves ``{{fluid.*}}`` tokens."""
     try:
         root = ElementTree.fromstring(content)
     except ElementTree.ParseError as error:
@@ -716,7 +722,7 @@ def render_cad_svg(
         if b"{{" not in content:
             return content
         return bind_text(
-            content.decode("utf-8"), cad, parameters, xml=True, parts=parts
+            content.decode("utf-8"), cad, parameters, xml=True, parts=parts, fluid=fluid
         ).encode("utf-8")
     # The shaft and jig layouts build on this module's primitives, so import
     # them here.
@@ -768,6 +774,12 @@ def render_cad_svg(
         raise CadError(f"diagram template {name!r} lacks groups {sorted(groups)}")
     text = ElementTree.tostring(root, encoding="unicode")
     bound = bind_text(
-        text, cad, parameters, extra={"view": view}, xml=True, parts=parts
+        text,
+        cad,
+        parameters,
+        extra={"view": view},
+        xml=True,
+        parts=parts,
+        fluid=fluid,
     )
     return ('<?xml version="1.0" encoding="UTF-8"?>\n' + bound).encode("utf-8")
