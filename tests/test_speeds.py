@@ -205,7 +205,6 @@ CHART = SHOP.replace(
         ("longitudinal", ".0038 in/rev longitudinal power feed: gears 3, knob C"),
         # No cross row recorded: the setting's feed and the fallback.
         ("cross", ".004 in/rev cross power feed: from the headstock chart"),
-        ("none", ".004 in/rev by hand"),
     ],
 )
 def test_feed_chart_selection(tmp_path, motion, feed):
@@ -263,3 +262,11 @@ def test_feed_chart_refusals(tmp_path, capsys, plan_text, shop_text, message):
     assert code == 2
     assert message in err
     assert not out.exists()
+
+
+def test_hand_fed_operation_authors_its_feed_on_a_charted_machine(tmp_path):
+    text = PLAN.replace(
+        'settings = "finish"\n', 'settings = "finish"\nfeed = "compound handwheel"\n'
+    )
+    plan, _ = prepare(tmp_path, text, CHART)
+    assert operation(plan)["feed"] == "compound handwheel"

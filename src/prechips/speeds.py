@@ -74,8 +74,8 @@ def per_rev_feed(
 ) -> str:
     """The feed text a per-revolution setting prints for one operation.
 
-    On a machine with a feed chart the operation declares ``power_feed``; a
-    power feed prints the chart's nearest feed not above the setting's and its
+    On a machine with a feed chart the operation declares ``power_feed`` (a
+    hand-fed operation authors its own feed text instead); a power feed prints the chart's nearest feed not above the setting's and its
     selection, or the machine's fallback while no chart row covers the motion.
     """
     unit = shared.get("feed_unit", "mm/rev")
@@ -88,7 +88,7 @@ def per_rev_feed(
         if charted:
             raise CheckError(
                 f"{op_where}.power_feed: required by {machine['where']}'s feed "
-                "chart (longitudinal, cross or none)"
+                "chart (longitudinal or cross; a hand-fed operation authors its feed)"
             )
         return text
     if not charted:
@@ -96,8 +96,6 @@ def per_rev_feed(
             f"{op_where}.power_feed: requires the setup machine's feed_chart "
             "or feed_chart_fallback"
         )
-    if motion == "none":
-        return f"{text} by hand"
     label = FEED_MOTIONS[motion]
     rows = [row for row in machine.get("feed_chart", []) if row["motion"] == motion]
     if not rows:

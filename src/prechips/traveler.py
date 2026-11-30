@@ -1052,9 +1052,7 @@ def load_plan(path: Path) -> LoadedPlan:
                 op_where,
             )
             _choice(operation, "cut_kind", {"longitudinal_turning", "other"}, op_where)
-            _choice(
-                operation, "power_feed", {"longitudinal", "cross", "none"}, op_where
-            )
+            _choice(operation, "power_feed", {"longitudinal", "cross"}, op_where)
             if "power_feed" in operation and "settings" not in operation:
                 raise PlanError(
                     f"{op_where}.power_feed: requires a settings feed_mm_rev"
