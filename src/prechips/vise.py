@@ -51,6 +51,22 @@ def _limit(shop_data: dict, key: str, at: str) -> float:
         raise CheckError(f"{at} needs {error}") from None
 
 
+def _square_basis(value: dict, where: str) -> str | None:
+    """The hold's declared squareness basis, or None when it declares none."""
+    if "square_basis" not in value:
+        if "square_basis_reason" in value:
+            raise CheckError(f"{where}.square_basis_reason: needs square_basis")
+        return None
+    if value["square_basis"] not in _SQUARE_BASES:
+        raise CheckError(f"{where}.square_basis: expected {' or '.join(_SQUARE_BASES)}")
+    reason = value.get("square_basis_reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise CheckError(
+            f"{where}.square_basis_reason: expected the stated justification"
+        )
+    return value["square_basis"]
+
+
 def hold(shop_data: dict, value: object, where: str) -> dict:
     """One validated vise hold table; ``where`` names the table itself."""
     if not isinstance(value, dict):
@@ -90,19 +106,7 @@ def hold(shop_data: dict, value: object, where: str) -> dict:
         if value["balance"] not in _BALANCE:
             raise CheckError(f"{where}.balance: expected {' or '.join(_BALANCE)}")
         held["balance"] = value["balance"]
-    held["square_basis"] = value.get("square_basis")
-    if held["square_basis"] is not None:
-        if held["square_basis"] not in _SQUARE_BASES:
-            raise CheckError(
-                f"{where}.square_basis: expected {' or '.join(_SQUARE_BASES)}"
-            )
-        reason = value.get("square_basis_reason")
-        if not isinstance(reason, str) or not reason.strip():
-            raise CheckError(
-                f"{where}.square_basis_reason: expected the stated justification"
-            )
-    elif "square_basis_reason" in value:
-        raise CheckError(f"{where}.square_basis_reason: needs square_basis")
+    held["square_basis"] = _square_basis(value, where)
     held["vise"] = shop.record(shop_data, "workholding", value["vise"], f"{where}.vise")
     if shop.fact(held["vise"], "kind") != "vise":
         raise CheckError(f"{where}.vise: {held['vise']['where']} is not a vise")
@@ -229,17 +233,23 @@ def _check(shop_data: dict, held: dict, at: str) -> None:
     if fixed == "sawn":
         raise CheckError(f"{at}: a sawn face must not seat against the fixed jaw")
     rod = held["moving_jaw_contact"] == "rod"
-    unsquared = fixed == "machined" and moving != "machined" and not rod
-    if unsquared and held["square_basis"] is None:
-        raise CheckError(
-            f"{at}: fixed-jaw face machined, moving-jaw face {moving} needs "
-            "moving_jaw_contact = rod, or square_basis = stock with its reason"
-        )
-    if held["square_basis"] is not None and not unsquared:
-        raise CheckError(
-            f"{at}: square_basis declares the stock as bought only for a machined "
-            "fixed-jaw face against an unmachined moving-jaw face held flat"
-        )
+    if fixed != "machined" or moving == "machined" or rod:
+        if held["square_basis"] is not None:
+            raise CheckError(
+                f"{at}: square_basis declares the stock as bought only for a machined "
+                "fixed-jaw face against an as-bought moving-jaw face held flat"
+            )
+        return
+    # Only an as-bought face carries the stock's own flatness and parallelism.
+    if moving == "as_bought" and held["square_basis"] is not None:
+        return
+    waiver = (
+        ", or square_basis = stock with its reason" if moving == "as_bought" else ""
+    )
+    raise CheckError(
+        f"{at}: fixed-jaw face machined, moving-jaw face {moving} needs "
+        f"moving_jaw_contact = rod{waiver}"
+    )
 
 
 def check(plan: LoadedPlan) -> None:

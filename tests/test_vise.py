@@ -211,6 +211,18 @@ def test_limits_must_be_declared():
             {"vise_hold": _hold(square_basis="stock", square_basis_reason="x")},
             "square_basis declares the stock as bought only for a machined",
         ),
+        (
+            # A sawn face carries none of the stock's flatness: always a rod.
+            {
+                "vise_hold": _hold(
+                    fixed_jaw_face="machined",
+                    moving_jaw_face="sawn",
+                    square_basis="stock",
+                    square_basis_reason="x",
+                )
+            },
+            "moving-jaw face sawn needs moving_jaw_contact = rod$",
+        ),
     ],
 )
 def test_refusals_locate_setup_and_state_numbers(setup, message):
