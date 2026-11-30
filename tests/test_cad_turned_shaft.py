@@ -1183,5 +1183,5 @@ def test_the_saw_picture_draws_its_vise_bed_and_blade_on_the_waste_side():
     cad = load_turned_shaft(SHAFT, BLANK, "demo-turned-shaft")
     for parameters in (BLANK, BLANK | {"saw_kerf_in": 0.09}):
         saw = render_cad_svg(_svg(hold="saw"), cad, parameters).decode()
-        assert "saw vise (schematic)" in saw and "saw bed" in saw
+        assert "saw vise, schematic," in saw and "saw bed" in saw
         assert "feeding down" in saw

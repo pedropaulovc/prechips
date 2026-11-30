@@ -142,7 +142,7 @@ _JAW_TOP_DRAWN = 4.0
 # drawn depth, px. All schematic.
 _SAW_REST = 170.0
 _SAW_BLADE = 5.0
-_SAW_BLADE_UP = 56.0
+_SAW_BLADE_UP = 40.0
 _SAW_BED = 16.0
 
 
@@ -347,11 +347,13 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         )
     piece = root.attrib.pop("data-piece", "blank")
     if piece not in ("blank", "offcut") or (
-        piece == "offcut" and (hold != "blank" or done - {"face-datum", "face-far"})
+        piece == "offcut"
+        and (hold != "blank" or done - {f"face-{out}"} or end_label is not None)
     ):
         raise CadError(
             "turned-shaft: data-piece is blank or offcut, the latter on a"
-            " blank hold not turned round (its data-done only faces)"
+            " blank hold not turned round (its data-done only its out end"
+            " faced, no data-end-label)"
         )
     if hold not in _HOLDS:
         raise CadError(
@@ -553,7 +555,7 @@ def _lathe(
                 )
     elif hold == "blank":
         face = float(values["face_stock_per_end_mm"]) if "face" in work else 0.0
-        if face and piece == "offcut" and "trial_face_in" in parameters:
+        if "face" in work and piece == "offcut" and "trial_face_in" in parameters:
             # A trial offcut is only skimmed true: process.trial_face_in.
             face = _param(parameters, "trial_face_in") * 25.4
         jaw = float(values["end_jaw_z_mm"])
@@ -712,15 +714,18 @@ def _lathe(
     other = "far" if out == "datum" else "datum"
     to_length = hold == "regrip" or f"face-{other}" in made
     _labels(values, view, work, z_of, out, above, below, to_length, stub=stub)
-    # A ball turner sweeps the dome itself: no turning tool for it.
+    # A ball turner or form tool cuts the dome itself: no turning tool for
+    # it (a stepped dome is turned with the turning tool).
     turning = {"face", "turn", "groove", "chamfer"}
-    if tool != "ball-turner":
+    form = f"dome_{out}_form_radius_mm" in values and "steps" not in work
+    if tool != "ball-turner" and not form:
         turning.add("dome")
     if work & turning:
-        # The turning tool at the end of its cut, under the faced end (Z0,
-        # or a centre stub's face), clear of the labels, its feed arrowed:
-        # in across the face when facing, else toward the chuck.
-        x = view.x(stub) + 4
+        # The turning tool beside the out end, past the stick-out's witness
+        # (a blank's at Z0, under its faced end: the end of the cut), clear
+        # of the labels, its feed arrowed: in across the face when facing,
+        # else toward the chuck.
+        x = view.x(0 if hold == "blank" else bar_end) + 4
         groups["cutter"].append(
             _el("path", d=f"M{x:.2f} {bottom + 6:.2f}l18 5v28h-18z")
         )
@@ -1515,7 +1520,11 @@ def _vise(
     groups["cutter"].append(
         _el("ellipse", cx=f"{a + rx:.2f}", cy=_AXIS, rx=f"{rx:.2f}", ry=f"{ry:.2f}")
     )
-    groups["arrow"].append(_line(a + rx, _AXIS, max(b - rx, a + rx + 24), _AXIS))
+    # Within the flat: to where the mill's far side meets the flat's end,
+    # else to the end itself.
+    stop = b - rx if b - rx >= a + rx + 8 else b
+    if stop - (a + rx) >= 6:
+        groups["arrow"].append(_line(a + rx, _AXIS, stop, _AXIS))
     groups["label"].append(
         _el("text", "end view", x=cx, y=cy + big + 40, text_anchor="middle")
     )
@@ -1574,10 +1583,10 @@ def _saw(groups: Groups, values: dict, parameters: dict) -> Layout:
         _rect(view.x(0) - 30, bottom, cut - 4 - (view.x(0) - 30), _SAW_BED),
         _rect(cut + blade + 4, bottom, end + 20 - (cut + blade + 4), _SAW_BED),
     ]
-    jaw = view.x(blank + kerf) + 30
+    jaw = view.x(blank + kerf) + 80
     groups["fixture-vise"].append(_rect(jaw, top - 18, 50, bottom - top + 18))
     groups["clamp"].append(_rect(jaw, top - 8, 50, bottom - top + 8))
-    _label(groups, view.x(0) - 24, floor - 4, "saw bed")
+    _label(groups, end + 14, floor - 4, "saw bed", "end")
     groups["centre-line"].append(_line(view.x(0) - 20, _AXIS, end + 20, _AXIS))
     _dimension(
         groups,
@@ -1591,10 +1600,12 @@ def _saw(groups: Groups, values: dict, parameters: dict) -> Layout:
         (
             cut + blade / 2,
             high - 4,
-            ["saw blade, feeding down,", "on the waste side"]
-            + ([] if kerf else ["(thickness schematic)"]),
+            [
+                "saw blade, feeding down,",
+                "waste side" + ("" if kerf else ", schematic"),
+            ],
         ),
-        (jaw + 25, top - 18, ["saw vise (schematic):", "jaw in front of the bar"]),
+        (jaw + 25, top - 18, ["saw vise, schematic,", "jaw in front of the bar"]),
         (view.x(0) + 30, top, ["bar Ø{{process.stock_dia_in:.4dot}}"]),
     ]
     head = _callouts(groups, above, high - 10, above=True)

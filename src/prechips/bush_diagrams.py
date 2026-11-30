@@ -187,11 +187,11 @@ def _bore_band(values: dict) -> str:
 
 
 def _ream_size(values: dict) -> str:
-    """The reamer's size: the bore's basic size under a plus band, else its
-    nominal. A reamed bore is made by its reamer; the picture quotes that
-    size, never a band the drawing may only imply."""
+    """What a reamed bore prints: its band when the drawing prints a basic
+    size with a plus band (the band is then the acceptance), else its
+    nominal, the reamer's size: never a band the drawing only implies."""
     if "bore_basic_in" in values:
-        return "Ø{{cad.bore_basic_in:.4dot}}"
+        return f"Ø{_bore_band(values)}"
     return "Ø{{cad.bore_dia_mm:in.4dot}}"
 
 
@@ -216,10 +216,11 @@ def _size(values: dict, name: str) -> list[str]:
     return ["to its measured mate,", f"{_band(f'{name}_clearance', 4)} under"]
 
 
-def _length_text(values: dict) -> str:
-    # A disc (axial size under a quarter of its O.D.) has a thickness.
+def _length_text(values: dict, largest: float) -> str:
+    """The axial size; a disc (under a quarter of its largest diameter,
+    ``largest`` the drawn part's largest radius) has a thickness."""
     word = "length"
-    if values["length_mm"] < values.get("outer_dia_mm", 0.0) / 4:
+    if values["length_mm"] < largest / 2:
         word = "thickness"
     if values.get("length_supply"):
         return f"{word} {{{{cad.length_min_in:.2dot}}}} MIN"
@@ -481,24 +482,28 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
             f"turned-bush: data-done names what is made before, from"
             f" {', '.join(_DONE)}, none in data-work, on a bar or block hold"
         )
+    others = {"centre", "drill", "ream", "pocket", "countersink"}
     if tap_hold not in ("tailstock", "wrench") or (
-        tap_hold == "wrench" and "tap" not in work
+        tap_hold == "wrench" and ("tap" not in work or work & others)
     ):
         raise CadError(
             "turned-bush: data-tap is tailstock or wrench, the latter with tap"
-            " in data-work"
+            " the only tailstock work in data-work"
         )
     if chuck not in _CHUCKS:
         raise CadError("turned-bush: data-chuck must be 3-jaw or 4-jaw")
     if hold == "block" and chuck != "4-jaw":
         raise CadError("turned-bush: a squared blank is held in the 4-jaw")
-    if "ream" in work and "bore_dia_mm" not in values:
+    # What this picture cuts and what was cut before must both exist on the
+    # part and open on an end this hold can reach.
+    made = work | done
+    if "ream" in made and "bore_dia_mm" not in values:
         raise CadError("turned-bush: ream needs the part's bore")
-    if "drill" in work and not ("bore_dia_mm" in values or "tap_thread" in values):
+    if "drill" in made and not ("bore_dia_mm" in values or "tap_thread" in values):
         raise CadError("turned-bush: drill needs the part's bore or tap")
-    if "pocket" in work and "pocket_dia_mm" not in values:
+    if "pocket" in made and "pocket_dia_mm" not in values:
         raise CadError("turned-bush: pocket needs the part's pocket")
-    if "tap" in work and "tap_thread" not in values:
+    if "tap" in made and "tap_thread" not in values:
         raise CadError("turned-bush: tap needs the part's tap")
     # The pocket and a blind tap open on the datum end: the tailstock tool
     # reaches them only with that end out.
@@ -506,20 +511,20 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     datum_only = {"pocket"} | ({"tap"} if blind else set())
     if blind and "bore_dia_mm" not in values:
         datum_only.add("drill")
-    if work & datum_only and out != "datum":
+    if made & datum_only and out != "datum":
         raise CadError(
-            f"turned-bush: {', '.join(sorted(work & datum_only))} opens on the"
+            f"turned-bush: {', '.join(sorted(made & datum_only))} opens on the"
             " datum end: it is cut with the datum end out"
         )
-    if "recess" in work and "recess_dia_mm" not in values:
+    if "recess" in made and "recess_dia_mm" not in values:
         raise CadError("turned-bush: recess needs the part's recess")
-    if "recess" in work and out != "far":
+    if "recess" in made and out != "far":
         raise CadError("turned-bush: the recess is cut with the far end out")
-    if "countersink" in work and not _countersinks(values, out):
+    if "countersink" in made and not _countersinks(values, out):
         raise CadError("turned-bush: countersink needs a countersink at the out end")
-    if "knurl" in work and not any(k.endswith("_knurl_tpi") for k in values):
+    if "knurl" in made and not any(k.endswith("_knurl_tpi") for k in values):
         raise CadError("turned-bush: knurl needs a knurled diameter")
-    if "ream" in work and values.get("bore_at_assembly"):
+    if "ream" in made and values.get("bore_at_assembly"):
         raise CadError("turned-bush: the bore is reamed at assembly, not on the part")
     if hold == "mandrel" and "bore_dia_mm" not in values:
         raise CadError("turned-bush: a mandrel hold needs the part's bore")
@@ -547,7 +552,6 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     _title(groups, 20, 24, _TITLES[hold])
     if hold == "inspect":
         return _inspect(groups, values, outer, datum_label or "Z0 datum end")
-    made = work | done
     if "drill" in made:
         holes.add("bore" if "bore_dia_mm" in values else "tap")
     if "ream" in made:
@@ -594,7 +598,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         seat or "chuck",
         z0,
         done,
-        tap_hold == "wrench",
+        tap_hold,
     )
 
 
@@ -614,7 +618,7 @@ def _setup(
     seat: str,
     z0_at: str,
     done: set,
-    wrench: bool,
+    tap_hold: str,
 ) -> Layout:
     length = _cad(values, "length_mm")
     segments = _segments(values, outer)
@@ -648,6 +652,8 @@ def _setup(
     if hold in ("bar", "block") and "turn" not in work | done:
         # Not turned yet: the part stands at the bar's (or blank's) size.
         segments = [(*seg[:3], stock) for seg in segments]
+    # The part as drawn: the datum line and leaders reach its largest size.
+    largest = max(seg[3] for seg in segments)
     face = 0.0
     if "face" in work and hold == "regrip":
         # The regrip faces off what the parting left on the parted end.
@@ -655,6 +661,16 @@ def _setup(
     elif "face" in work and hold != "mandrel":
         face = _param(parameters, "face_allowance_in") * 25.4
     kerf = _param(parameters, "part_kerf_in") * 25.4 if "part" in work else 0.0
+    # A through hole drilled in a setup that parts the bar runs past the
+    # parting line through the kerf, in every picture of the setup: the
+    # kerf is kept on the page then even when this picture does not part.
+    parted = 0.0
+    if (
+        hold in ("bar", "block")
+        and "part_kerf_in" in parameters
+        and "drill" in work | done
+    ):
+        parted = _param(parameters, "part_kerf_in") * 25.4
     # The parting line: past the part's chuck-side end by what a regrip
     # will face off, as a station from the datum end.
     regrip = float(values.get("regrip_allowance_mm", 0.0))
@@ -671,7 +687,9 @@ def _setup(
         clear = 0.0
         if hold == "bar" and "jaw_clearance_in" in parameters:
             clear = _param(parameters, "jaw_clearance_in") * 25.4
-        reach = (count - 1) * pitch + length + regrip + kerf + face + clear + held
+        reach = (
+            (count - 1) * pitch + length + regrip + max(kerf, parted) + face + clear
+        ) + held
     scale = min(14.0, 420.0 / reach, 150.0 / (2 * stock))
     if hold == "regrip":
         page = _Page(_LEFT + 20 + length * scale, scale, length, out)
@@ -819,17 +837,7 @@ def _setup(
         dished = "recess" in holes and "recess_z0_mm" in values
         if through == "tap" and out == "datum" and dished:
             x_hole = page.x(values["recess_z0_mm"], shift)
-        parted = (
-            _param(parameters, "part_kerf_in") * 25.4
-            if "part_kerf_in" in parameters
-            else 0.0
-        )
-        if (
-            parted
-            and hold in ("bar", "block")
-            and "drill" in work | done
-            and not (through == "tap" and out == "datum" and dished)
-        ):
+        if parted and not (through == "tap" and out == "datum" and dished):
             # A through hole is drilled past the parting line of a part
             # parted off this setup, in every picture of it: from the hole's
             # chuck-side end it runs on through any regrip allowance and the
@@ -911,7 +919,7 @@ def _setup(
         below.append((*_recess_anchor(page, values), _recess_lines()))
     if "face" in work:
         if hold == "regrip":
-            text = ["face to", _length_text(values)]
+            text = ["face to", _length_text(values, largest)]
         elif out == "datum":
             text = ["face the end", "to Z0"]
         else:
@@ -937,6 +945,8 @@ def _setup(
             if "blade_width_in" in parameters
             else kerf
         )
+        if blade > kerf + 1e-9:
+            raise CadError("process.blade_width_in: wider than part_kerf_in")
         a = page.x(beyond) - blade * scale
         y = 2 * _AXIS - top_y + 4
         groups["cutter"].append(_rect(a, y, blade * scale, 46))
@@ -981,7 +991,7 @@ def _setup(
         if "ream" in work:
             lines["ream"] = f"ream {_ream_size(values)} thru"
         head = "tailstock, in turn:" if len(hole_work) > 1 else "tailstock:"
-        if wrench and hole_work[-1] == "tap":
+        if tap_hold == "wrench":
             # Turned by hand in a T-handle wrench, its shank end on the
             # tailstock centre: the wrench turns with the tap.
             xw = x_tail + _STICK - 6
@@ -1030,7 +1040,7 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
         beside = len(_bound(text)) * CHAR + 8 > x1 - datum
         _dimension(groups, datum, x1, y, top - 2, text, beside=beside)
 
-    dimension(page.x(length), top - 18, _length_text(values))
+    dimension(page.x(length), top - 18, _length_text(values, largest))
     # The nearest shoulder sits nearest the part, so the extension lines of
     # the farther ones run clear of the nearer dimensions.
     shoulders = sorted(
@@ -1061,24 +1071,26 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     countersinks = []
     # Where the countersinks' label lands: on a mouth cone when one is drawn.
     csk_anchor = (page.x(values["length_mm"] / 2), _AXIS)
-    hole = values.get("bore_dia_mm", values.get("tap_major_mm"))
     for name in _countersinks(values):
         ends = values[f"{name}_ends"]
         where = "both ends" if len(ends) > 1 else _CSK_ENDS[ends[0]]
         head, tail = _csk_text(name).split(" × ")
         countersinks += [head, f"× {tail}, {where}"]
-        if hole is None:
-            continue
         # The mouth cones at the hole's ends, hidden: the countersink's
-        # largest diameter at the face, down its angle to the hole.
+        # largest diameter at the face (or the recess floor), down its angle
+        # to the hole it breaks (a tap's drilled size, as drawn).
+        edge = values[f"{name}_edge_of"]
+        hole = values["bore_dia_mm" if edge == "bore" else "tap_drill_dia_mm"]
         mouth = values[f"{name}_dia_max_mm"] / 2
         depth = (mouth - hole / 2) / math.tan(
             math.radians(values[f"{name}_angle_deg"] / 2)
         )
-        for end, inward in (("datum_end", 1), ("far_end", -1)):
-            if end not in ends or depth <= 0:
+        faces = {"datum_end": (0.0, 1), "far_end": (length, -1)}
+        if "recess_z0_mm" in values:
+            faces["recess"] = (values["recess_z0_mm"], -1)
+        for end, (face, inward) in faces.items():
+            if end not in ends:
                 continue
-            face = 0.0 if end == "datum_end" else length
             x0, x1 = page.x(face), page.x(face + inward * depth)
             groups["hidden"].append(
                 _el(
