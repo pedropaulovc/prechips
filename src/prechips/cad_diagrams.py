@@ -47,10 +47,12 @@ ARROW = "url(#prechips-arr)"
 _binding: ContextVar[tuple[CadData, dict]] = ContextVar("_binding")
 # A family plan's part map while a layout runs, for qualified label tokens.
 _family: ContextVar[dict | None] = ContextVar("_family", default=None)
+# The plan's fluid resolver while a layout runs, for ``{{fluid.*}}`` labels.
+_fluid: ContextVar[FluidToken | None] = ContextVar("_fluid", default=None)
 
 
 def _bound(text: str) -> str:
-    """``text`` as printed: its ``cad``/``process`` tokens bound.
+    """``text`` as printed: its ``cad``/``process``/``fluid`` tokens bound.
 
     ``view`` tokens are not available here: the view scalars exist only once
     the layout returns, so a callout label may not use them.
@@ -59,7 +61,7 @@ def _bound(text: str) -> str:
     if binding is None:
         raise CadError("diagram labels are measured only inside render_cad_svg")
     cad, parameters = binding
-    return bind_text(text, cad, parameters, parts=_family.get())
+    return bind_text(text, cad, parameters, parts=_family.get(), fluid=_fluid.get())
 
 
 def _fmt(value: float | str) -> str:
@@ -756,9 +758,11 @@ def render_cad_svg(
         raise CadError(f"unknown diagram template {name!r}")
     token = _binding.set((cad, parameters))
     family = _family.set(parts)
+    fluids = _fluid.set(fluid)
     try:
         view, groups = layout(cad.values, parameters, root)
     finally:
+        _fluid.reset(fluids)
         _family.reset(family)
         _binding.reset(token)
     for element in list(root.iter()):

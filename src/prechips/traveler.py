@@ -782,16 +782,14 @@ def load_plan(path: Path) -> LoadedPlan:
     # Where the text being bound sits: its setup's number and its location.
     place = [1, "plan"]
 
-    def fluid(group: str | None, operation: str) -> str:
-        ref = f"{group}.{operation}" if group else operation
+    def fluid(ref: str) -> str:
         key, name = fluids.resolve(ref, material_key, f"{place[1]} {{{{fluid.{ref}}}}}")
         if key != DRY:
             fluid_uses.append((place[0], key, name))
         return name
 
-    def drawn(group: str | None, operation: str) -> str:
+    def drawn(ref: str) -> str:
         """A picture's token, bound when the picture is drawn."""
-        ref = f"{group}.{operation}" if group else operation
         return fluids.resolve(ref, material_key, f"{{{{fluid.{ref}}}}}")[1]
 
     cad = None
@@ -814,6 +812,7 @@ def load_plan(path: Path) -> LoadedPlan:
                 _text(config, "part", "cad"),
             )
         if family is not None:
+            place[1] = "parts"
             parts, labels, titles = _load_parts(family, path, parameters, fluid)
             # Text that names no part binds only what every part gives alike.
             shared = (
@@ -1234,24 +1233,31 @@ def load_plan(path: Path) -> LoadedPlan:
                     raise PlanError(
                         f"{table_where}.rows: expected nonempty rows matching the columns"
                     )
+    # A picture's fluid tokens bind when it is drawn; they are checked here,
+    # and its setup uses their fluids, whichever profile prints it.
+    for number, setup in enumerate(plan["setups"], 1):
+        for op_index, table in enumerate((setup, *setup["operations"])):
+            if "diagram" not in table:
+                continue
+            file = table["diagram"]["file"]
+            where = f"setups[{number}]" + (
+                f".operations[{op_index}]" if op_index else ""
+            )
+            try:
+                text = (path.parent / file).read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                continue  # Drawing the picture reports it.
+            try:
+                refs = fluid_refs(text)
+            except CadError as error:
+                raise PlanError(f"{where}.diagram {file!r}: {error}") from error
+            for ref in refs:
+                key, name = _fluid(
+                    fluids, ref, material_key, f"{where}.diagram {file!r}"
+                )
+                if key != DRY:
+                    fluid_uses.append((number, key, name))
     if inventory is not None:
-        # A picture's fluid tokens bind when it is drawn; its setup uses their
-        # fluids whichever profile prints it.
-        for number, setup in enumerate(plan["setups"], 1):
-            for table in (setup, *setup["operations"]):
-                if "diagram" not in table:
-                    continue
-                file = table["diagram"]["file"]
-                try:
-                    text = (path.parent / file).read_text(encoding="utf-8")
-                except (OSError, UnicodeError):
-                    continue  # Drawing the picture reports it.
-                for ref in fluid_refs(text):
-                    key, name = _fluid(
-                        fluids, ref, material_key, f"setups[{number}].diagram {file!r}"
-                    )
-                    if key != DRY:
-                        fluid_uses.append((number, key, name))
         _derive_availability(
             plan,
             inventory,
@@ -2059,10 +2065,12 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             # spans that column, those printed at the cell's top right.
             spans = tool is None and "rpm" not in operation
             cell = '<td colspan="2">' if spans else "<td>"
-            corner = [_inline(operation["feed"])] if "feed" in operation else []
-            if "fluid" in operation:
-                corner.append(_html(operation["fluid"]))
-            if spans and corner:
+            corner = [
+                _inline(operation["feed"]) if key == "feed" else _html(operation[key])
+                for key in ("feed", "fluid")
+                if spans and key in operation
+            ]
+            if corner:
                 cell += (
                     f'<div class="text setting-value op-feed">{"; ".join(corner)}</div>'
                 )

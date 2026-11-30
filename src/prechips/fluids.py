@@ -118,7 +118,7 @@ class Fluids:
             )
         group, operation = match.groups()
         if group is None:
-            if material is None:
+            if not material:
                 raise FluidError(
                     f"{where}: fluid {ref!r} names no group and there is no "
                     f"material_key to find one by; write group.{operation}"

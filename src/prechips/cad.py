@@ -793,17 +793,20 @@ class Agreed(Mapping):
         return sum(1 for _ in self)
 
 
-# A fluid token's resolver: (group or None, operation) -> the printed name.
-FluidToken = Callable[[str | None, str], str]
+# A fluid token's resolver: its reference ("op" or "group.op") -> the printed name.
+FluidToken = Callable[[str], str]
+
+
+def _fluid_ref(match: re.Match) -> str:
+    """A ``{{fluid.*}}`` token's reference; a format is refused."""
+    if match[4] is not None:
+        raise CadError(f"{match[0]}: a fluid token takes no format")
+    return f"{match[2]}.{match[3]}" if match[2] else match[3]
 
 
 def fluid_refs(text: str) -> list[str]:
     """The references of the ``{{fluid.*}}`` tokens in ``text``."""
-    return [
-        f"{match[2]}.{match[3]}" if match[2] else match[3]
-        for match in _TOKEN.finditer(text)
-        if match[1] == "fluid"
-    ]
+    return [_fluid_ref(match) for match in _TOKEN.finditer(text) if match[1] == "fluid"]
 
 
 def _lookup(
@@ -814,13 +817,12 @@ def _lookup(
     parts: dict | None = None,
     fluid: FluidToken | None = None,
 ) -> object:
-    namespace, part, key, spec = match.groups()
+    namespace, part, key, _ = match.groups()
     if namespace == "fluid":
-        if spec is not None:
-            raise CadError(f"{match[0]}: a fluid token takes no format")
+        ref = _fluid_ref(match)
         if fluid is None:
             raise CadError(f"unknown binding {match[0]}")
-        return fluid(part, key)
+        return fluid(ref)
     name = f"{namespace}.{key}"
     if part is not None:
         # A family plan's part by name, whatever part the text belongs to.

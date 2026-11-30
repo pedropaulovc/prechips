@@ -219,6 +219,10 @@ def derive(
         """The item under ``key``; ``plain`` names it when two tools that
         share it (one holder, two inserts) would name it apart."""
         entry = items.get((space, key))
+        if entry is not None and (kind == "fluid") != (entry.kind == "fluid"):
+            raise InventoryError(
+                f"{key!r} is the key of both a cutting fluid and a tool or gauge"
+            )
         if entry is None:
             entry = items[space, key] = Item(key, label, lookup(space, key), kind=kind)
         elif entry.label is None:
