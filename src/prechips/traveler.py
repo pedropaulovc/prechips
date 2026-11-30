@@ -13,6 +13,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from prechips import availability, indexing, palette, speeds
+from prechips import shop as shop_records
 from prechips.cad import Agreed, CadData, CadError, bind_data, bind_text, load_cad
 from prechips.checks import CheckError, positive_mm
 from prechips.checks import fields as check_fields
@@ -1045,11 +1046,19 @@ def load_plan(path: Path) -> LoadedPlan:
                     "turning_cuts",
                     "turning_step",
                     "part",
+                    "power_feed",
                 }
                 | check_fields("operation"),
                 op_where,
             )
             _choice(operation, "cut_kind", {"longitudinal_turning", "other"}, op_where)
+            _choice(
+                operation, "power_feed", {"longitudinal", "cross", "none"}, op_where
+            )
+            if "power_feed" in operation and "settings" not in operation:
+                raise PlanError(
+                    f"{op_where}.power_feed: requires a settings feed_mm_rev"
+                )
             _turning_cuts(operation, op_where)
             _turning_step(operation, op_where)
             _cutting_settings(operation, op_where)
@@ -1125,6 +1134,18 @@ def load_plan(path: Path) -> LoadedPlan:
                         shared, operation["rpm"]
                     )[1]
                 operation.pop("settings")
+            # How the machine selects the spindle range for the rpm (a belt or
+            # gear position), printed beside the rpm.
+            if "rpm" in operation and "machine_ref" in setup:
+                try:
+                    machine = shop_records.record(
+                        shop, "machines", setup["machine_ref"], f"{where}.machine_ref"
+                    )
+                except CheckError as error:
+                    raise PlanError(str(error)) from error
+                selection = speeds.range_setting(operation["rpm"], machine)
+                if selection is not None:
+                    operation["rpm_setting"] = selection
             _work(operation, op_where)
             _text(operation, "inspection", op_where, optional=True)
             if "table" in operation:
@@ -1987,7 +2008,10 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                         )
                 settings = []
                 if "rpm" in operation:
-                    settings.append(f"{_html(operation['rpm'])} rpm")
+                    rpm = f"{_html(operation['rpm'])} rpm"
+                    if "rpm_setting" in operation:
+                        rpm += f", {_inline(operation['rpm_setting'])}"
+                    settings.append(rpm)
                 if "feed" in operation:
                     settings.append(_inline(operation["feed"]))
                 if settings:

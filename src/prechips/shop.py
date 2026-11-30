@@ -74,6 +74,46 @@ def _plates(value: object, where: str) -> dict[str, list[int]]:
     return plates
 
 
+def _text(value: object, where: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise CheckError(f"{where}: expected nonempty text")
+    return value
+
+
+def _texts(value: object, where: str) -> list[str]:
+    if not isinstance(value, list) or not value:
+        raise CheckError(f"{where}: expected a nonempty array of text")
+    return [_text(item, f"{where}[{index}]") for index, item in enumerate(value, 1)]
+
+
+def _feed_chart(value: object, where: str) -> list[dict]:
+    """Rows of a lathe's feed chart: the motion, its feed per revolution and
+    the selection that gives it, in the operator's words."""
+    if not isinstance(value, list) or not value:
+        raise CheckError(f"{where}: expected a nonempty array of feeds")
+    rows = []
+    for index, row in enumerate(value, 1):
+        row_where = f"{where}[{index}]"
+        if not isinstance(row, dict) or row.keys() != {
+            "motion",
+            "feed_mm_rev",
+            "setting",
+        }:
+            raise CheckError(f"{row_where}: expected motion, feed_mm_rev and setting")
+        rows.append(
+            {
+                "motion": _choice("longitudinal", "cross")(
+                    row["motion"], f"{row_where}.motion"
+                ),
+                "feed_mm_rev": _positive(
+                    row["feed_mm_rev"], f"{row_where}.feed_mm_rev"
+                ),
+                "setting": _text(row["setting"], f"{row_where}.setting"),
+            }
+        )
+    return rows
+
+
 def _choice(*choices: str):
     def validate(value: object, where: str) -> str:
         if value not in choices:
@@ -91,6 +131,9 @@ _RECORDS = {
     "machines": {
         "kind": _choice("mill", "lathe", "dividing_head"),
         "rpm_ranges": _ranges,
+        "rpm_range_settings": _texts,
+        "feed_chart": _feed_chart,
+        "feed_chart_fallback": _text,
         "travel_mm": _axes,
         "spindle_to_table_mm": _pair,
         "swing_over_bed_mm": _positive,
@@ -145,6 +188,11 @@ def record(shop: dict, section: str, key: object, where: str) -> dict:
         field: _RECORDS[section][field](value, f"{name}.{field}")
         for field, value in source.items()
     }
+    settings = result.get("rpm_range_settings")
+    if settings is not None and len(settings) != len(result.get("rpm_ranges", [])):
+        raise CheckError(
+            f"{name}.rpm_range_settings: expected one per rpm_ranges entry"
+        )
     result["where"] = name
     return result
 
