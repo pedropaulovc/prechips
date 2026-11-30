@@ -147,11 +147,10 @@ def _fixture(
     back = plan.y0 - plan.fence * plan.scale
     bottom = back + plan.plate_width * plan.scale
     # The jaws grip the plate's long sides, centred along it.
-    half = _param(parameters, "vise_jaw_width_mm") * plan.scale / 2
-    middle = (left + right) / 2
+    jaw_left, jaw_right = _jaws(plan, parameters)
     groups["clamp"] += [
-        _rect(middle - half, back - _JAW, 2 * half, _JAW),
-        _rect(middle - half, bottom, 2 * half, _JAW),
+        _rect(jaw_left, back - _JAW, jaw_right - jaw_left, _JAW),
+        _rect(jaw_left, bottom, jaw_right - jaw_left, _JAW),
     ]
     groups["fixture-plate"] += [
         _rect(left, back, right - left, bottom - back),
@@ -173,13 +172,23 @@ def _fixture(
         groups["clamp"].append(
             _rect(plan.px(station) - _CLAMP / 2, plan.front, _CLAMP, _CLAMP)
         )
+    base = bottom + _JAW
     groups["axis"] += [
-        _line(left, bottom + 30, left + 36, bottom + 30),
-        _line(left, bottom + 30, left, bottom + 2),
+        _line(left, base + 30, left + 36, base + 30),
+        _line(left, base + 30, left, base + 2),
     ]
-    _label(groups, left + 40, bottom + 35, "+X")
-    _label(groups, left + 6, bottom + 14, "+Y")
-    return bottom + _JAW
+    _label(groups, left + 40, base + 35, "+X")
+    _label(groups, left + 6, base + 14, "+Y")
+    return base
+
+
+def _jaws(plan: _Plan, parameters: dict) -> tuple[float, float]:
+    """The vise jaws' page x span: centred on the plate, cut off a little
+    past its ends when the jaws are longer than the plate."""
+    left, right = plan.px(plan.plate[0]), plan.px(plan.plate[1])
+    half = _param(parameters, "vise_jaw_width_mm") * plan.scale / 2
+    middle = (left + right) / 2
+    return max(middle - half, left - 30), min(middle + half, right + 30)
 
 
 def _blank_plan(groups: Groups, plan: _Plan, roles: tuple[str, ...]) -> None:
@@ -213,9 +222,7 @@ def _faces(
     if step == "rough":
         # The first plate picture names the fixture, the vise and its
         # parallels once; later ones label only what changes.
-        jaw_end = (plan.px(plan.plate[0]) + plan.px(plan.plate[1])) / 2 + (
-            _param(parameters, "vise_jaw_width_mm") * plan.scale / 2
-        )
+        jaw_end = _jaws(plan, parameters)[1]
         items = [
             (
                 plan.px(plan.clamps[0]),
@@ -264,9 +271,9 @@ def _outline_plan(
     notch_start, notch_end = (plan.px(x) for x in notches[1])
     cutter_x, cutter_y = notch_start + cut + 2, plan.y0 + cut
     groups["cutter"].append(_el("circle", cx=cutter_x, cy=cutter_y, r=cut))
-    groups["arrow"].append(
-        _line(cutter_x + cut + 2, cutter_y, notch_end - 2, cutter_y)
-    )
+    # Along +X even past a notch too short to hold the arrow.
+    arrow_end = max(notch_end - 2, cutter_x + cut + 14)
+    groups["arrow"].append(_line(cutter_x + cut + 2, cutter_y, arrow_end, cutter_y))
     points = _loop(outline)
     inner = [plan.model(outline, point) for point in points]
     outer = [
