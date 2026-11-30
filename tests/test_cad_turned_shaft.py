@@ -863,7 +863,7 @@ def test_a_blank_hold_may_name_its_piece_a_trial_offcut():
     # Only a blank hold not yet turned round, and only blank or offcut.
     for attrs in (
         {"hold": "inspect", "piece": "offcut"},
-        {"hold": "blank", "done": "face-datum", "piece": "offcut"},
+        {"hold": "blank", "done": "dome-far", "piece": "offcut"},
         {"hold": "blank", "work": "face", "piece": "rod"},
     ):
         with pytest.raises(CadError, match="data-piece"):
