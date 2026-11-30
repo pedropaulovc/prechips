@@ -77,7 +77,7 @@ def test_the_strap_is_placed_in_its_blank_for_the_plate_hold():
     assert values["bushing_clear_mm"] == pytest.approx(0.542)
 
 
-def test_an_accepted_bond_prints_who_accepted_it(tmp_path):
+def test_an_accepted_bond_prints_no_bond_line(tmp_path):
     import shutil
 
     from prechips.traveler import load_plan, render_traveler
@@ -90,16 +90,10 @@ def test_an_accepted_bond_prints_who_accepted_it(tmp_path):
     text = text.replace(derated, 'accepted_by = "the shop owner, 2026-01-05"')
     plan.write_text(text, encoding="utf-8")
     html = render_traveler(load_plan(plan))
-    assert html.count("<dt>Bond:</dt>") == 1  # once for the bonded setup
-    accepted = "strength accepted by the shop owner, 2026-01-05, not from a data sheet"
-    assert f"<dt>Bond:</dt><dd>{accepted}</dd>" in html
-    # Without the check that holds the cuts to them, the figures do not print.
-    import dataclasses
-
-    from prechips.profiles import PRO
-
-    unchecked = dataclasses.replace(PRO, enforce=PRO.enforce - {"milling_deflection"})
-    assert "<dt>Bond:</dt>" not in render_traveler(load_plan(plan), profile=unchecked)
+    # The basis stays in the plan; the sheet prints no provenance line.
+    assert "Bond:" not in html
+    assert "accepted by" not in html
+    assert "data sheet" not in html
 
 
 def test_the_bonded_outline_binds_depths_notches_and_bonded_areas():

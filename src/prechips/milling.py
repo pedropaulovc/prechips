@@ -337,32 +337,6 @@ def _bond(value: object, where: str) -> dict:
     }
 
 
-def accepted_bonds(setup: dict, where: str) -> list[str]:
-    """Each accepted bond a setup's beams declare, as a line for the sheet.
-
-    A bond whose strengths are accepted rather than read from a data sheet
-    says so where the operator reads the hold, once per distinct acceptance.
-    The sheet prints these only while the check that judges the cuts against
-    them is enforced; each is validated here as the check validates it.
-    """
-    lines = []
-    for holder in (setup, *setup.get("operations", [])):
-        beam = holder.get("beam") if isinstance(holder, dict) else None
-        declared = beam.get("bond") if isinstance(beam, dict) else None
-        if not isinstance(declared, dict) or "accepted_by" not in declared:
-            continue
-        _bond(declared, f"{where}: beam.bond")
-        # For the operator: whose word the hold rests on. The figures stay in
-        # the plan; a stress is nothing to act on at the machine.
-        line = (
-            f"strength accepted by {declared['accepted_by'].strip()}, "
-            "not from a data sheet"
-        )
-        if line not in lines:
-            lines.append(line)
-    return lines
-
-
 def _plate(value: dict, beam: dict, where: str) -> None:
     """A plate hold's clamp stations and, for a cut-out part, its tabs.
 

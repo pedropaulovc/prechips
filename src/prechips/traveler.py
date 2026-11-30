@@ -1847,20 +1847,12 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
         index = indexing.setting(
             loaded, setup, f"setup {setup_number} ({setup['title']})"
         )
-        # Accepted figures print only while the check that holds the cuts to
-        # them is enforced: an unchecked figure is not put on the sheet.
-        bonds = []
-        if "milling_deflection" in profile.enforce:
-            bonds = milling.accepted_bonds(
-                setup, f"setup {setup_number} ({setup['title']})"
-            )
         programs = setup.get("programs")
         facts = []
         if (
             "holding" in setup
             or "datum" in setup
             or index is not None
-            or bonds
             or programs
         ):
             facts.append("<dl>")
@@ -1871,8 +1863,6 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     )
             if programs:
                 facts.append(f"<dt>NC:</dt><dd>{_html(', '.join(programs))}</dd>")
-            for bond in bonds:
-                facts.append(f"<dt>Bond:</dt><dd>{_html(bond)}</dd>")
             if index is not None:
                 facts.append(
                     f"<dt>Index:</dt><dd>{_html(indexing.describe(index))}</dd>"
