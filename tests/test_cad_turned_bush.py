@@ -10,6 +10,7 @@ import pytest
 from prechips.cad import CadError
 from prechips.cad_diagrams import render_cad_svg
 from prechips.cad_turned_bush import load_turned_bush
+from prechips.traveler import _turning_step_html
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUG = ROOT / "examples/cad/turned-plug-v1.toml"
@@ -306,9 +307,10 @@ def test_demo_renders_both_profiles_with_every_picture_bound(tmp_path):
 
 
 def test_step_pin_demo_prints_its_screened_step_in_both_profiles(tmp_path):
-    # The spigot's turning_step (3.175 mm) prints rounded down, never over.
+    # The spigot's turning_step (3.175 mm) prints in inches, rounded down,
+    # never over.
     line = (
-        "<strong>Steps:</strong> at most 3.17 mm (.125 in), toward the chuck; "
+        "<strong>Steps:</strong> at most .125 in, toward the chuck; "
         "rough and finish each step before the next."
     )
     for profile in ("pro", "hobby"):
@@ -324,6 +326,11 @@ def test_step_pin_demo_prints_its_screened_step_in_both_profiles(tmp_path):
         )
         assert result.returncode == 0, result.stderr
         assert target.read_text(encoding="utf-8").count(line) == 1
+
+
+@pytest.mark.parametrize(("length_mm", "printed"), [(2.0, ".078"), (2.032, ".080")])
+def test_a_turning_step_prints_rounded_down_to_the_thousandth(length_mm, printed):
+    assert f"at most {printed} in," in _turning_step_html(length_mm)
 
 
 def test_a_press_fit_band_may_sit_above_its_nominal(tmp_path):

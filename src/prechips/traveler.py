@@ -568,19 +568,28 @@ def _turning_step(operation: dict, where: str) -> None:
             positive_mm(step.get(key), f"{where}.{key}")
         except CheckError as error:
             raise PlanError(str(error)) from error
+    thousandths = step["length_mm"] / 25.4 * 1000 + 1e-9
+    if not isfinite(thousandths):
+        raise PlanError(f"{where}.length_mm: expected a positive number in mm")
+    if thousandths < 1:
+        raise PlanError(f"{where}.length_mm: rounds down to 0 in at three places")
+
+
+def _step_thousandths(length_mm: float) -> int:
+    """A step length in whole thousandths of an inch, rounded down."""
+    return floor(length_mm / 25.4 * 1000 + 1e-9)
 
 
 def _turning_step_html(length_mm: float) -> str:
     """The step length the turning screen used, as the machinist's limit.
 
-    Rounded down, so the printed limit never exceeds the screened one.
+    Inches, like every length on the sheet, rounded down so the printed limit
+    never exceeds the screened one.
     """
-    millimetres = floor(length_mm * 100 + 1e-9) / 100
-    inches = f"{floor(length_mm / 25.4 * 1000 + 1e-9) / 1000:.3f}".removeprefix("0")
+    inches = f"{_step_thousandths(length_mm) / 1000:.3f}".removeprefix("0")
     return (
-        f'<div class="text"><strong>Steps:</strong> at most {millimetres:.2f} mm '
-        f"({inches} in), toward the chuck; rough and finish each step before "
-        "the next.</div>"
+        f'<div class="text"><strong>Steps:</strong> at most {inches} in, toward '
+        "the chuck; rough and finish each step before the next.</div>"
     )
 
 

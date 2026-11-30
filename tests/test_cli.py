@@ -893,6 +893,22 @@ def test_output_cannot_replace_active_turning_config(
             ),
             "turning_step.length_mm: expected a positive number",
         ),
+        (
+            'cut_kind = "longitudinal_turning"',
+            (
+                'cut_kind = "longitudinal_turning"\n'
+                "turning_step = { length_mm = 0.02, load_diameter_mm = 6 }"
+            ),
+            "turning_step.length_mm: rounds down to 0 in at three places",
+        ),
+        (
+            'cut_kind = "longitudinal_turning"',
+            (
+                'cut_kind = "longitudinal_turning"\n'
+                "turning_step = { length_mm = 1e307, load_diameter_mm = 6 }"
+            ),
+            "turning_step.length_mm: expected a positive number",
+        ),
     ],
 )
 def test_turning_schema_enums_apply_even_when_check_is_disabled(
