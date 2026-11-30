@@ -424,11 +424,17 @@ def _cone(name: str, feature: dict, shape: _Shape, values: dict) -> None:
             shape.extend(other, centre[other] - large / 2, centre[other] + large / 2)
     span = sorted((centre[index], centre[index] + sign * length))
     shape.extend(index, *span)
-    # A banded large end the drawing lists may turn over its nominal.
-    if "dia" in feature.get("requirements", ()):
-        large_most = max(large, _band(feature, "dia", name)[1])
-    else:
-        large_most = large
+    # The large end's band, listed or printed beside its reference size, may
+    # turn over it.
+    large_most = large
+    if "dia" in feature:
+        band = feature["dia"]
+        if not isinstance(band, list) or len(band) != 2:
+            raise CadError(f"{name}.dia: expected a two-number band")
+        low, high = (_number(item, f"{name}.dia") for item in band)
+        if low > high:
+            raise CadError(f"{name}.dia: reversed band")
+        large_most = max(large, high)
     shape.cylinders[name] = (index, (span[0], span[1]), small, large_most / 2)
     _bind(
         values,
@@ -746,9 +752,7 @@ def _inside(name: str, feature: dict, values: dict, shape: _Shape) -> None:
             raise CadError(f"{name}: enters in the air off {outside}'s flats")
         if run != "thru" and run[0] == "depth":
             tip_at = list(at)
-            tip_at[index] = end + sign * feature["dia"][1] / 2 / math.tan(
-                _POINT_HALF_ANGLE
-            )
+            tip_at[index] = far
             if _off_flats(tip_at, centre, corner, prism_index) > af / 2 + _TOLERANCE:
                 raise CadError(f"{name}: its blind end breaks out of {outside}'s flats")
 
