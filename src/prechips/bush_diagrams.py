@@ -44,6 +44,8 @@ so one operation's picture shows only its own tool; every tool drawn has
 its feed arrowed, and the parting blade is drawn at
 ``process.blade_width_in`` when given (else the kerf), its tailstock-side
 face on the parting line;
+``data-tap="wrench"`` draws the tap turned in a T-handle wrench (the
+tool's colour) on the tailstock centre, not driven from the tailstock;
 ``data-member`` draws a member on its own bar (the default member when
 omitted or named). Part
 sizes come from the adapter; chuck, jaws, lathe bits, bolt and nut are
@@ -442,6 +444,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     work = set(root.attrib.pop("data-work", "").split())
     holes = set(root.attrib.pop("data-holes", "").split())
     done = set(root.attrib.pop("data-done", "").split())
+    tap_hold = root.attrib.pop("data-tap", "tailstock")
     chuck = root.attrib.pop("data-chuck", "4-jaw" if hold == "block" else "3-jaw")
     grip = root.attrib.pop("data-grip", "outer")
     member = root.attrib.pop("data-member", None)
@@ -477,6 +480,13 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         raise CadError(
             f"turned-bush: data-done names what is made before, from"
             f" {', '.join(_DONE)}, none in data-work, on a bar or block hold"
+        )
+    if tap_hold not in ("tailstock", "wrench") or (
+        tap_hold == "wrench" and "tap" not in work
+    ):
+        raise CadError(
+            "turned-bush: data-tap is tailstock or wrench, the latter with tap"
+            " in data-work"
         )
     if chuck not in _CHUCKS:
         raise CadError("turned-bush: data-chuck must be 3-jaw or 4-jaw")
@@ -584,6 +594,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         seat or "chuck",
         z0,
         done,
+        tap_hold == "wrench",
     )
 
 
@@ -603,6 +614,7 @@ def _setup(
     seat: str,
     z0_at: str,
     done: set,
+    wrench: bool,
 ) -> Layout:
     length = _cad(values, "length_mm")
     segments = _segments(values, outer)
@@ -969,6 +981,12 @@ def _setup(
         if "ream" in work:
             lines["ream"] = f"ream {_ream_size(values)} thru"
         head = "tailstock, in turn:" if len(hole_work) > 1 else "tailstock:"
+        if wrench and hole_work[-1] == "tap":
+            # Turned by hand in a T-handle wrench, its shank end on the
+            # tailstock centre: the wrench turns with the tap.
+            xw = x_tail + _STICK - 6
+            groups["cutter"].append(_rect(xw - 3, _AXIS - 40, 6, 80))
+            head = "T-handle tap wrench, shank on the tailstock centre:"
         above.append((*anchor, [head, *(lines[t] for t in hole_work)]))
     if "chamfer" in work and chamfers:
         below.append(
