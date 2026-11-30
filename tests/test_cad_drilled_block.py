@@ -204,6 +204,80 @@ def test_a_hole_outside_a_turned_outsides_length_is_not_walled_by_it(tmp_path):
     assert values["bolt_hole_wall_to_outside_worst_mm"] > 0
 
 
+def _collar_and_neck(tmp_path: Path, pin_offset: float) -> Path:
+    """The disc as a stepped turned part: the disc a collar, a smaller neck
+    turned behind it, and a pin hole reamed through the collar off its axis."""
+    return _variant(
+        tmp_path,
+        DISC,
+        '["features"."bore"]',
+        f"""["features"."neck"]
+"kind" = "outside_cylinder"
+"frame" = "model"
+"requirements" = ["dia"]
+"at" = [0.0, 0.0, 0.0]
+"axis" = [0, 0, -1]
+"dia" = [10.9, 11.0]
+"nominal_dia" = 11.0
+"length_nominal" = 3.0
+
+["features"."pin_hole"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["dia", "thru"]
+"at" = [0.0, {pin_offset}, 8.89]
+"axis" = [0, 0, -1]
+"dia" = [0.99, 1.0]
+"process" = "ream"
+"thru" = true
+
+["features"."bore"]""",
+    )
+
+
+def test_a_through_hole_leaves_the_part_at_the_collar_face_it_exits(tmp_path):
+    # The pin hole runs 6.1-7.1 mm off the axis: it leaves the collar's back
+    # face into air, 0.6 mm clear of the Ø11 neck behind it, so the neck is
+    # not its wall. The eccentric bore overlaps the neck, so it runs on
+    # through it and is walled by both.
+    values = load_drilled_block(
+        _collar_and_neck(tmp_path, 6.6), {}, "drilled-disc"
+    ).values
+    assert "pin_hole_wall_to_neck_worst_mm" not in values
+    assert values["pin_hole_wall_to_outside_worst_mm"] == pytest.approx(
+        14.5542 / 2 - 6.6 - 0.5
+    )
+    assert values["bore_wall_to_neck_worst_mm"] == pytest.approx(
+        10.9 / 2 - 2.1082 - 6.3881 / 2
+    )
+
+
+def test_a_through_hole_overlapping_the_neck_behind_its_collar_breaks_out(tmp_path):
+    path = _collar_and_neck(tmp_path, 5.9)
+    with pytest.raises(CadError, match="pin_hole: breaks out of neck"):
+        load_drilled_block(path, {}, "drilled-disc")
+
+
+def test_a_through_hole_runs_on_past_its_outside_into_material_no_outside_bounds(
+    tmp_path,
+):
+    # A hub behind the disc exported as a plain diameter, not a turned
+    # outside: nothing shows where the bore leaves the material, so it runs
+    # to the back face and a tap below the disc still reaches it.
+    path = _variant(
+        tmp_path,
+        DISC,
+        '"axis" = "z", "value" = 0 }',
+        '"axis" = "z", "value" = -3.0 }',
+        '"at" = [0.0, -7.3025, 4.064]',
+        '"at" = [0.0, -7.3025, -1.5]',
+        '"station" = [3.81, 4.318]\n"station_nominal" = 4.064',
+        '"station" = [1.4, 1.6]\n"station_nominal" = 1.5',
+    )
+    values = load_drilled_block(path, {}, "drilled-disc").values
+    assert values["radial_tap_into_axis_in"] == pytest.approx(0.2875 - 0.083, abs=1e-4)
+
+
 def test_a_located_band_without_a_nominal_is_checked_against_its_band(tmp_path):
     nominal = '"station_nominal" = 12.446\n"station_from"'
     path = _variant(tmp_path, BRACKET, nominal, '"station_from"')

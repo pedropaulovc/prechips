@@ -41,6 +41,14 @@ corners, so hole checks along it read that box, not the slant itself.
 A hole along a hex prism is walled to its flats; one across it must enter,
 and a blind one end, within them (its sides are checked against the
 envelope, as across a cylinder).
+
+A through hole entered in a turned outside or hex prism along its axis runs
+on through the coaxial outsides that continue it and leaves the material at
+the first end face where the part turns clear of it: a coaxial outside it
+lies wholly outside of continues the part there (a collar's back face,
+behind which a smaller neck turns). Otherwise, as for one entered through a
+face, it runs to the envelope's end. An outside the hole lies wholly outside
+of, at its largest diameter and the outside's greatest size, never walls it.
 """
 
 import math
@@ -197,11 +205,17 @@ class _Shape:
         # Per hole: axis index, sign, and how far past its entry it runs
         # ("thru", ("depth", least, greatest) or ("into", target)).
         self.holes: dict[str, tuple[int, int, object]] = {}
-        # Per outside cylinder: axis index, its span along it, least diameter.
-        self.cylinders: dict[str, tuple[int, tuple[float, float], float]] = {}
+        # Per outside cylinder (or cone): axis index, its span along it, least
+        # diameter, greatest radius.
+        self.cylinders: dict[str, tuple[int, tuple[float, float], float, float]] = {}
         # Per hex prism: axis index, corner axis index, its span along it,
-        # least and nominal size across the flats.
-        self.prisms: dict[str, tuple[int, int, tuple[float, float], float, float]] = {}
+        # least and nominal size across the flats, greatest corner radius.
+        self.prisms: dict[
+            str, tuple[int, int, tuple[float, float], float, float, float]
+        ] = {}
+        # Per through hole entered in a coaxial outside: where it leaves the
+        # material along its axis.
+        self.exits: dict[str, float] = {}
 
     def extend(self, index: int, low: float, high: float) -> None:
         self.low[index] = min(self.low[index], low)
@@ -213,6 +227,8 @@ class _Shape:
         index, sign, run = self.holes[name]
         entry = self.positions[name][index]
         if run == "thru":
+            if name in self.exits:
+                return self.exits[name]
             return self.high[index] if sign > 0 else self.low[index]
         if run[0] == "depth":
             return entry + sign * (run[1] if least else run[2])
@@ -278,7 +294,7 @@ def _cylinder(name: str, feature: dict, values: dict, shape: _Shape) -> None:
     if "dia" in feature:
         if "dia_ref_min" in feature:
             raise CadError(f"{name}.dia_ref_min: goes with a dia_ref")
-        least = _band(feature, "dia", name)[0]
+        least, most = _band(feature, "dia", name)
         radius = _number(feature.get("nominal_dia"), f"{name}.nominal_dia") / 2
     else:
         ref = _positive(feature.get("dia_ref"), f"{name}.dia_ref")
@@ -313,7 +329,7 @@ def _cylinder(name: str, feature: dict, values: dict, shape: _Shape) -> None:
         if other != index:
             shape.extend(other, centre[other] - radius, centre[other] + radius)
     span = _along(name, centre, index, sign, length, shape)
-    shape.cylinders[name] = (index, span, least)
+    shape.cylinders[name] = (index, span, least, max(radius, most / 2))
 
 
 def _along(
@@ -345,11 +361,11 @@ def _hex_prism(name: str, feature: dict, values: dict, shape: _Shape) -> None:
         raise CadError(f"{name}.corner: expected square to the prism's axis")
     if "af" in feature.get("requirements", ()):
         # A banded size binds with its nominal as any band does.
-        least = _band(feature, "af", name)[0]
+        least, most = _band(feature, "af", name)
         af = _number(feature.get("af_nominal"), f"{name}.af_nominal")
     else:
         af = _number(feature.get("af_ref"), f"{name}.af_ref")
-        least = af
+        least, most = af, af
         _bind_mm(values, f"{name}_af", af)
     length = _number(feature.get("length_nominal"), f"{name}.length_nominal")
     if af <= 0 or length <= 0:
@@ -371,7 +387,8 @@ def _hex_prism(name: str, feature: dict, values: dict, shape: _Shape) -> None:
     )
     shape.extend(flats, centre[flats] - af / 2, centre[flats] + af / 2)
     span = _along(name, centre, index, sign, length, shape)
-    shape.prisms[name] = (index, corner, span, least, af)
+    outer = max(af, most) / math.sqrt(3)
+    shape.prisms[name] = (index, corner, span, least, af, outer)
 
 
 def _off_flats(at: list, centre: list, corner: int, index: int) -> float:
@@ -407,7 +424,7 @@ def _cone(name: str, feature: dict, shape: _Shape, values: dict) -> None:
             shape.extend(other, centre[other] - large / 2, centre[other] + large / 2)
     span = sorted((centre[index], centre[index] + sign * length))
     shape.extend(index, *span)
-    shape.cylinders[name] = (index, (span[0], span[1]), small)
+    shape.cylinders[name] = (index, (span[0], span[1]), small, large / 2)
     _bind(
         values,
         f"{name}_half_angle_deg",
@@ -567,15 +584,73 @@ def _located(name: str, feature: dict, features: dict, shape: _Shape) -> None:
             )
 
 
-def _inside(name: str, feature: dict, values: dict, shape: _Shape) -> None:
-    """A hole's entry and blind end (with a drill's point) lie in the envelope,
-    and its largest diameter breaks out of neither the envelope's sides nor a
-    turned outside it runs along."""
-    at = shape.positions[name]
-    index, sign, run = shape.holes[name]
+def _hole_radius(name: str, feature: dict, values: dict) -> float:
+    """A hole's largest radius: its diameter band's top, or a tapped hole's
+    thread major when larger."""
     radius = feature["dia"][1] / 2
     if feature["kind"] == "threaded_hole":
         radius = max(radius, values[f"{name}_thread_major_mm"] / 2)
+    return radius
+
+
+def _clear_of(at: list, centre: list, index: int, radius: float, outer: float) -> bool:
+    """Whether a hole along `index` lies wholly outside a coaxial outside of
+    greatest radius `outer`."""
+    offset = math.hypot(*(at[i] - centre[i] for i in range(3) if i != index))
+    return offset - radius >= outer
+
+
+def _exit(name: str, feature: dict, values: dict, shape: _Shape) -> None:
+    """Where a through hole entered in a coaxial outside leaves the material:
+    it runs on through every outside along its axis that it does not lie
+    wholly outside of, while one continues it, and exits at the first end
+    face where one it lies wholly outside of continues the part (the part's
+    outside there turns clear of it). With no such outside after it, the
+    material beyond is unknown, and it runs to the envelope's end."""
+    index, sign, run = shape.holes[name]
+    if run != "thru":
+        return
+    at = shape.positions[name]
+    radius = _hole_radius(name, feature, values)
+    outsides = [
+        (outside, cylinder[1], cylinder[3])
+        for outside, cylinder in shape.cylinders.items()
+        if cylinder[0] == index
+    ] + [
+        (outside, prism[2], prism[5])
+        for outside, prism in shape.prisms.items()
+        if prism[0] == index
+    ]
+    walls, clear = [], []
+    for outside, span, outer in outsides:
+        centre = shape.positions[outside]
+        (clear if _clear_of(at, centre, index, radius, outer) else walls).append(span)
+
+    def continues(span: tuple[float, float], station: float) -> bool:
+        low, high = span
+        if sign > 0:
+            return low - _TOLERANCE <= station < high - _TOLERANCE
+        return low + _TOLERANCE < station <= high + _TOLERANCE
+
+    reach = at[index]
+    moved = True
+    while moved:
+        moved = False
+        for span in walls:
+            if continues(span, reach):
+                reach, moved = span[1] if sign > 0 else span[0], True
+    if reach != at[index] and any(continues(span, reach) for span in clear):
+        shape.exits[name] = reach
+
+
+def _inside(name: str, feature: dict, values: dict, shape: _Shape) -> None:
+    """A hole's entry and blind end (with a drill's point) lie in the envelope,
+    and its largest diameter breaks out of neither the envelope's sides nor a
+    turned outside it runs along (one it lies wholly outside of is not its
+    wall)."""
+    at = shape.positions[name]
+    index, sign, run = shape.holes[name]
+    radius = _hole_radius(name, feature, values)
     for other in range(3):
         low, high = shape.low[other], shape.high[other]
         reach = 0.0 if other == index else radius
@@ -600,20 +675,31 @@ def _inside(name: str, feature: dict, values: dict, shape: _Shape) -> None:
     ):
         raise CadError(f"{name}.thread_depth: runs past the hole's length")
     extent = sorted((at[index], end))
-    for outside, (cylinder_index, span, least_dia) in shape.cylinders.items():
+    for outside, (cylinder_index, span, least_dia, outer) in shape.cylinders.items():
         if cylinder_index != index:
             continue
         if extent[1] <= span[0] + _TOLERANCE or extent[0] >= span[1] - _TOLERANCE:
             continue
         centre = shape.positions[outside]
+        if _clear_of(at, centre, index, radius, outer):
+            continue
         offset = math.hypot(*(at[i] - centre[i] for i in range(3) if i != index))
         wall = least_dia / 2 - offset - radius
         if wall <= 0:
             raise CadError(f"{name}: breaks out of {outside} at the band extremes")
         _bind_mm(values, f"{name}_wall_to_{outside}_worst", wall)
-    for outside, (prism_index, corner, span, least_af, af) in shape.prisms.items():
+    for outside, (
+        prism_index,
+        corner,
+        span,
+        least_af,
+        af,
+        outer,
+    ) in shape.prisms.items():
         centre = shape.positions[outside]
         if prism_index == index:
+            if _clear_of(at, centre, index, radius, outer):
+                continue
             if extent[1] <= span[0] + _TOLERANCE or extent[0] >= span[1] - _TOLERANCE:
                 continue
             wall = least_af / 2 - _off_flats(at, centre, corner, index) - radius
@@ -727,6 +813,9 @@ def load_drilled_block(path: Path, parameters: dict, part: str) -> CadData:
     for name, (_index, _sign, run) in shape.holes.items():
         if run != "thru" and run[0] == "into" and run[1] not in shape.holes:
             raise CadError(f"{name}.into: expected another hole, not {run[1]!r}")
+    for name, feature in features.items():
+        if feature["kind"] in _HOLES:
+            _exit(name, feature, values, shape)
     for name, feature in features.items():
         _located(name, feature, features, shape)
         if feature["kind"] in _HOLES:
