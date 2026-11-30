@@ -230,10 +230,11 @@ def _project(shop: dict) -> str:
         return ""
     if not isinstance(sheet, dict):
         raise PlanError("shop.sheet: expected a table")
-    _keys(sheet, {"project", "inventory"}, "shop.sheet")
+    _keys(sheet, {"project", "inventory", "unproven_note"}, "shop.sheet")
     if not sheet:
         raise PlanError("shop.sheet: expected project, inventory or both")
     _text(sheet, "inventory", "shop.sheet", optional=True)
+    _text(sheet, "unproven_note", "shop.sheet", optional=True)
     return _text(sheet, "project", "shop.sheet", optional=True)
 
 
@@ -294,6 +295,29 @@ def _inventory(
                         f"({path.name}) holds every status"
                     )
     return inventory, path, files
+
+
+# The mark a proven feed and speed carries in its operation's settings cell.
+PROVEN_MARK = "✓"
+
+
+def _measured(shop: dict, inventory: dict | None) -> set[str] | None:
+    """The shop settings proven on the machine: the keys of the inventory's
+    ``measured_cuts`` records (prechips reads nothing else of them). None when
+    the inventory keeps no such section: the sheet then marks nothing."""
+    if inventory is None or "measured_cuts" not in inventory:
+        return None
+    settings = shop.get("settings", {})
+    for key in inventory["measured_cuts"]:
+        if key not in settings:
+            raise PlanError(f"inventory measured_cuts.{key}: names no shop setting")
+    note = shop["sheet"].get("unproven_note")
+    if note is None or PROVEN_MARK not in note:
+        raise PlanError(
+            "shop.sheet.unproven_note: an inventory with measured_cuts needs the "
+            f"footnote that explains the {PROVEN_MARK} mark, the mark in its text"
+        )
+    return set(inventory["measured_cuts"])
 
 
 @cache
@@ -809,13 +833,14 @@ def load_plan(path: Path) -> LoadedPlan:
     shop_path = None
     shop = {}
     shop_files = []
-    inventory = inventory_path = None
+    inventory = inventory_path = measured = None
     if "shop" in plan:
         shop_path = (path.parent / _text(plan, "shop", "plan")).resolve()
         shop, shop_files = load_shop(shop_path)
         _project(shop)
         inventory, inventory_path, inventory_files = _inventory(shop, shop_path)
         shop_files = [*shop_files, *inventory_files]
+        measured = _measured(shop, inventory)
         plan.pop("shop")
     material_key = _text(plan, "material_key", "plan", optional=True)
     plan.pop("material_key", None)
@@ -886,7 +911,7 @@ def load_plan(path: Path) -> LoadedPlan:
         where = f"tools[{index}]"
         _keys(
             tool,
-            {"id", "name", "description", "status", "ref", "number"}
+            {"id", "name", "short", "description", "status", "ref", "number"}
             | _TURNING_FIELDS
             | check_fields("tool"),
             where,
@@ -912,7 +937,7 @@ def load_plan(path: Path) -> LoadedPlan:
             shared_where = f"shop.tools.{ref}"
             _keys(
                 shared,
-                {"name", "description", "status"}
+                {"name", "short", "description", "status"}
                 | _TURNING_FIELDS
                 | check_fields("tool"),
                 shared_where,
@@ -926,6 +951,7 @@ def load_plan(path: Path) -> LoadedPlan:
                     tool[key] = shared[key]
             tool_refs[tool_id] = tool.pop("ref")
         _text(tool, "name", where, optional=True)
+        _text(tool, "short", where, optional=True)
         _text(tool, "description", where)
         _choice(tool, "status", set(STATUSES), where)
         _turning(tool, shop, shop_path, where)
@@ -1066,9 +1092,14 @@ def load_plan(path: Path) -> LoadedPlan:
                 except CheckError as error:
                     raise PlanError(str(error)) from error
                 authored_feed = "feed" in operation
+                authored = {"rpm", "feed"} & operation.keys()
                 for key, value in values.items():
                     if key not in operation:
                         operation[key] = value
+                # A measured setting proves the feed and speed it prints; an
+                # operation's own rpm or feed is not what was measured.
+                if measured is not None and ref in measured and not authored:
+                    operation["proven"] = True
                 # milling_deflection reads the chip load behind a calculated
                 # feed and the feed as printed; an authored feed has neither.
                 if "chip_load_mm_per_tooth" in shared and not authored_feed:
@@ -1118,6 +1149,14 @@ def load_plan(path: Path) -> LoadedPlan:
         _derive_availability(
             plan, inventory, tool_refs, stock_keys if "stock_refs" in plan else []
         )
+    _cell_labels(plan)
+    # One footnote per sheet that prints a speed not proven on the machine.
+    if measured is not None and any(
+        "rpm" in operation and not operation.get("proven")
+        for setup in plan["setups"]
+        for operation in setup["operations"]
+    ):
+        plan["unproven_note"] = shop["sheet"]["unproven_note"]
     return LoadedPlan(
         plan,
         path.resolve(),
@@ -1230,7 +1269,7 @@ code { font-family: """
 .steps-one { list-style: none; padding-left: 0; }
 .step-check, .step-stop { padding-left: 0.05in; }
 .step-check { border-left: 1px solid var(--ink); }
-.step-stop { border-left: 3px solid var(--ink); font-weight: bold; }
+.step-stop { border-left: 2px solid #808080; }
 """
 )
 
@@ -1338,7 +1377,8 @@ class StepLayout(Enum):
 
 
 def _steps_html(steps: list[dict], layout: StepLayout) -> str:
-    """Numbered steps; check and stop lines carry a label, rule and weight.
+    """Numbered steps; check and stop lines carry a label and a rule (a stop's
+    mid grey, in normal weight: distinct in greyscale without shouting).
     A lone step is not a sequence, so it prints with no number."""
     rows = []
     for step in steps:
@@ -1540,6 +1580,57 @@ def _tool_html(tool: dict) -> str:
     return text
 
 
+def _cell_labels(plan: dict) -> None:
+    """Give every tool an operation names the label its operations' Tool /
+    settings cells print (``cell_label``; Pedro 2026-11-29: the Tools table
+    keeps the full name, the cells a short one unambiguous on the sheet).
+
+    An authored ``short`` wins. Otherwise an insert tool is "turning tool"
+    and any other tool its ``name`` (else its description); a turning tool's
+    hand prints only when the cells hold turning tools of both hands ("RH
+    turning tool", "Parting blade · LH"). Two tools whose derived labels
+    match keep the full form (``cell_label`` None: name, hand and insert);
+    an authored label shared with another tool is refused."""
+    used = {
+        operation["tool"]
+        for setup in plan["setups"]
+        for operation in setup["operations"]
+        if "tool" in operation
+    }
+    tools = [tool for tool in plan["tools"] if tool["id"] in used]
+
+    def hand(tool: dict) -> str | None:
+        return tool["holder"]["hand"] if "insert" in tool else tool.get("hand")
+
+    both = {"right", "left"} <= {hand(tool) for tool in tools}
+    groups: dict[str, list[dict]] = {}
+    for tool in tools:
+        if "short" in tool:
+            label = tool["short"]
+        elif "insert" in tool:
+            label = "turning tool"
+            if both and hand(tool) in ("right", "left"):
+                label = f"{HANDS[hand(tool)]} {label}"
+        else:
+            label = tool.get("name", tool["description"])
+            if both and hand(tool) in ("right", "left"):
+                label = f"{label} · {HANDS[hand(tool)]}"
+        tool["cell_label"] = label
+        groups.setdefault(" ".join(label.casefold().split()), []).append(tool)
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        authored = [tool["id"] for tool in group if "short" in tool]
+        if authored:
+            raise PlanError(
+                f"tools {', '.join(repr(tool['id']) for tool in group)}: their "
+                f"operations would print the same label {group[0]['cell_label']!r}; "
+                f"give {', '.join(repr(key) for key in authored)} a short of its own"
+            )
+        for tool in group:
+            tool["cell_label"] = None
+
+
 def setups_serving(loaded: LoadedPlan, part: str) -> list[tuple[int, dict]]:
     """The numbered setups a family's part goes through: those listing it in
     ``serves``, else the ones naming it or naming no part."""
@@ -1615,6 +1706,7 @@ def render_placeholder(
 # small margin, so a row can grow by a line without pushing the key onto a
 # second sheet. The text is unchanged.
 STANDING_CSS = """\
+body { line-height: 1.15; }
 h1 { margin: 0 0 0.04in; }
 p { margin: 0.03in 0; }
 .note-block { margin: 0.03in 0; }
@@ -1701,6 +1793,8 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             lines.append("<td></td>")
         lines.append("</tr>")
     lines.append("</tbody></table>")
+    if "unproven_note" in plan:
+        lines.append(f'<p class="text unproven">{_inline(plan["unproven_note"])}</p>')
     # The palette's key prints here, once, listing the roles the pictures draw.
     key_at = len(lines)
     drawn: set[str] = set()
@@ -1860,7 +1954,13 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 )
             if not spans:
                 lines.append("</td><td>")
-                if tool is not None:
+                if tool is not None and tool["cell_label"] is not None:
+                    lines.append(
+                        f'<div class="text tool">{_tool_number(tool)}'
+                        f"{_inline(tool['cell_label'])}</div>"
+                    )
+                elif tool is not None:
+                    # No unique short form: the full name, hand and insert.
                     hand = f" · {HANDS[tool['hand']]}" if "hand" in tool else ""
                     lines.append(
                         f'<div class="text tool">{_tool_number(tool)}'
@@ -1876,9 +1976,16 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 if "feed" in operation:
                     settings.append(_inline(operation["feed"]))
                 if settings:
+                    proven = ""
+                    if operation.get("proven"):
+                        proven = (
+                            ' <span class="proven" title="proven on this machine">'
+                            f"{PROVEN_MARK}</span>"
+                        )
                     lines.append(
                         '<div class="text setting-value">'
                         + "; ".join(settings)
+                        + proven
                         + "</div>"
                     )
             lines.append("</td></tr>")

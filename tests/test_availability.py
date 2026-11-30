@@ -337,3 +337,52 @@ def test_a_gauge_stays_a_gauge_whichever_field_names_it_first(tmp_path):
         item.key: item.kind for item in load_plan(plan).data["availability"]["items"]
     }
     assert kinds["micrometers"] == "gauge"
+
+
+# A measured setting: the inventory's measured_cuts names it, the shop's sheet
+# explains the mark.
+MEASURED = '[measured_cuts.shaft-face-carbide-1018]\nnote = "any fields"\n'
+NOTE = 'unproven_note = "Feeds and speeds without ✓ are starting values."\n'
+SHEET = ('inventory = "inventory"\n', f'inventory = "inventory"\n{NOTE}')
+
+
+def test_a_measured_setting_marks_its_cells_and_the_sheet_footnotes_the_rest(
+    tmp_path,
+):
+    plan = _plug(tmp_path, inventory=INVENTORY + MEASURED, shop_edit=SHEET)
+    html = render_traveler(load_plan(plan))
+    # Four operations take the measured face setting; parting, centre drill
+    # and drill do not, so the sheet carries the footnote once.
+    assert html.count('class="proven"') == 4
+    assert html.count('<p class="text unproven">') == 1
+    assert "Feeds and speeds without ✓ are starting values." in html
+
+
+def test_an_authored_speed_is_not_the_measured_one(tmp_path):
+    plan = _plug(
+        tmp_path,
+        inventory=INVENTORY + MEASURED,
+        shop_edit=SHEET,
+        plan_edit=(
+            'settings = "shaft-face-carbide-1018"\n',
+            'settings = "shaft-face-carbide-1018"\nrpm = 600\n',
+        ),
+    )
+    html = render_traveler(load_plan(plan))
+    assert html.count('class="proven"') == 3
+
+
+def test_without_measured_cuts_nothing_is_marked(tmp_path):
+    html = render_traveler(load_plan(_plug(tmp_path)))
+    assert 'class="proven"' not in html and "unproven" not in html
+
+
+def test_measured_cuts_need_a_setting_and_the_footnote(tmp_path):
+    other = '[measured_cuts.no-such-setting]\nnote = "x"\n'
+    plan = _plug(tmp_path, inventory=INVENTORY + other, shop_edit=SHEET)
+    with pytest.raises(PlanError, match="measured_cuts.no-such-setting: names no"):
+        load_plan(plan)
+    (tmp_path / "bare").mkdir()
+    plan = _plug(tmp_path / "bare", inventory=INVENTORY + MEASURED)
+    with pytest.raises(PlanError, match="unproven_note: an inventory with measured"):
+        load_plan(plan)

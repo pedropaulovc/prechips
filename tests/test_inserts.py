@@ -32,10 +32,12 @@ def _copy(tmp_path: Path, shop_edit=None, plan_edit=None) -> Path:
     return out
 
 
-def test_the_tool_cell_names_hand_holder_and_insert():
+def test_the_tool_cell_is_short_and_the_list_names_hand_holder_and_insert():
     html = render_traveler(load_plan(PLUG))
-    assert '<div class="text tool-insert">RH · AR · TCMT110208, uncoated</div>' in html
-    assert '<div class="text tool">Blade · neutral</div>' in html
+    # One hand on the sheet: the cells need no hand, holder or insert.
+    assert '<div class="text tool">turning tool</div>' in html
+    assert '<div class="text tool">Blade</div>' in html
+    assert "tool-insert" not in html
     # The tooling list says it once: the tool, then hand, holder and insert.
     assert (
         "AR carbide turning/facing tool: RH · AR · TCMT110208, uncoated (TCMT-21.52)"
@@ -124,7 +126,6 @@ def test_status_marks_print_in_the_tooling_list_only(tmp_path):
         ),
     )
     html = render_traveler(load_plan(plan))
-    assert "RH · AR · TCMT110208, uncoated (T-52)</div>" in html
     assert (
         "AR carbide turning/facing tool: RH · AR · TCMT110208, uncoated"
         " (T-52, TCMT-21.52) <strong>(to order)</strong>"
@@ -145,4 +146,29 @@ def test_a_holder_not_on_hand_is_marked_after_its_own_label(tmp_path):
         "AR carbide turning/facing tool: RH · AR <strong>(not received)</strong>"
         " · TCMT110208, uncoated (TCMT-21.52)</td>"
     ) in html
+
+
+def test_both_hands_on_the_sheet_name_each_turning_tool_s_hand(tmp_path):
+    plan = _copy(tmp_path, shop_edit=('hand = "neutral"', 'hand = "left"'))
+    html = render_traveler(load_plan(plan))
+    assert '<div class="text tool">RH turning tool</div>' in html
+    assert '<div class="text tool">Blade · LH</div>' in html
+
+
+def test_two_derived_labels_alike_keep_the_full_form(tmp_path):
+    plan = _copy(tmp_path, plan_edit=('name = "Blade"', 'name = "turning tool"'))
+    html = render_traveler(load_plan(plan))
     assert '<div class="text tool-insert">RH · AR · TCMT110208, uncoated</div>' in html
+    assert '<div class="text tool">turning tool · neutral</div>' in html
+
+
+def test_an_authored_short_shared_with_another_tool_refuses(tmp_path):
+    plan = _copy(tmp_path, plan_edit=('name = "Blade"', 'name = "Blade"\nshort = "AR"'))
+    load_plan(plan)  # "AR" is no other tool's cell label: the AR prints "turning tool"
+    (tmp_path / "again").mkdir()
+    plan = _copy(
+        tmp_path / "again",
+        plan_edit=('name = "Blade"', 'name = "Blade"\nshort = "Turning  tool"'),
+    )
+    with pytest.raises(PlanError, match="would print the same label"):
+        load_plan(plan)
