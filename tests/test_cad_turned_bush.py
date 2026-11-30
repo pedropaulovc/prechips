@@ -306,9 +306,10 @@ def test_demo_renders_both_profiles_with_every_picture_bound(tmp_path):
 
 
 def test_step_pin_demo_prints_its_screened_step_in_both_profiles(tmp_path):
-    # The spigot's turning_step (3.175 mm) prints rounded down, never over.
+    # The spigot's turning_step (3.175 mm) prints in inches, rounded down,
+    # never over.
     line = (
-        "<strong>Steps:</strong> at most 3.17 mm (.125 in), toward the chuck; "
+        "<strong>Steps:</strong> at most .125 in, toward the chuck; "
         "rough and finish each step before the next."
     )
     for profile in ("pro", "hobby"):
