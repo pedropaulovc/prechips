@@ -67,7 +67,7 @@ _BASIS_NOTE = {
 _TAB_KEYS = {"stations_mm", "section_mm", "length_mm"}
 # A bond's strengths have exactly one basis: a data sheet's, derated by the
 # plan, or figures the shop accepts on a named person's word (accepted_by),
-# used as written and printed on the sheet as accepted.
+# used as written; the basis stays in the plan and is not printed.
 _BOND_KEYS = {"shear_mpa", "tensile_mpa", "pieces"}
 _BOND_BASIS = {"derating", "accepted_by"}
 _PIECE_KEYS = {
@@ -335,32 +335,6 @@ def _bond(value: object, where: str) -> dict:
         "basis": basis,
         "pieces": parsed,
     }
-
-
-def accepted_bonds(setup: dict, where: str) -> list[str]:
-    """Each accepted bond a setup's beams declare, as a line for the sheet.
-
-    A bond whose strengths are accepted rather than read from a data sheet
-    says so where the operator reads the hold, once per distinct acceptance.
-    The sheet prints these only while the check that judges the cuts against
-    them is enforced; each is validated here as the check validates it.
-    """
-    lines = []
-    for holder in (setup, *setup.get("operations", [])):
-        beam = holder.get("beam") if isinstance(holder, dict) else None
-        declared = beam.get("bond") if isinstance(beam, dict) else None
-        if not isinstance(declared, dict) or "accepted_by" not in declared:
-            continue
-        _bond(declared, f"{where}: beam.bond")
-        # For the operator: whose word the hold rests on. The figures stay in
-        # the plan; a stress is nothing to act on at the machine.
-        line = (
-            f"strength accepted by {declared['accepted_by'].strip()}, "
-            "not from a data sheet"
-        )
-        if line not in lines:
-            lines.append(line)
-    return lines
 
 
 def _plate(value: dict, beam: dict, where: str) -> None:

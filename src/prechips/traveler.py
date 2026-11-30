@@ -12,7 +12,7 @@ from math import floor, isfinite
 from pathlib import Path
 from xml.etree import ElementTree
 
-from prechips import availability, indexing, milling, palette, speeds
+from prechips import availability, indexing, palette, speeds
 from prechips.cad import Agreed, CadData, CadError, bind_data, bind_text, load_cad
 from prechips.checks import CheckError, positive_mm
 from prechips.checks import fields as check_fields
@@ -1847,22 +1847,9 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
         index = indexing.setting(
             loaded, setup, f"setup {setup_number} ({setup['title']})"
         )
-        # Accepted figures print only while the check that holds the cuts to
-        # them is enforced: an unchecked figure is not put on the sheet.
-        bonds = []
-        if "milling_deflection" in profile.enforce:
-            bonds = milling.accepted_bonds(
-                setup, f"setup {setup_number} ({setup['title']})"
-            )
         programs = setup.get("programs")
         facts = []
-        if (
-            "holding" in setup
-            or "datum" in setup
-            or index is not None
-            or bonds
-            or programs
-        ):
+        if "holding" in setup or "datum" in setup or index is not None or programs:
             facts.append("<dl>")
             for key in ("holding", "datum"):
                 if key in setup:
@@ -1871,8 +1858,6 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     )
             if programs:
                 facts.append(f"<dt>NC:</dt><dd>{_html(', '.join(programs))}</dd>")
-            for bond in bonds:
-                facts.append(f"<dt>Bond:</dt><dd>{_html(bond)}</dd>")
             if index is not None:
                 facts.append(
                     f"<dt>Index:</dt><dd>{_html(indexing.describe(index))}</dd>"

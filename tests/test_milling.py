@@ -867,8 +867,6 @@ def test_a_plate_hold_is_clamped_or_bonded_not_both(change, message):
 
 
 def test_an_accepted_bond_is_judged_on_its_strengths_as_written():
-    from prechips.milling import accepted_bonds
-
     through = SLOT | {"traverse_mm": [6.35, 298.45]}
     accepted = copy.deepcopy(BONDED)
     del accepted["bond"]["derating"]
@@ -881,18 +879,6 @@ def test_an_accepted_bond_is_judged_on_its_strengths_as_written():
     text = str(caught.value)
     assert "over the bond's accepted 0.4 MPa in tension" in text
     assert "the accepted strength, not a data-sheet or measured one" in text
-    setup = {
-        "beam": accepted,
-        "operations": [{"beam": accepted}, {}, {"beam": "other"}],
-    }
-    printed = "strength accepted by the shop owner, 2026-01-05, not from a data sheet"
-    assert accepted_bonds(setup, "setup 1") == [printed]
-    assert accepted_bonds({"beam": BONDED, "operations": []}, "setup 1") == []
-    # The sheet line is validated like the check: text for a number refuses.
-    unread = copy.deepcopy(setup)
-    unread["beam"]["bond"]["shear_mpa"] = "0.69"
-    with pytest.raises(CheckError, match="setup 1: beam.bond.shear_mpa"):
-        accepted_bonds(unread, "setup 1")
     both = copy.deepcopy(accepted)
     both["bond"]["derating"] = 0.25
     neither = copy.deepcopy(BONDED)
