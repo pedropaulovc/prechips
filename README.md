@@ -833,6 +833,8 @@ A picture template (`data-cad-template`) draws the part from the CAD values and 
        data-done="face turn centre drill"/>
   ```
 
+- `process.tap_drill_depth_mm` (turned-bush, a through tap, a pull of one): the tap's hole drilled on past the part, its full diameter that far from the faced end (room for the tap's point), bound as `cad.tap_drill_thru_depth_mm`; refused unless past the longest part's far end, its 118° point short of a pulled bar's jaws and inside a squared blank behind its faced end, and at least as deep as `tap_mark_in`; a datum-out picture of a part dished at its far end (`data-holes` with `recess`) is refused. The drill, the hole's hidden edges and a tap without a mark run there in every bar or blank picture of the setup.
+
 - Further turned-bush tool tokens for `data-work`, each drawn to the plan's size:
   - `step-drill`: a second drill (`step_drill_dia_in`) to its full diameter at `step_drill_depth_in`.
   - `hole-chamfer`: a 90° chamfer mill (`hole_chamfer_dia_in`) breaking the bore's edge by its chamfer, on the pocket floor if the part has one.

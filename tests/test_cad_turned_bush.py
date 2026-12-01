@@ -1986,3 +1986,117 @@ def test_a_concave_neck_binds_its_arc_and_draws_it_once_formed(tmp_path):
     )
     with pytest.raises(CadError, match="outside seat_dia"):
         load_turned_bush(wrong, KNOB_BAR, "turned-knob")
+
+
+def test_a_through_tap_drilled_deeper_than_the_part_draws_its_depth():
+    # process.tap_drill_depth_mm: the hole's hidden edges and the drill's
+    # full diameter run that far from the faced end, past the part, in every
+    # picture of the setup, short of the kerf's end too.
+    def render(depth: float | None, **attrs: str) -> str:
+        params = KNOB_BAR | ({"tap_drill_depth_mm": depth} if depth is not None else {})
+        cad = load_turned_bush(KNOB, params, "turned-knob")
+        return render_cad_svg(
+            _svg(hold="bar", out="far", **attrs), cad, params
+        ).decode()
+
+    def hole(svg: str) -> tuple[float, float]:
+        rects = re.findall(
+            r'<rect x="([-\d.]+)" y="[-\d.]+" width="([\d.]+)"', _cutters(svg, "hidden")
+        )
+        return min(float(x) for x, _ in rects), max(
+            float(x) + float(w) for x, w in rects
+        )
+
+    def drill(svg: str) -> float:
+        # Drawn upright, then turned onto the axis: its length, broken end to
+        # point.
+        ys = [y for _, y in _tailstock(svg)[0]]
+        return max(ys) - min(ys)
+
+    scale = 150.0 / (2 * KNOB_BAR["stock_dia_in"] * 12.7)
+    drilling = {"work": "drill", "done": "face turn"}
+    faced = render(None, **drilling)
+    for depth in (20.32, 17.0):
+        svg = render(depth, **drilling)
+        left, right = hole(svg)
+        assert right - left == pytest.approx(depth * scale, abs=0.05)
+        assert drill(svg) - drill(faced) == pytest.approx(
+            (depth - 16.002 - 0.075 * 25.4) * scale, abs=0.15
+        )
+        # Tapped next: the hole as drilled.
+        assert hole(render(depth, work="tap", done="face turn drill")) == (left, right)
+    assert (
+        load_turned_bush(
+            KNOB, KNOB_BAR | {"tap_drill_depth_mm": 20.32}, "turned-knob"
+        ).values["tap_drill_thru_depth_mm"]
+        == 20.32
+    )
+    # A tap with no mark runs to the drilled depth.
+    tapped = render(20.32, work="tap", done="face turn drill")
+    untapped = render(None, work="tap", done="face turn drill")
+    assert max(y for _, y in _tailstock(tapped)[0]) > max(
+        y for _, y in _tailstock(untapped)[0]
+    )
+    with pytest.raises(CadError, match="does not pass the longest part"):
+        render(16.1, **drilling)
+    # The drill's point (past its full Ø) stops short of the jaws: 20.32 mm
+    # plus the #29's point passes jaws .805 in (20.447 mm) out.
+    with pytest.raises(CadError, match="drill's point .* reaches the jaws"):
+        load_turned_bush(
+            KNOB,
+            KNOB_BAR
+            | {
+                "tap_drill_depth_mm": 20.32,
+                "parts_per_pull": 1,
+                "jaw_clearance_in": 0.1,
+            },
+            "turned-knob",
+        )
+    # No pull on record: the bar is drawn standing out past the point.
+    svg = render(40.0, **drilling)
+    jaw = max(
+        float(x) + float(w)
+        for x, w in re.findall(
+            r'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', _cutters(svg, "clamp")
+        )
+    )
+    point = 3.5556 / 2 / math.tan(math.radians(59)) * scale
+    assert hole(svg)[0] - point > jaw
+    # A squared blank: the point stays inside it behind the faced end, and a
+    # datum-out picture of a part dished first is refused.
+    block = {"blank_side_in": 1.0, "blank_axial_in": 0.75, "face_allowance_in": 0.05}
+    with pytest.raises(CadError, match="runs out of the .* behind the faced end"):
+        load_turned_bush(
+            KNOB,
+            block | {"part_kerf_in": 0.075, "tap_drill_depth_mm": 17.5},
+            "turned-knob",
+        )
+    dished = KNOB_BAR | {"tap_drill_depth_mm": 20.32}
+    with pytest.raises(CadError, match="dished at its far end before it is drilled"):
+        render_cad_svg(
+            _svg(
+                hold="bar", out="datum", holes="recess", work="drill", done="face turn"
+            ),
+            load_turned_bush(KNOB, dished, "turned-knob"),
+            dished,
+        )
+    for part, name in ((PLUG, "turned-plug"), (CUP, "turned-cup")):
+        with pytest.raises(CadError, match="no through tap"):
+            load_turned_bush(part, BAR | {"tap_drill_depth_mm": 30.0}, name)
+    with pytest.raises(CadError, match="a pull of one part"):
+        load_turned_bush(
+            KNOB,
+            KNOB_BAR
+            | {
+                "tap_drill_depth_mm": 20.32,
+                "parts_per_pull": 2,
+                "jaw_clearance_in": 0.1,
+            },
+            "turned-knob",
+        )
+    with pytest.raises(CadError, match="the tap's mark runs past the drilled hole"):
+        load_turned_bush(
+            KNOB,
+            KNOB_BAR | {"tap_drill_depth_mm": 17.0, "tap_mark_in": 0.70},
+            "turned-knob",
+        )

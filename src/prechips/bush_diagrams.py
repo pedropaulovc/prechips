@@ -65,6 +65,8 @@ for ``data-work``;
 ``centre_spot_dia_in`` draw the centre drill to scale;
 ``process.pocket_plunge_dia_in`` (and ``pocket_plunge_depth_in``) a pocket
 plunged under size until ``bore-holder`` bores it out;
+``process.tap_drill_depth_mm`` a through tap's hole drilled on past the part
+to that full-diameter depth from the faced end;
 ``data-tap="wrench"`` draws the tap turned in a T-handle wrench (the
 tool's colour) guided by the tailstock's dead centre, its point in the
 wrench's centre hole (a work holder's colour), not driven from the
@@ -393,6 +395,11 @@ class _Page:
         return 2 * radius * self.scale
 
 
+def _point(dia: float) -> float:
+    """The length of a drill's 118° point, ``dia`` across."""
+    return dia / 2 / math.tan(math.radians(_DRILL_POINT_DEG / 2))
+
+
 def _forms(values: dict) -> dict[str, tuple[float, float, float]]:
     """``{name: (waist station, arc radius, waist radius)}`` of the diameters
     formed to a concave arc, mm: the arc the adapter checked, through the
@@ -553,7 +560,7 @@ def _tailstock_tool(
             dia, shoulder = values["tap_drill_dia_mm"], through
         else:
             dia, shoulder = values["tap_drill_dia_mm"], values["tap_drill_depth_mm"]
-        point = dia / 2 / math.tan(math.radians(_DRILL_POINT_DEG / 2))
+        point = _point(dia)
         return dia, shoulder + point, _DRILL_POINT_DEG
     if token == "step-drill":
         # A second, larger drill (process.step_drill_dia_in) to its full
@@ -561,7 +568,7 @@ def _tailstock_tool(
         # plan's quill reading), its point running on past.
         dia = _param(parameters, "step_drill_dia_in") * 25.4
         shoulder = _param(parameters, "step_drill_depth_in") * 25.4
-        point = dia / 2 / math.tan(math.radians(_DRILL_POINT_DEG / 2))
+        point = _point(dia)
         return dia, shoulder + point, _DRILL_POINT_DEG
     if token == "hole-chamfer":
         # A 90° chamfer mill (process.hole_chamfer_dia_in) breaking the
@@ -1091,6 +1098,16 @@ def _setup(
             # (the arriving end's reach, faced or not).
             ahead = values["face_allowance_mm"]
             out_at = max(out_at, values["stickout_mm"] - ahead)
+        if (
+            "tap_drill_thru_depth_mm" in values
+            and values.get("tap_kind") == "thru"
+            and "stickout_mm" not in values
+        ):
+            # A through tap drilled on past the part, no stickout on record
+            # (a pulled bar's the adapter keeps clear of the point): the bar
+            # or blank stands out past the drill's point.
+            point = _point(values["tap_drill_dia_mm"])
+            out_at = max(out_at, values["tap_drill_thru_depth_mm"] + point + 1.0)
         reach = held + out_at + ahead
     scale = min(14.0, 420.0 / reach, 150.0 / (2 * stock))
     if hold == "regrip":
@@ -1321,20 +1338,38 @@ def _setup(
         # recess floor when the far end is dished already (as _holes draws).
         x_hole = x_end
         dished = "recess" in holes and "recess_z0_mm" in values
+        # On the bar or blank (a pull of one, as the adapter refuses
+        # otherwise) a through tap's hole drilled on past the part.
+        deep = (
+            through == "tap"
+            and "tap_drill_thru_depth_mm" in values
+            and hold in ("bar", "block")
+        )
+        if deep and out == "datum" and dished:
+            raise CadError(
+                "turned-bush: process.tap_drill_depth_mm on a part dished at its"
+                " far end before it is drilled"
+            )
         if through == "tap" and out == "datum" and dished:
             x_hole = page.x(values["recess_z0_mm"], shift)
-        elif parted:
+        elif parted or deep:
             # A through hole is drilled past the parting line of a part
             # parted off this setup, in every picture of it: from the hole's
             # chuck-side end it runs on through any regrip allowance and the
-            # kerf.
+            # kerf, or to the plan's process.tap_drill_depth_mm from the faced
+            # end (a through tap's room for its point) when given.
             radius = (
                 values[f"{'bore' if through == 'bore' else 'tap_drill'}_dia_mm"] / 2
             )
-            x_cut = page.x(beyond, shift) - parted * scale
-            a, b = sorted((x_end, x_cut))
-            groups["hidden"].append(_rect(a, page.up(radius), b - a, page.size(radius)))
-            x_hole = a
+            x_hole = page.x(beyond, shift) - parted * scale
+            if deep:
+                x_hole = page.x_out - values["tap_drill_thru_depth_mm"] * scale
+            if x_hole < x_end - 1e-6:
+                groups["hidden"].append(
+                    _rect(x_hole, page.up(radius), x_end - x_hole, page.size(radius))
+                )
+            else:
+                x_hole = x_end
         # How deep from the faced end the through hole runs: through every
         # part out of the jaws.
         run = (page.x_out - x_hole) / scale
