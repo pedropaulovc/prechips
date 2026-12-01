@@ -605,6 +605,9 @@ def test_a_bar_inside_its_band_is_left_as_supplied():
     assert required["stock_dia_in"] == pytest.approx(12.446)
     assert cad.values["outer_dia_mm"] == pytest.approx(12.7)
     assert "outer_rough_dia_mm" not in cad.values
+    # The inspect picture prints the drawing's band and the plan's bar.
+    svg = render_cad_svg(_svg(hold="inspect"), cad, params).decode()
+    assert "Ø.490–.510" in svg and "bar Ø.5000 as supplied" in svg
     # Without as_supplied the bar must clear the band to be turned down to it.
     turned = load_turned_bush(PLUG, BAR, "turned-plug").stock_requirement.axes
     assert turned[0].required_mm == pytest.approx(12.954)

@@ -106,7 +106,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from xml.etree import ElementTree
 
-from prechips.bush_diagrams import _AXIS, _JAW, _SHIM, _chuck
+from prechips.bush_diagrams import _AXIS, _JAW, _SHIM, _chuck, _supplied
 from prechips.cad import CadError
 from prechips.cad_diagrams import Element, Layout, _bound, _cad, _el, _line, _rect
 from prechips.jig_diagrams import _datum_label, _finish, _groups, _label, _param, _title
@@ -1409,9 +1409,9 @@ def _size(values: dict, name: str) -> list[str]:
     if values.get(f"{name}_stock"):
         return [f"Ø{{{{cad.{name}_ref_in:.4dot}}}}", "as bought"]
     if values.get(f"{name}_as_supplied"):
-        # Left as supplied: the bar was checked against the band when the
-        # plan loaded; the picture quotes the nominal, as a reference.
-        return [f"(Ø{{{{cad.{name}_nominal_mm:in.4dot}}}})", "as supplied"]
+        # Left as supplied: the drawing's band, and the bar the plan names
+        # (checked inside that band when the plan loaded).
+        return [f"Ø{_band(f'{name}_dia', 4)}", _supplied(values, name)]
     if f"{name}_dia_min_in" in values:
         return [f"Ø{_band(f'{name}_dia', 4)}"]
     if f"{name}_interference_min_in" in values:

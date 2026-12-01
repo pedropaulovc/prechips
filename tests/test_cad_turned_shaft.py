@@ -107,6 +107,9 @@ def test_sawn_blank_face_stock_and_stock_requirement():
     assert required == pytest.approx(
         {"stock_dia_in": 6.3373, "blank_length_in": 177.546}
     )
+    # The inspect picture prints the drawing's band and the plan's bar.
+    svg = render_cad_svg(_svg(hold="inspect"), cad, BLANK).decode()
+    assert "Ø.2495–.2500" in svg and "bar Ø.2500 as supplied" in svg
     with pytest.raises(CadError, match="blank_length_in: shorter than the part"):
         load_turned_shaft(SHAFT, BLANK | {"blank_length_in": 6.9}, "demo-turned-shaft")
     for bar_only in ({"face_allowance_in": 0.02}, {"bar_length_in": 12.0}):
