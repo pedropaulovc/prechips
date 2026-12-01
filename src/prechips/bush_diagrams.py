@@ -1323,44 +1323,33 @@ def _setup(
         # recess floor when the far end is dished already (as _holes draws).
         x_hole = x_end
         dished = "recess" in holes and "recess_z0_mm" in values
+        # On the bar or blank (a pull of one, as the adapter refuses
+        # otherwise) a through tap's hole drilled on past the part.
+        deep = (
+            through == "tap"
+            and "tap_drill_thru_depth_mm" in values
+            and hold in ("bar", "block")
+        )
         if through == "tap" and out == "datum" and dished:
             x_hole = page.x(values["recess_z0_mm"], shift)
-        elif parted:
+        elif parted or deep:
             # A through hole is drilled past the parting line of a part
             # parted off this setup, in every picture of it: from the hole's
             # chuck-side end it runs on through any regrip allowance and the
-            # kerf.
+            # kerf, or to the plan's process.tap_drill_depth_mm from the faced
+            # end (a through tap's room for its point) when given.
             radius = (
                 values[f"{'bore' if through == 'bore' else 'tap_drill'}_dia_mm"] / 2
             )
-            x_cut = page.x(beyond, shift) - parted * scale
-            a, b = sorted((x_end, x_cut))
-            groups["hidden"].append(_rect(a, page.up(radius), b - a, page.size(radius)))
-            x_hole = a
-        if (
-            through == "tap"
-            and hold in ("bar", "block")
-            and "tap_drill_depth_mm" in parameters
-            and not (out == "datum" and dished)
-        ):
-            # The plan drills the through tap's hole deeper, to its full
-            # diameter process.tap_drill_depth_mm from the faced end (room for
-            # the tap's point past the part): its hidden edges run on there.
-            if count > 1:
-                raise CadError("process.tap_drill_depth_mm: a pull of one part")
-            depth = _param(parameters, "tap_drill_depth_mm")
-            x_deep = page.x_out - depth * scale
-            if x_deep > x_end + 1e-6:
-                raise CadError(
-                    "process.tap_drill_depth_mm: short of the through tap's far end"
-                )
-            if x_deep < x_hole:
-                radius = values["tap_drill_dia_mm"] / 2
-                a, b = sorted((x_deep, x_hole))
+            x_hole = page.x(beyond, shift) - parted * scale
+            if deep:
+                x_hole = page.x_out - values["tap_drill_thru_depth_mm"] * scale
+            if x_hole < x_end - 1e-6:
                 groups["hidden"].append(
-                    _rect(a, page.up(radius), b - a, page.size(radius))
+                    _rect(x_hole, page.up(radius), x_end - x_hole, page.size(radius))
                 )
-                x_hole = x_deep
+            else:
+                x_hole = x_end
         # How deep from the faced end the through hole runs: through every
         # part out of the jaws.
         run = (page.x_out - x_hole) / scale

@@ -997,6 +997,33 @@ def _tap_mark(parameters: dict, values: dict) -> None:
     values["tap_mark_mm"] = mark
 
 
+def _tap_drill_depth(parameters: dict, values: dict) -> None:
+    """The plan's through tap's hole drilled on past the part (room for the
+    tap's point), its full diameter ``process.tap_drill_depth_mm`` from the
+    faced end of a pull of one: past the longest part's far end, short of the
+    jaws, and as deep as the tap's mark reaches. Binds
+    ``tap_drill_thru_depth_mm``."""
+    key = "process.tap_drill_depth_mm"
+    if values.get("tap_kind") != "thru":
+        raise CadError(f"{key}: the part has no through tap")
+    if "parts_per_pull" in parameters and _count(parameters, "parts_per_pull") != 1:
+        raise CadError(f"{key}: a pull of one part")
+    depth = _positive(parameters["tap_drill_depth_mm"], key)
+    longest = values.get("length_band_mm", [values["length_mm"]] * 2)[1]
+    if depth <= longest + _TOLERANCE:
+        raise CadError(
+            f"{key}: {depth:.3f} mm does not pass the longest part's {longest:.3f} mm"
+        )
+    if "jaw_z_mm" in values and depth >= -values["jaw_z_mm"] - _TOLERANCE:
+        raise CadError(
+            f"{key}: {depth:.3f} mm reaches the jaws {-values['jaw_z_mm']:.3f} mm"
+            " from the faced end"
+        )
+    if values.get("tap_mark_mm", 0.0) > depth + _TOLERANCE:
+        raise CadError(f"{key}: the tap's mark runs past the drilled hole")
+    values["tap_drill_thru_depth_mm"] = depth
+
+
 def load_turned_bush(path: Path, parameters: dict, part: str) -> CadData:
     """Bind the part's length, diameters, bore, pocket, tap and chamfers."""
     raw, values, features = _read_manifest(path, part, "turned_bush")
@@ -1133,4 +1160,6 @@ def load_turned_bush(path: Path, parameters: dict, part: str) -> CadData:
     requirement = StockRequirement("in", tuple(axes)) if axes else None
     if "tap_mark_in" in parameters:
         _tap_mark(parameters, values)
+    if "tap_drill_depth_mm" in parameters:
+        _tap_drill_depth(parameters, values)
     return CadData(values, requirement, path.resolve())

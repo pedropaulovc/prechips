@@ -1989,23 +1989,54 @@ def test_a_concave_neck_binds_its_arc_and_draws_it_once_formed(tmp_path):
 
 
 def test_a_through_tap_drilled_deeper_than_the_part_draws_its_depth():
-    # process.tap_drill_depth_mm: the hole's hidden edges (and the drill's
-    # full diameter) run that far from the faced end, past the part.
-    cad = load_turned_bush(KNOB, KNOB_BAR, "turned-knob")
-    picture = _svg(hold="bar", out="far", work="drill", done="face turn")
+    # process.tap_drill_depth_mm: the hole's hidden edges and the drill's
+    # full diameter run that far from the faced end, past the part, in every
+    # picture of the setup, short of the kerf's end too.
+    def render(depth: float | None, **attrs: str) -> str:
+        params = KNOB_BAR | ({"tap_drill_depth_mm": depth} if depth else {})
+        cad = load_turned_bush(KNOB, params, "turned-knob")
+        return render_cad_svg(
+            _svg(hold="bar", out="far", **attrs), cad, params
+        ).decode()
 
-    def hole(params: dict) -> tuple[float, float]:
-        svg = render_cad_svg(picture, cad, params).decode()
-        rects = re.findall(
-            r'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', _cutters(svg, "hidden")
-        )
-        return min(float(x) for x, _ in rects), max(
-            float(x) + float(w) for x, w in rects
-        )
+    def hole(svg: str) -> float:
+        rects = re.findall(r'<rect x="([\d.]+)"', _cutters(svg, "hidden"))
+        return min(float(x) for x in rects)
 
-    left, right = hole(KNOB_BAR | {"tap_drill_depth_mm": 20.32})
+    def drill(svg: str) -> float:
+        # The drill is drawn rotated: its far end the largest y of its path.
+        path = re.search(r'<path d="M([^"]*)"', _cutters(svg))[1]
+        return max(float(y) for y in re.findall(r"[\d.]+ ([\d.]+)", path))
+
     scale = 150.0 / (2 * KNOB_BAR["stock_dia_in"] * 12.7)
-    assert right - left == pytest.approx(20.32 * scale, abs=0.05)
-    assert left < hole(KNOB_BAR)[0]
-    with pytest.raises(CadError, match="short of the through tap's far end"):
-        render_cad_svg(picture, cad, KNOB_BAR | {"tap_drill_depth_mm": 5.0})
+    drilling = {"work": "drill", "done": "face turn"}
+    for depth in (20.32, 17.0):
+        svg = render(depth, **drilling)
+        faced = render(None, **drilling)
+        assert hole(faced) - hole(svg) == pytest.approx(
+            (depth - 16.002 - 0.075 * 25.4) * scale, abs=0.05
+        )
+        assert drill(svg) - drill(faced) == pytest.approx(
+            hole(faced) - hole(svg), abs=0.15
+        )
+        # Tapped next: the hole as drilled.
+        assert hole(render(depth, work="tap", done="face turn drill")) == hole(svg)
+    with pytest.raises(CadError, match="does not pass the longest part"):
+        render(16.1, **drilling)
+    with pytest.raises(CadError, match="a pull of one part"):
+        load_turned_bush(
+            KNOB,
+            KNOB_BAR
+            | {
+                "tap_drill_depth_mm": 20.32,
+                "parts_per_pull": 2,
+                "jaw_clearance_in": 0.1,
+            },
+            "turned-knob",
+        )
+    with pytest.raises(CadError, match="the tap's mark runs past the drilled hole"):
+        load_turned_bush(
+            KNOB,
+            KNOB_BAR | {"tap_drill_depth_mm": 17.0, "tap_mark_in": 0.70},
+            "turned-knob",
+        )
