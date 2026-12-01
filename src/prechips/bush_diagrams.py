@@ -1071,6 +1071,9 @@ def _setup(
     right, lowest = x_tail + 110, 0.0
     above: list[tuple[float, float, list[str]]] = []
     below: list[tuple[float, float, list[str]]] = []
+    # The bar's radius through the kerf: turned down with the part's
+    # chuck-end diameter when a body is turned on past the parting line.
+    r_kerf = stock
     if hold in ("bar", "block"):
         end = page.x(beyond, (count - 1) * pitch) - kerf * scale
         y, low = page.up(stock), 2 * _AXIS - page.up(stock)
@@ -1090,6 +1093,9 @@ def _setup(
                 seg[3] for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
             )
             x_run = min(end, page.x_out + values["run_end_z_mm"] * scale)
+            if page.x_out + values["run_end_z_mm"] * scale <= end + 1e-6:
+                # Turned back through the whole kerf.
+                r_kerf = r_end
         y_end, low_end = page.up(r_end), 2 * _AXIS - page.up(r_end)
         groups["part-rest"].append(
             _el(
@@ -1203,7 +1209,9 @@ def _setup(
         if kerf:
             a = page.x(beyond, shift)
             groups["part-removed"].append(
-                _rect(a - kerf * scale, page.up(stock), kerf * scale, page.size(stock))
+                _rect(
+                    a - kerf * scale, page.up(r_kerf), kerf * scale, page.size(r_kerf)
+                )
             )
         elif hold in ("bar", "block") and index < count - 1:
             # Not parted yet: the bar runs on solid through the parting line

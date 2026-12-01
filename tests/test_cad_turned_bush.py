@@ -1853,6 +1853,13 @@ def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):
     datum = float(re.search(r'x1="([\d.]+)"', _cutters(part, "datum"))[1])
     arrow = float(re.search(r'<line x1="([\d.]+)"', _cutters(part, "arrow"))[1])
     assert arrow < datum < label_at(part)
+    # Turned back past the parting line (cad.run_end_z_mm): the kerf runs
+    # through the turned Ø, not the bar's.
+    kerf = re.search(r'height="([\d.]+)"', _cutters(part, "part-removed"))[1]
+    kept = re.findall(r"[\d.]+ ([\d.]+)", _cutters(part, "part-kept"))
+    assert float(kerf) == pytest.approx(
+        max(map(float, kept)) - min(map(float, kept)), abs=0.02
+    )
     # A .5 mm shim on Ø1.25 bar: the blade's arrow lands past the datum line
     # and the label stands clear past it.
     shim = tmp_path / "shim.toml"
