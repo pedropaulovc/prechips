@@ -241,11 +241,33 @@ def _project(shop: dict) -> str:
         return ""
     if not isinstance(sheet, dict):
         raise PlanError("shop.sheet: expected a table")
-    _keys(sheet, {"project", "inventory", "unproven_note"}, "shop.sheet")
+    _keys(
+        sheet,
+        {"project", "inventory", "unproven_note", "all_unproven_note"},
+        "shop.sheet",
+    )
     if not sheet:
         raise PlanError("shop.sheet: expected project, inventory or both")
     _text(sheet, "inventory", "shop.sheet", optional=True)
     _text(sheet, "unproven_note", "shop.sheet", optional=True)
+    _text(sheet, "all_unproven_note", "shop.sheet", optional=True)
+    # The notes' text is checked here, for every sheet and the standing page.
+    if "unproven_note" in sheet and PROVEN_MARK not in sheet["unproven_note"]:
+        raise PlanError(
+            f"shop.sheet.unproven_note: explains the {PROVEN_MARK} mark, "
+            "so it holds the mark"
+        )
+    if "all_unproven_note" in sheet:
+        if "unproven_note" not in sheet:
+            raise PlanError(
+                "shop.sheet.all_unproven_note: replaces unproven_note on a sheet "
+                "with no proven cell, so it needs unproven_note"
+            )
+        if PROVEN_MARK in sheet["all_unproven_note"]:
+            raise PlanError(
+                f"shop.sheet.all_unproven_note: prints where no {PROVEN_MARK} "
+                "does, so it does not mention the mark"
+            )
     return _text(sheet, "project", "shop.sheet", optional=True)
 
 
@@ -329,15 +351,11 @@ def _measured(shop: dict, inventory: dict | None) -> set[str] | None:
     """The shop settings proven on the machine: the keys of the inventory's
     ``measured_cuts`` records (prechips reads nothing else of them). The shop
     opts in with ``[sheet] unproven_note``, the footnote that explains the
-    mark; without it, None: the sheet marks nothing."""
+    mark (``all_unproven_note`` in its place on a sheet with no mark);
+    without it, None: the sheet marks nothing."""
     sheet = shop.get("sheet")
     if not isinstance(sheet, dict) or "unproven_note" not in sheet:
         return None
-    if PROVEN_MARK not in sheet["unproven_note"]:
-        raise PlanError(
-            f"shop.sheet.unproven_note: explains the {PROVEN_MARK} mark, "
-            "so it holds the mark"
-        )
     if inventory is None:
         raise PlanError(
             "shop.sheet.unproven_note: requires an inventory, whose measured_cuts "
@@ -1295,13 +1313,22 @@ def load_plan(path: Path) -> LoadedPlan:
             fluid_uses,
         )
     _cell_labels(plan)
-    # One footnote per sheet that prints a speed not proven on the machine.
+    # One footnote per sheet that prints a speed not proven on the machine:
+    # the shop's all_unproven_note, when it has one, on a sheet with no ✓.
+    operations = [
+        operation for setup in plan["setups"] for operation in setup["operations"]
+    ]
     if measured is not None and any(
         ("rpm" in operation or "proven" in operation) and not operation.get("proven")
-        for setup in plan["setups"]
-        for operation in setup["operations"]
+        for operation in operations
     ):
-        plan["unproven_note"] = shop["sheet"]["unproven_note"]
+        sheet = shop["sheet"]
+        marked = any(
+            operation.get("proven") and ("rpm" in operation or "feed" in operation)
+            for operation in operations
+        )
+        key = "unproven_note" if marked else "all_unproven_note"
+        plan["unproven_note"] = sheet.get(key, sheet["unproven_note"])
     return LoadedPlan(
         plan,
         path.resolve(),

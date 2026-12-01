@@ -358,6 +358,46 @@ def test_a_measured_setting_marks_its_cells_and_the_sheet_footnotes_the_rest(
     assert "Feeds and speeds without ✓ are starting values." in html
 
 
+ALL = 'all_unproven_note = "Feeds and speeds are starting values."\n'
+
+
+def test_a_sheet_with_no_proven_cell_prints_the_all_unproven_note(tmp_path):
+    sheet = (SHEET[0], SHEET[1] + ALL)
+    # No measured cut: no ✓ prints, so the note does not explain one.
+    html = render_traveler(load_plan(_plug(tmp_path, shop_edit=sheet)))
+    assert 'class="proven"' not in html and "✓" not in html
+    assert html.count('<p class="text unproven">') == 1
+    assert "Feeds and speeds are starting values." in html
+    # A proven cell prints: the note that explains the mark.
+    (tmp_path / "marked").mkdir()
+    plan = _plug(tmp_path / "marked", inventory=INVENTORY + MEASURED, shop_edit=sheet)
+    html = render_traveler(load_plan(plan))
+    assert html.count('class="proven"') == 4
+    assert "Feeds and speeds without ✓ are starting values." in html
+    assert "Feeds and speeds are starting values." not in html
+
+
+@pytest.mark.parametrize(
+    ("sheet", "message"),
+    [
+        (
+            ('inventory = "inventory"\n', f'inventory = "inventory"\n{ALL}'),
+            "needs unproven_note",
+        ),
+        (
+            (
+                SHEET[0],
+                SHEET[1] + 'all_unproven_note = "Without ✓: starting values."\n',
+            ),
+            "does not mention the mark",
+        ),
+    ],
+)
+def test_the_all_unproven_note_needs_the_note_and_no_mark(tmp_path, sheet, message):
+    with pytest.raises(PlanError, match=message):
+        load_plan(_plug(tmp_path, shop_edit=sheet))
+
+
 def test_an_authored_speed_is_not_the_measured_one(tmp_path):
     plan = _plug(
         tmp_path,

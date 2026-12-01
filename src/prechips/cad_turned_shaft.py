@@ -246,6 +246,9 @@ def _dome(
         and end == "far_end"
         and "length_band_mm" not in values
     )
+    # A height band the drawing does not print (the radius band's caps on the
+    # nominal diameter): a form radius band is held to the radius band.
+    values[f"{prefix}_height_from_radius"] = caps
     if caps:
         _inward_limits(
             values,
@@ -309,6 +312,51 @@ def _form_keys(parameters: dict, prefix: str) -> tuple[str | None, tuple[str, st
     return (radius if radius in parameters else None), shared
 
 
+def _chamfer_leg(radius: float, least: float) -> float:
+    """The longest 45° chamfer leg on the corner of a diameter of radius
+    ``least`` that stays outside a sphere of ``radius``."""
+    if radius / math.sqrt(2) <= least:
+        return least + radius - math.sqrt(2) * radius
+    return _cap(radius, least)
+
+
+def _form_radii(
+    values: dict, parameters: dict, prefix: str, key: str, radius: float
+) -> tuple[float, float]:
+    """The least and greatest radius the form may leave, mm: the set radius
+    alone, or ``<key>_min_in``/``_max_in`` (the radii the leaf check passes),
+    which must hold it and lie inside the drawing's radius band."""
+    stem = key.removesuffix("_in")
+    keys = (f"{stem}_min_in", f"{stem}_max_in")
+    own = (f"{prefix}_form_radius_min_in", f"{prefix}_form_radius_max_in")
+    stray = [k for k in own if k in parameters and k not in keys]
+    if stray:
+        raise CadError(f"process.{stray[0]}: binds only with {prefix}_form_radius_in")
+    if not _all_or_none(parameters, keys, "the form radius band"):
+        return radius, radius
+    low, high = (_positive(parameters[k], f"process.{k}") * 25.4 for k in keys)
+    if low >= high:
+        raise CadError(f"process.{keys[0]}/_max_in: expected min under max")
+    if not low - _TOLERANCE <= radius <= high + _TOLERANCE:
+        raise CadError(
+            f"process.{keys[0]}/_max_in: R{low / 25.4:.4f}–R{high / 25.4:.4f} "
+            f"must hold the set R{radius / 25.4:.4f}"
+        )
+    band = values.get(f"{prefix}_radius_band_mm")
+    if band is None or not (
+        band[0] - _TOLERANCE <= low and high <= band[1] + _TOLERANCE
+    ):
+        raise CadError(
+            f"process.{keys[0]}/_max_in: R{low / 25.4:.4f}–R{high / 25.4:.4f} "
+            "must lie inside the drawing's radius band"
+        )
+    values[f"{prefix}_form_radius_min_mm"] = low
+    values[f"{prefix}_form_radius_max_mm"] = high
+    values[f"{prefix}_form_radius_min_in"] = low / 25.4
+    values[f"{prefix}_form_radius_max_in"] = high / 25.4
+    return low, high
+
+
 def _form(
     values: dict,
     parameters: dict,
@@ -323,7 +371,11 @@ def _form(
     that band (holding the nominal, within ``roots``, the least and greatest
     the diameter may be; every form-cut end shares it), so the height goes by
     the part: ``_form_height_min_*``/``_max_*`` are the caps at the band's
-    ends. An end's own ``<prefix>_form_*`` keys take the shared keys' place
+    ends. With ``<radius key>_min_in``/``_max_in`` (``dome_form_radius_min_in``
+    beside ``dome_form_radius_in``), the radii the leaf check passes, inside
+    the drawing's radius band and holding the set radius, the cap goes by the
+    radius too: the heights run from R max on the least diameter to R min on
+    the largest. An end's own ``<prefix>_form_*`` keys take the shared keys' place
     (``_form_keys``). A dome made at assembly is not this traveler's to cut."""
     if values[f"{prefix}_made_at"] == "assembly":
         return
@@ -332,6 +384,7 @@ def _form(
         raise CadError(f"process.{keys[0]}: binds only with a form radius")
     form = _positive(parameters[key], f"process.{key}")
     radius = form * 25.4
+    radii = _form_radii(values, parameters, prefix, key, radius)
     per_part = _all_or_none(parameters, keys, "the dome form diameter band")
     if per_part:
         least, most = (
@@ -349,16 +402,22 @@ def _form(
             )
         sizes = (least, most)
     else:
-        sizes = (root, root)
-    if radius < sizes[1] - _TOLERANCE:
+        # Over a radius band, the cap also goes by the diameter's range.
+        sizes = roots if radii[0] < radii[1] else (root, root)
+    if radii[0] < sizes[1] - _TOLERANCE:
+        least_key = key if radii[0] == radius else f"{key.removesuffix('_in')}_min_in"
         raise CadError(
-            f"process.{key}: R{form:.4f} is under the "
+            f"process.{least_key}: R{radii[0] / 25.4:.4f} is under the "
             f"Ø{2 * sizes[1] / 25.4:.4f} it domes"
         )
-    # The nominal's cap lies between the band ends' (a cap grows with Ø).
+    # The nominal's cap lies between the band ends' (a cap grows with Ø and
+    # shrinks with R): the shallowest R max on the least Ø, the tallest R min
+    # on the largest.
     height = _cap(radius, min(root, radius))
-    caps = [_cap(radius, min(s, radius)) for s in sizes]
+    caps = [_cap(r, min(s, r)) for r, s in zip(reversed(radii), sizes, strict=True)]
     low, high = values[f"{prefix}_height_band_mm"]
+    if radii[0] < radii[1] and values[f"{prefix}_height_from_radius"]:
+        low = high
     for cap in caps:
         if low < high and not low - _STATION <= cap <= high + _STATION:
             raise CadError(
@@ -369,13 +428,15 @@ def _form(
     values[f"{prefix}_form_radius_in"] = form
     values[f"{prefix}_form_height_mm"] = height
     values[f"{prefix}_form_height_in"] = height / 25.4
-    if per_part:
+    if per_part or radii[0] < radii[1]:
         for end, cap in zip(("min", "max"), caps, strict=True):
             values[f"{prefix}_form_height_{end}_mm"] = cap
             values[f"{prefix}_form_height_{end}_in"] = cap / 25.4
     # The diameters this end may arrive at: the plan's per-part band when it
     # forms each part on its own diameter, else the diameter's printed range.
     least, most = sizes if per_part else roots
+    # Taken on the smallest R the check passes: the widest sweep.
+    radius = radii[0]
     most = min(most, radius)
     # A radius (ball) turner cuts the same sphere, its tip swung about a pivot
     # on the axis one radius behind the apex: from the apex until the tip
@@ -389,11 +450,7 @@ def _form(
     # cap (leg r + R − √2·R), else at the root (leg = the cap's height). Both
     # grow with r, so it is taken on the least diameter.
     least = min(least, radius)
-    leg = (
-        least + radius - math.sqrt(2) * radius
-        if radius / math.sqrt(2) <= least
-        else _cap(radius, least)
-    )
+    leg = min(_chamfer_leg(r, min(least, r)) for r in radii)
     values[f"{prefix}_form_chamfer_max_mm"] = leg
     values[f"{prefix}_form_chamfer_max_in"] = leg / 25.4
 
@@ -1146,6 +1203,18 @@ def load_turned_shaft(path: Path, parameters: dict, part: str) -> CadData:
     ):
         raise CadError(
             "process.dome_form_dia_min_in/_max_in: bind only with "
+            "dome_form_radius_in on a dome this traveler forms"
+        )
+    # The shared radius band binds only where an end this traveler forms
+    # with the shared radius reads it.
+    shared = ("dome_form_radius_min_in", "dome_form_radius_max_in")
+    if any(key in parameters for key in shared) and not any(
+        f"{prefix}_form_radius_min_mm" in values
+        and _form_keys(parameters, prefix)[0] == "dome_form_radius_in"
+        for prefix in _DOMES.values()
+    ):
+        raise CadError(
+            "process.dome_form_radius_min_in/_max_in: bind only with "
             "dome_form_radius_in on a dome this traveler forms"
         )
     for prefix in _DOMES.values():

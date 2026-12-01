@@ -106,7 +106,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from xml.etree import ElementTree
 
-from prechips.bush_diagrams import _AXIS, _JAW, _SHIM, _chuck
+from prechips.bush_diagrams import _AXIS, _JAW, _SHIM, _chuck, _supplied
 from prechips.cad import CadError
 from prechips.cad_diagrams import Element, Layout, _bound, _cad, _el, _line, _rect
 from prechips.jig_diagrams import _datum_label, _finish, _groups, _label, _param, _title
@@ -1198,14 +1198,21 @@ def _form_height(values: dict, prefix: str) -> list[str] | None:
     diameter when the plan forms it per part); None for a full hemisphere or
     a dome with no form radius."""
     if f"{prefix}_form_height_min_in" in values:
-        # Formed per part: no one height (nor a hemisphere on every part).
+        # Formed per part, or to any R the leaf check passes: no one height
+        # (nor a hemisphere on every part).
+        by = "by the turned Ø"
+        if f"{prefix}_form_radius_min_in" in values:
+            # .001 in, unless a radius (a gauge leaf's fraction) needs .0001.
+            ends = (values[f"{prefix}_form_radius_{e}_in"] for e in ("min", "max"))
+            fine = any(abs(r * 1000 - round(r * 1000)) > 1e-6 for r in ends)
+            by = f"over R{_band(f'{prefix}_form_radius', 4 if fine else 3)}"
         return [
             (
                 f"{{{{cad.{prefix}_form_height_min_in:.4dot}}}}–"
                 f"{{{{cad.{prefix}_form_height_max_in:.4dot}}}} high"
             ),
             "at the root,",
-            "by the turned Ø",
+            by,
         ]
     if f"{prefix}_form_radius_in" not in values or (
         abs(values[f"{prefix}_form_radius_mm"] - values[f"{prefix}_root_dia_mm"] / 2)
@@ -1409,9 +1416,9 @@ def _size(values: dict, name: str) -> list[str]:
     if values.get(f"{name}_stock"):
         return [f"Ø{{{{cad.{name}_ref_in:.4dot}}}}", "as bought"]
     if values.get(f"{name}_as_supplied"):
-        # Left as supplied: the bar was checked against the band when the
-        # plan loaded; the picture quotes the nominal, as a reference.
-        return [f"(Ø{{{{cad.{name}_nominal_mm:in.4dot}}}})", "as supplied"]
+        # Left as supplied: the drawing's band, and the bar the plan names
+        # (checked inside that band when the plan loaded).
+        return [f"Ø{_band(f'{name}_dia', 4)}", _supplied(values, name)]
     if f"{name}_dia_min_in" in values:
         return [f"Ø{_band(f'{name}_dia', 4)}"]
     if f"{name}_interference_min_in" in values:

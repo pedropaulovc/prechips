@@ -241,18 +241,25 @@ def _ream_size(values: dict) -> str:
     return "Ø{{cad.bore_dia_mm:in.4dot}}"
 
 
+def _supplied(values: dict, name: str) -> str:
+    """A diameter left as supplied: the plan's bar it is."""
+    key = values.get(f"{name}_stock_key", "stock_dia_in")
+    return f"bar Ø{{{{process.{key}:.4dot}}}} as supplied"
+
+
 def _size(values: dict, name: str) -> list[str]:
     """The printed acceptance of one turned diameter, on two lines."""
     if values.get(f"{name}_stock"):
         return [f"Ø{{{{cad.{name}_ref_in:.4dot}}}}", "bar as bought"]
-    if values.get(f"{name}_as_supplied"):
-        # Left as supplied: the bar's size was checked against the band when
-        # the plan loaded; the picture quotes the nominal, as a reference.
-        return [f"(Ø{{{{cad.{name}_nominal_mm:in.4dot}}}})", "as supplied"]
     fit = [f"{_band(f'{name}_clearance', 4)} under its mate"]
     if f"{name}_dia_min_in" in values:
         spread = values[f"{name}_dia_max_in"] - values[f"{name}_dia_min_in"]
         band = [f"Ø{_band(f'{name}_dia', 4 if spread < 0.002 else 3)}"]
+        if values.get(f"{name}_as_supplied"):
+            # Left as supplied: the drawing's band, and the bar the plan
+            # names (checked inside that band when the plan loaded), both to
+            # .0001 so a bar on a band end never reads outside it.
+            band = [f"Ø{_band(f'{name}_dia', 4)}", _supplied(values, name)]
         if f"{name}_knurl_tpi" in values:
             return [f"{band[0]} over", *_knurl_lines(name)]
         # A band with a fit on its mate prints both: the fit holds too.
