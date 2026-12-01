@@ -7,10 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from prechips.bush_diagrams import _AXIS
+from prechips.bush_diagrams import _AXIS, _places
 from prechips.cad import CadError
 from prechips.cad_diagrams import render_cad_svg
 from prechips.cad_turned_bush import load_turned_bush
+from prechips.shaft_diagrams import CHAR
 from prechips.traveler import _turning_step_html
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -499,6 +500,73 @@ def test_a_band_with_a_fit_prints_both():
     assert "bore</text>" not in picture
 
 
+def test_inspect_dimensions_take_a_tier_each_clear_of_extension_lines():
+    # The knob: flange, head and length, shortest nearest the part.
+    params = KNOB_BAR | {"regrip_allowance_in": 0.02, "regrip_grip_in": 0.2}
+    cad = load_turned_bush(KNOB, params, "turned-knob")
+    picture = render_cad_svg(_svg(hold="inspect"), cad, params).decode()
+    dims = re.search(r'class="dims"[^>]*>(.*?)</g>', picture, re.DOTALL)[1]
+    rows = [
+        (float(x0), float(x1), float(y))
+        for x0, y, x1 in re.findall(
+            r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="\2" marker', dims
+        )
+    ]
+    # Each tier farther out spans farther: its extension line passes the
+    # nearer tiers past their far ends.
+    rows.sort(key=lambda row: -row[2])
+    assert [x1 for _, x1, _ in rows] == sorted(x1 for _, x1, _ in rows)
+    labels = re.findall(
+        r'<text x="([\d.]+)" y="([\d.]+)"( text-anchor="(?:end|middle)")?>'
+        r"((?:length|shoulder|to) [^<]*)</text>",
+        picture,
+    )
+    # The dimension labels: those on a tier's row.
+    labels = [
+        label
+        for label in labels
+        if any(abs(float(label[1]) - y) <= 6 for _, _, y in rows)
+    ]
+    assert len(labels) == len(rows)
+    datum = rows[0][0]
+    for x, y, anchor, text in labels:
+        width = len(text) * CHAR
+        x = float(x)
+        left, right = {
+            ' text-anchor="end"': (x - width, x),
+            ' text-anchor="middle"': (x - width / 2, x + width / 2),
+            "": (x, x + width),
+        }[anchor]
+        # The lines through this label's row: the datum's, and the far
+        # extension lines of every tier above it (they rise past this row).
+        row = float(y) + (5 if anchor == ' text-anchor="middle"' else -5)
+        crossing = [datum] + [x1 for _, x1, ty in rows if ty < row]
+        assert not any(left < e < right for e in crossing), text
+        assert 0 <= left and right <= 720, text
+
+
+def test_a_drilled_bore_off_the_thousandth_prints_four_places(tmp_path):
+    # A #30 drill, Ø.1285 +.004/0: .1285–.1325, never rounded to .129–.133.
+    source = tmp_path / "cad.toml"
+    text = CUP.read_text(encoding="utf-8")
+    old = '"dia" = [4.0894, 4.191]\n"nominal_dia" = 4.0894'
+    assert text.count(old) == 1
+    source.write_text(
+        text.replace(old, '"dia" = [3.2639, 3.3655]\n"nominal_dia" = 3.2639'),
+        encoding="utf-8",
+    )
+    cad = load_turned_bush(source, {}, "turned-cup")
+    picture = render_cad_svg(_svg(hold="inspect"), cad, {}).decode()
+    assert "Ø.1285–.1325" in picture and "Ø.129–.133" not in picture
+    # A band whole at .001 keeps three places, a .002 wide one too, whatever
+    # the mm-to-inch rounding leaves on its spread.
+    plain = load_turned_bush(CUP, {}, "turned-cup")
+    assert "Ø.161–.165" in render_cad_svg(_svg(hold="inspect"), plain, {}).decode()
+    assert _places({"x_min_in": 4.0894 / 25.4, "x_max_in": 4.1402 / 25.4}, "x") == 3
+    assert _places({"x_min_in": 17.78 / 25.4, "x_max_in": 17.8308 / 25.4}, "x") == 3
+    assert _places({"x_min_in": 0.2495, "x_max_in": 0.2505}, "x") == 4
+
+
 def test_an_inspect_dimension_too_narrow_for_its_label_prints_it_beside():
     def labels(source: Path, part: str) -> dict[str, str]:
         cad = load_turned_bush(source, {}, part)
@@ -571,6 +639,10 @@ def test_an_unseated_regrip_sets_z0_on_its_out_end_and_inspect_names_its_datum()
     # callout says so; Z0 moves from the end in the jaws to the faced end.
     assert body_right(floating) == pytest.approx(body_right(seated) - 14.0)
     assert b"nothing behind the part" in floating
+    # Its DRO preset from a measured length: the face is cut to Z0, not read
+    # to a length; a regrip faced to length still says so.
+    assert b"face to Z0" in floating and b"face to Z0" not in seated
+    assert b"face to</text>" in seated
     assert b"nothing behind the part" not in seated
     assert datum_x(floating) > datum_x(seated)
     inspect = render_cad_svg(_svg(hold="inspect", datum="head-end face"), cad, params)
@@ -1666,3 +1738,24 @@ def test_the_knurl_dish_countersink_and_wrench_draw_their_tools():
         params,
     ).decode()
     assert "dead centre in the" in tap and "<path" in _cutters(tap, "clamp")
+
+
+def test_a_centre_drill_to_scale_keeps_the_centre_line_and_callouts_past_it():
+    # A #8 combined drill (Ø.750 body) on the plug: the centre line runs past
+    # its broken end, the callouts below start under its arrow.
+    drill = {
+        "centre_drill_body_in": 0.75,
+        "centre_drill_pilot_in": 0.3125,
+        "centre_spot_dia_in": 0.33,
+    }
+    params = BAR | drill
+    cad = load_turned_bush(PLUG, params, "turned-plug")
+    svg = render_cad_svg(
+        _svg(hold="bar", out="datum", work="face centre"), cad, params
+    ).decode()
+    arrows = re.findall(r'<line x1="([\d.]+)" y1="([\d.]+)"', _cutters(svg, "arrow"))
+    centre = re.search(r'class="centre-line"[^>]*>(.*?)</g>', svg, re.DOTALL)[1]
+    end = float(re.search(r'x2="([\d.]+)"', centre)[1])
+    assert all(end > float(x) for x, _ in arrows)
+    height = float(re.search(r'height="([\d.]+)"', svg)[1])
+    assert all(float(y) < height for _, y in arrows)

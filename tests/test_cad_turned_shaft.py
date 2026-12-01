@@ -424,7 +424,8 @@ def test_a_groove_may_print_its_diameter_as_a_single_max(tmp_path):
     assert "groove_relief_dia_min_in" not in cad.values
     assert "groove_relief_dia_min_mm" not in cad.values
     picture = render_cad_svg(_svg(hold="inspect"), cad, BAR)
-    assert "groove Ø.084 max".encode() in picture
+    # 2.13 mm is no whole .001 in: printed to .0001, never rounded up.
+    assert "groove Ø.0839 max".encode() in picture
 
 
 def test_a_groove_takes_one_diameter_acceptance(tmp_path):
