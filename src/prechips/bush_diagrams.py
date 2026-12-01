@@ -220,13 +220,15 @@ def _knurl_wheel(
     page: _Page,
     segments: list,
     tool_x: float,
+    chuck_x: float,
 ) -> None:
     """The knurl on each knurled diameter: its wheel (no size on record,
     schematic) on the operator's side at the middle of the diameter, its
     teeth along the axis for a straight knurl, crossed for a diamond, the
     holder behind it, fed along toward the chuck: arrowed on the holder's
     tailstock side, or its chuck side when the turning tool (from
-    ``tool_x``) stands in the way."""
+    ``tool_x``) stands in the way, refused when the parting blade or the
+    jaws (up to ``chuck_x``) stand there too."""
     for name, z0, z1, radius in segments:
         if f"{name}_knurl_tpi" not in values:
             continue
@@ -244,8 +246,14 @@ def _knurl_wheel(
         groups["cutter"] += teeth
         if x + 48 < tool_x:
             groups["arrow"].append(_line(x + 44, y + 36, x + 16, y + 36))
-        else:
+        elif x - 50 > chuck_x:
             groups["arrow"].append(_line(x - 16, y + 36, x - 44, y + 36))
+        else:
+            raise CadError(
+                f"turned-bush: no room for {name}'s knurl feed arrow between"
+                " the turning tool and the blade or jaws: knurl in its own"
+                " picture"
+            )
         below.append((x, y + 50, ["knurl wheel and holder", "(schematic)"]))
 
 
@@ -1001,23 +1009,15 @@ def _setup(
         reach = (
             (count - 1) * pitch + length + regrip + max(kerf, parted) + face + clear
         ) + held
-        if (
-            hold == "bar"
-            and count == 1
-            and "run_end_z_mm" in values
-            and "turn" in work | done
-        ):
-            # A body turned on past the parting line: the jaws stand the
-            # clearance beyond its end.
-            reach = max(reach, -values["run_end_z_mm"] + clear + face + held)
+    # The out end (faced when this picture faces it) from the jaws' fronts.
+    out_at = reach - held - face
     if hold == "bar" and "stickout_mm" in values:
         # The bar out of the jaws as the plan pulls it (cad.stickout_mm, to
         # the arriving end), less the facing allowance once faced: every
-        # picture of the setup stands it the same.
-        reach = max(
-            reach,
-            held + values["stickout_mm"] - values["face_allowance_mm"] + face,
-        )
+        # picture of the setup stands it the same, at the same scale (the
+        # arriving end's reach, faced or not).
+        out_at = max(out_at, values["stickout_mm"] - values["face_allowance_mm"])
+        reach = held + out_at + values["face_allowance_mm"]
     scale = min(14.0, 420.0 / reach, 150.0 / (2 * stock))
     if hold == "regrip":
         page = _Page(_LEFT + 20 + length * scale, scale, length, out)
@@ -1025,7 +1025,7 @@ def _setup(
         page = _Page(_LEFT + 8 * scale + 30 + length * scale, scale, length, out)
     else:
         x_jaw = _LEFT + held * scale
-        page = _Page(x_jaw + (reach - held - face) * scale, scale, length, out)
+        page = _Page(x_jaw + out_at * scale, scale, length, out)
     x_tail = page.x_out + face * scale
     # The centre line runs out past every tailstock tool drawn, and the
     # callouts below start under the lowest (both set below).
@@ -1271,9 +1271,17 @@ def _setup(
         blade_in_way = "part" in work and page.x(beyond) + 10 > datum_x - 4 - 3 * CHAR
         if hold == "regrip" and jaw_end > datum_x - 4 - 3 * CHAR or blade_in_way:
             # Jaws or the blade reaching under the label's place: it goes on
-            # the tailstock side of the line, past the turning tool if drawn.
-            past = 36 if work & {"turn", "face", "chamfer"} else 6
-            _datum_label(groups, datum_x + past, low + 24, "Z0", "start")
+            # the tailstock side of the line, past the turning tool's feed
+            # arrow if drawn (up at +28 when facing, else along to +50) and
+            # past the blade's on a part thinner than the label's gap.
+            x = datum_x + 6
+            if "face" in work:
+                x = datum_x + 36
+            elif work & {"turn", "chamfer"}:
+                x = datum_x + 56
+            if "part" in work:
+                x = max(x, page.x(beyond) + 14)
+            _datum_label(groups, x, low + 24, "Z0", "start")
         else:
             _datum_label(groups, datum_x - 4, low + 24, "Z0", "end")
     if "turn" in work:
@@ -1310,7 +1318,12 @@ def _setup(
                 lines = [*_knurl_lines(name), *_size(values, name)[:1]]
                 above.append(((a + b) / 2, page.up(radius), lines))
         tool_x = page.x_out if work & {"turn", "face", "chamfer"} else math.inf
-        _knurl_wheel(groups, below, values, page, segments, tool_x)
+        chuck_x = jaw_end if hold == "regrip" else -math.inf
+        if "part" in work:
+            # The blade's tailstock-side face is on the parting line, its
+            # feed arrow 6 past, the arrowhead's half-width beyond.
+            chuck_x = max(chuck_x, page.x(beyond) + 12)
+        _knurl_wheel(groups, below, values, page, segments, tool_x, chuck_x)
     if "recess" in work:
         _recess_tool(groups, below, values, page, x_tail)
     text = []

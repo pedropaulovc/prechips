@@ -1673,6 +1673,19 @@ def test_the_knurl_dish_countersink_and_wrench_draw_their_tools():
     assert "knurl wheel and holder" in knurl
     assert _cutters(knurl).count("<rect") == 2
     assert "<line" in _cutters(knurl, "arrow")
+    # The head at the out end with the turning tool drawn: the knurl's arrow
+    # goes on the holder's chuck side, still fed toward the chuck.
+    beside = render_cad_svg(
+        _svg(hold="bar", out="far", work="turn knurl", done="face"), cad, params
+    ).decode()
+    holder = float(re.search(r'<rect x="([\d.]+)"[^>]*width="14"', _cutters(beside))[1])
+    x1, x2 = map(
+        float,
+        re.search(
+            r'<line x1="([\d.]+)" y1="[\d.]+" x2="([\d.]+)"', _cutters(beside, "arrow")
+        ).groups(),
+    )
+    assert x2 < x1 < holder
     # The dish: a turning tool, its nose at the floor's corner, fed out along
     # the flank (down and toward the tailstock on the operator's side).
     regrip = {"hold": "regrip", "out": "far", "z0": "out", "seat": "none"}
@@ -1757,8 +1770,7 @@ def test_a_centre_drill_to_scale_keeps_the_centre_line_and_callouts_past_it():
         _svg(hold="bar", out="datum", work="centre", done="face"), cad, params
     ).decode()
     drill = max(
-        float(x)
-        for x in re.findall(r"[MLHV ]?([\d.]+) [\d.]+", _cutters(svg, "cutter"))
+        float(x) for x in re.findall(r"[ML ]?([\d.]+) [\d.]+", _cutters(svg, "cutter"))
     )
     end = float(re.search(r'x2="([\d.]+)"', _cutters(svg, "centre-line"))[1])
     assert end > drill
@@ -1769,19 +1781,21 @@ def test_a_centre_drill_to_scale_keeps_the_centre_line_and_callouts_past_it():
 
 def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):
     # The pull's stickout set: the facing picture stands the arriving end
-    # at it, every later picture the faced end the facing allowance short.
-    params = BAR | {"parts_per_pull": 1, "jaw_clearance_in": 0.1}
-    cad = load_turned_bush(PLUG, params, "turned-plug")
-
+    # at it, every later picture the faced end the facing allowance short,
+    # at one scale (two parts a pull: the page's width sets the scale).
     def out_end(svg: str) -> float:
-        kept = re.search(r'class="part-kept"[^>]*>(.*?)</g>', svg, re.DOTALL)[1]
+        kept = _cutters(svg, "part-kept")
         return max(float(x) for x in re.findall(r"([\d.]+) [\d.]+", kept))
 
-    face = render_cad_svg(_svg(hold="bar", out="datum", work="face"), cad, params)
-    turn = render_cad_svg(
-        _svg(hold="bar", out="datum", work="turn", done="face"), cad, params
-    )
-    assert out_end(face.decode()) == pytest.approx(out_end(turn.decode()))
+    for pull in (1, 2):
+        params = BAR | {"parts_per_pull": pull, "jaw_clearance_in": 0.1}
+        cad = load_turned_bush(PLUG, params, "turned-plug")
+        face = render_cad_svg(_svg(hold="bar", out="datum", work="face"), cad, params)
+        turn = render_cad_svg(
+            _svg(hold="bar", out="datum", work="turn", done="face"), cad, params
+        )
+        assert out_end(face.decode()) == pytest.approx(out_end(turn.decode()))
+    params = BAR | {"parts_per_pull": 1, "jaw_clearance_in": 0.1}
     # Parting a 1.5 mm washer (the spacer made thin): Z0 on the tailstock
     # side of the datum line, clear of the blade and its arrow.
     text = SPACER.read_text(encoding="utf-8")
@@ -1795,11 +1809,22 @@ def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):
         text = text.replace(old, new)
     thin = tmp_path / "cad.toml"
     thin.write_text(text, encoding="utf-8")
-    cup = load_turned_bush(thin, params, "turned-spacer")
+    washer = load_turned_bush(thin, params, "turned-spacer")
+
+    def label_at(svg: str) -> float:
+        return float(
+            re.search(r'<text x="([\d.]+)"[^>]*class="datum-label">Z0', svg)[1]
+        )
+
     part = render_cad_svg(
-        _svg(hold="bar", out="datum", work="part", done="face turn"), cup, params
+        _svg(hold="bar", out="datum", work="part", done="face turn"), washer, params
     ).decode()
-    label = float(re.search(r'<text x="([\d.]+)"[^>]*class="datum-label">Z0', part)[1])
-    datum = float(re.search(r'class="datum"[^>]*>\s*<line x1="([\d.]+)"', part)[1])
+    datum = float(re.search(r'x1="([\d.]+)"', _cutters(part, "datum"))[1])
     arrow = float(re.search(r'<line x1="([\d.]+)"', _cutters(part, "arrow"))[1])
-    assert arrow < datum < label
+    assert arrow < datum < label_at(part)
+    # Turned and parted in one picture: past the turning tool's feed arrow,
+    # run along to 50 past the out end.
+    turned = render_cad_svg(
+        _svg(hold="bar", out="datum", work="turn part", done="face"), washer, params
+    ).decode()
+    assert label_at(turned) >= datum + 56
