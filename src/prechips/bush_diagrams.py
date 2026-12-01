@@ -153,6 +153,8 @@ _AXIS = 270.0  # spindle axis, page px
 # The tailstock tool drawn out past the arriving end before its break line,
 # px: its stick-out from the chuck or wrench is not on record.
 _STICK = 60.0
+# The pictures' width, px.
+_WIDTH = 720.0
 
 
 def _segments(values: dict, outer: str) -> list[tuple[str, float, float, float]]:
@@ -239,15 +241,18 @@ def _knurl_wheel(
         below.append((x, y + 50, ["knurl wheel and holder", "(schematic)"]))
 
 
-def _recess_tool(groups: Groups, below: list, values: dict, page: _Page) -> None:
+def _recess_tool(
+    groups: Groups, below: list, values: dict, page: _Page, x_tail: float
+) -> float:
     """The dish's tool, a turning tool (no size on record, schematic), its
     nose at the floor's corner on the operator's side, its body out of the
-    dish past the face; its feed arrowed along the flank, the compound's
-    travel from the floor out to the rim."""
+    dish past the face (``x_tail``, the arriving end); its feed arrowed
+    along the flank, the compound's travel from the floor out to the rim, a
+    fixed 30 px at the flank's angle. Returns how far right it reaches."""
     x_floor, x_rim = page.x(values["recess_z0_mm"]), page.x(values["length_mm"])
     y_floor = 2 * _AXIS - page.up(values["recess_floor_dia_mm"] / 2)
     y_rim = 2 * _AXIS - page.up(values["recess_dia_mm"] / 2)
-    end = max(x_floor, x_rim) + 50
+    end = x_tail + 50
     groups["cutter"].append(
         _el(
             "path",
@@ -256,11 +261,14 @@ def _recess_tool(groups: Groups, below: list, values: dict, page: _Page) -> None
         )
     )
     dx, dy = x_rim - x_floor, y_rim - y_floor
+    run = math.hypot(dx, dy)
     start = end + 8
-    groups["arrow"].append(_line(start, y_floor, start + dx, y_floor + dy))
+    tip = (start + 30 * dx / run, y_floor + 30 * dy / run)
+    groups["arrow"].append(_line(start, y_floor, *tip))
     below.append(
         (end - 10, y_floor, ["turning tool", "(schematic):", *_recess_lines()])
     )
+    return tip[0]
 
 
 def _band(key: str, places: int) -> str:
@@ -537,14 +545,7 @@ def _tailstock_tool(
         if out == "far" and "recess" in values[f"{name}_ends"]:
             mouth = values["recess_depth_mm"]
         apex = mouth + dia / 2 / math.tan(math.radians(angle / 2))
-        if "csk_body_dia_in" in parameters:
-            body = _param(parameters, "csk_body_dia_in") * 25.4
-            if body < dia - 1e-6:
-                raise CadError(
-                    "process.csk_body_dia_in: under the Ø the countersink cuts"
-                )
-            return body, apex, angle
-        return dia, apex, angle
+        return values.get("csk_body_dia_mm", dia), apex, angle
     return None
 
 
@@ -604,12 +605,13 @@ def _tailstock(
     page: _Page,
     x_tail: float,
     tool: tuple[float, float, float | None] | None,
-) -> tuple[float, float]:
+) -> tuple[tuple[float, float], float, float]:
     """The tailstock tool on the axis at the end of its cut: its diameter to
     the picture's scale, its end ``tool[1]`` mm in from the faced out end,
     drawn out past the arriving end and broken off (its stick-out from the
     chuck or wrench is not on record, nor are they drawn). Returns where a
-    callout lands on it."""
+    callout lands on it (on its full-width body, past a wide cone), and how
+    far right and down the tool and its arrow reach."""
     if tool is None:
         # No size on record (the centre drill): a schematic point at the face.
         x = x_tail + 14
@@ -621,13 +623,17 @@ def _tailstock(
             )
         )
         groups["arrow"].append(_line(x + 60, _AXIS + 14, x + 30, _AXIS + 14))
-        return x + 26, _AXIS - 5
+        return (x + 26, _AXIS - 5), x + 60, _AXIS + 14
     dia, end, point_deg = tool
     width = dia * page.scale
     reach = x_tail - page.x_out + _STICK
+    # Where the tool is full width: past its cone, if any.
+    shoulder = page.x_out - end * page.scale
     if point_deg is not None:
-        # A wide cone (a chamfer mill) drawn whole before its break line.
+        # A wide cone (a chamfer mill, a countersink's body) drawn whole
+        # before its break line.
         cone = dia / 2 / math.tan(math.radians(point_deg / 2)) * page.scale
+        shoulder += cone
         reach = max(reach, cone - end * page.scale + 20)
     # Drawn upright about the faced end's centre, then turned to lie along
     # the axis with its end toward the chuck.
@@ -641,10 +647,11 @@ def _tailstock(
     )
     element[1]["transform"] = f"rotate(90 {page.x_out:.2f} {_AXIS:.2f})"
     groups["cutter"].append(element)
-    # Fed in toward the chuck, arrowed under it.
+    # Fed in toward the chuck, arrowed under its full-width body.
+    x = max(x_tail + _STICK / 2, (shoulder + page.x_out + reach) / 2)
     y = _AXIS + width / 2 + 10
-    groups["arrow"].append(_line(x_tail + 50, y, x_tail + 20, y))
-    return x_tail + _STICK / 2, _AXIS - width / 2
+    groups["arrow"].append(_line(x + 20, y, x - 10, y))
+    return (x, _AXIS - width / 2), page.x_out + reach + 6, y
 
 
 _HOLES = ("bore", "pocket", "tap", "recess")
@@ -990,7 +997,9 @@ def _setup(
         x_jaw = _LEFT + held * scale
         page = _Page(x_jaw + (reach - held - face) * scale, scale, length, out)
     x_tail = page.x_out + face * scale
-    groups["centre-line"].append(_line(_LEFT - _CHUCK - 10, _AXIS, x_tail + 110, _AXIS))
+    # The centre line runs out past every tailstock tool drawn, and the
+    # callouts below start under the lowest (both set below).
+    right, low = x_tail + 110, 0.0
     above: list[tuple[float, float, list[str]]] = []
     below: list[tuple[float, float, list[str]]] = []
     if hold in ("bar", "block"):
@@ -1268,7 +1277,7 @@ def _setup(
                 above.append(((a + b) / 2, page.up(radius), lines))
         _knurl_wheel(groups, below, values, page, segments)
     if "recess" in work:
-        _recess_tool(groups, below, values, page)
+        right = max(right, _recess_tool(groups, below, values, page, x_tail) + 10)
     text = []
     if "face" in work:
         if hold == "regrip":
@@ -1404,7 +1413,9 @@ def _setup(
             anchor = _centre_drill(groups, page, x_tail, parameters)
         else:
             tool = _tailstock_tool(values, out, hole_work[-1], run, parameters)
-            anchor = _tailstock(groups, page, x_tail, tool)
+            anchor, tool_right, tool_low = _tailstock(groups, page, x_tail, tool)
+            right = max(right, tool_right + 10)
+            low = max(low, tool_low + 10)
         lines = {
             "centre": "centre drill",
             # A reamed bore: the drill opens it under the reamer, which
@@ -1443,6 +1454,7 @@ def _setup(
             tip = x_tail + _STICK + 4
             base = tip + 8 / math.tan(math.radians(30))
             end = base + 50
+            right = max(right, end + 16)
             groups["clamp"].append(
                 _el(
                     "path",
@@ -1472,7 +1484,10 @@ def _setup(
     top = _callouts(groups, above, top_y - 30, above=True)
     if top < 34:
         raise CadError("turned-bush: labels run off the top of the picture")
-    bottom = 2 * _AXIS - top_y + 60
+    groups["centre-line"].append(_line(_LEFT - _CHUCK - 10, _AXIS, right, _AXIS))
+    if right > _WIDTH:
+        raise CadError("turned-bush: the tailstock tool runs off the picture")
+    bottom = max(2 * _AXIS - top_y + 60, low)
     if below:
         bottom = _callouts(groups, below, bottom, above=False)
     return _finish(groups, bottom)

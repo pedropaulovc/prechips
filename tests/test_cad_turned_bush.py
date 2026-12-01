@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from prechips.bush_diagrams import _AXIS
 from prechips.cad import CadError
 from prechips.cad_diagrams import render_cad_svg
 from prechips.cad_turned_bush import load_turned_bush
@@ -1615,15 +1616,42 @@ def test_the_knurl_dish_countersink_and_wrench_draw_their_tools():
     flank = math.atan2(y2 - y1, x2 - x1)
     rise = (values["recess_dia_mm"] - values["recess_floor_dia_mm"]) / 2
     assert flank == pytest.approx(math.atan2(rise, values["recess_depth_mm"]), abs=0.02)
+    # A readable arrow whatever the dish's size.
+    assert math.hypot(x2 - x1, y2 - y1) == pytest.approx(30, abs=0.01)
     # The countersink drawn at its own body, the cone standing out of the mouth.
     csk = _svg(**regrip, work="countersink", holes="recess tap")
 
     plain = render_cad_svg(csk, cad, params).decode()
-    body = params | {"csk_body_dia_in": 0.375}
-    wide = render_cad_svg(csk, cad, body).decode()
+    body = params | {"csk_body_dia_in": 0.75}
+    wide_cad = load_turned_bush(KNOB, body, "turned-knob")
+    assert wide_cad.values["csk_body_dia_mm"] == pytest.approx(19.05)
+    wide = render_cad_svg(csk, wide_cad, body).decode()
     assert plain != wide
-    with pytest.raises(CadError, match="csk_body_dia_in: under the"):
-        render_cad_svg(csk, cad, params | {"csk_body_dia_in": 0.1})
+
+    # Its callout lands on the full-width body, past the cone, and the
+    # centre line runs out past its broken end.
+    def dots(svg: str) -> list[tuple[float, float]]:
+        found = re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)"[^>]*leader-dot', svg)
+        return [(float(x), float(y)) for x, y in found]
+
+    def arrow(svg: str) -> tuple[float, float]:
+        found = re.search(r'<line x1="([\d.]+)" y1="([\d.]+)"', _cutters(svg, "arrow"))
+        return float(found[1]), float(found[2])
+
+    # The callout's dot on the body's top edge, the feed arrow 10 under its
+    # bottom edge: the body Ø.750 apart, at the same x, moved right past the
+    # wide cone.
+    (ax, ay), (px, _) = arrow(wide), arrow(plain)
+    y = next(y for x, y in dots(wide) if abs(ax - 20 - x) < 0.01)
+    assert (y + ay - 10) / 2 == pytest.approx(_AXIS) and ax > px
+    centre = re.search(r'class="centre-line"[^>]*>(.*?)</g>', wide, re.DOTALL)[1]
+    assert float(re.search(r'x2="([\d.]+)"', centre)[1]) > ax
+    # Refused under what it cuts, and on a part with no countersink, in any
+    # setup (validated on loading, not by the picture).
+    with pytest.raises(CadError, match="csk_body_dia_in: .* is under the"):
+        load_turned_bush(KNOB, params | {"csk_body_dia_in": 0.1}, "turned-knob")
+    with pytest.raises(CadError, match="csk_body_dia_in: the part has no"):
+        load_turned_bush(PLUG, BAR | {"csk_body_dia_in": 0.5}, "turned-plug")
     # The wrench: the dead centre's point in its centre hole.
     tap = render_cad_svg(
         _svg(

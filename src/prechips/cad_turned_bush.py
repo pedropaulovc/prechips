@@ -53,7 +53,8 @@ A tap binds its thread's basic major diameter (``tap_major_mm``). The plan
 may give a through tap's ``tap_mark_in`` (its pencil mark from the point, fed
 to the face: past the far end, short of the jaws; ``tap_mark_mm``) and the
 countersinks' ``csk_dia_in`` (the diameter fed to at the hole's mouth: over
-the hole, inside each printed max; ``csk_dia_mm``).
+the hole, inside each printed max; ``csk_dia_mm``) and ``csk_body_dia_in``
+(the tool's own body, not under what it cuts; ``csk_body_dia_mm``).
 """
 
 import math
@@ -905,6 +906,24 @@ def _csk_dia(parameters: dict, values: dict) -> None:
     values["csk_dia_mm"] = dia
 
 
+def _csk_body(parameters: dict, values: dict) -> None:
+    """The countersink's own body diameter (the tool, for its pictures): not
+    under the largest it cuts (``csk_dia_in``, else each printed max)."""
+    if not values["countersinks"]:
+        raise CadError("process.csk_body_dia_in: the part has no countersink")
+    body = _positive(parameters["csk_body_dia_in"], "process.csk_body_dia_in") * 25.4
+    cut = values.get(
+        "csk_dia_mm",
+        max(values[f"{name}_dia_max_mm"] for name in values["countersinks"]),
+    )
+    if body < cut - _TOLERANCE:
+        raise CadError(
+            f"process.csk_body_dia_in: {body:.3f} mm is under the {cut:.3f} mm"
+            " the countersink cuts"
+        )
+    values["csk_body_dia_mm"] = body
+
+
 def _tap_mark(parameters: dict, values: dict) -> None:
     """The plan's through tap's pencil mark from its point, fed to a part's
     faced end: its point passes the longest part's far end (full thread
@@ -1024,6 +1043,8 @@ def load_turned_bush(path: Path, parameters: dict, part: str) -> CadData:
     values["countersinks"] = sorted(n for n in features if n.startswith("countersink"))
     if "csk_dia_in" in parameters:
         _csk_dia(parameters, values)
+    if "csk_body_dia_in" in parameters:
+        _csk_body(parameters, values)
     # Every feature: one listing a control it cannot carry (a bore's runout,
     # say) is refused rather than dropped.
     for name in sorted(features):
