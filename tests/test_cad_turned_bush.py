@@ -1707,6 +1707,18 @@ def test_the_knurl_dish_countersink_and_wrench_draw_their_tools():
         if float(y) == pytest.approx(top + 16)
     ]
     assert x2 < x1 < holder
+    # Knurled in a regrip on the waist, the jaws up to the head: Z0 past the
+    # jaws clears the wheel's holder too.
+    regripped = render_cad_svg(
+        _svg(hold="regrip", out="far", grip="step_waist", work="knurl"), cad, params
+    ).decode()
+    holder = float(
+        re.search(r'<rect x="([\d.]+)" y="[\d.]+" width="22"', _cutters(regripped))[1]
+    )
+    label = float(
+        re.search(r'<text x="([\d.]+)"[^>]*class="datum-label">Z0', regripped)[1]
+    )
+    assert label >= holder + 22
     # No room on the chuck side either: refused, not drawn across the blade
     # (Ø1.25 bar, parted in the same picture) or the jaws (Ø1.5 bar).
     for stock, work in ((1.25, "face turn knurl part"), (1.5, "face turn knurl")):

@@ -1346,35 +1346,39 @@ def _setup(
             datum_x = page.x_out
         low = 2 * _AXIS - page.up(largest)
         groups["datum"].append(_line(datum_x, page.up(largest) - 10, datum_x, low + 10))
-        # The parting blade and its feed arrow (6 past the blade's
-        # tailstock-side face, on the parting line) under the label's place.
-        blade_in_way = "part" in work and page.x(beyond) + 10 > datum_x - 4 - 3 * CHAR
-        jaws_in_way = hold != "mandrel" and jaw_end > datum_x - 4 - 3 * CHAR
-        if jaws_in_way or blade_in_way:
-            # Jaws or the blade reaching under the label's place: it goes on
-            # the tailstock side of the line, past the jaws and the blade's
-            # feed arrow on a part thinner than the label's gap, then past
-            # any tool it would sit on: the turning tool and its feed arrow
-            # at the out end (up at +28 when facing, else along to +50), the
-            # plunge tool on the shoulder and its arrow (+26).
+        # What stands on the operator's side at the label's height, as runs
+        # along the axis: the jaws (to their fronts), the parting blade to
+        # its feed arrow (6 past its tailstock-side face, on the parting
+        # line), the plunge tool on the shoulder to its arrow (+26), each
+        # knurl's wheel and holder, and the turning tool at the out end to
+        # its feed arrow (up at +28 when facing, else along to +50).
+        runs = []
+        if hold != "mandrel":
+            runs.append((-math.inf, jaw_end + 4))
+        if "part" in work:
+            runs.append((-math.inf, page.x(beyond) + 14))
+        if "plunge" in work:
+            plunge_x = page.x(values["shoulder_mm"])
+            runs.append((plunge_x - 2, plunge_x + 32))
+        if "knurl" in work:
+            for name, z0, z1, _ in segments:
+                if f"{name}_knurl_tpi" in values:
+                    x_k = sum(page.span(z0, z1)) / 2
+                    runs.append((x_k - 13, x_k + 13))
+        tool = 30 if "face" in work else 50 if work & {"turn", "chamfer"} else 0
+        if tool:
+            runs.append((page.x_out - 2, page.x_out + tool + 6))
+        wide = 3 * CHAR
+        if not any(lo < datum_x - 4 and hi > datum_x - 4 - wide for lo, hi in runs):
+            _datum_label(groups, datum_x - 4, low + 24, "Z0", "end")
+        else:
+            # Something under its place before the line: on the tailstock
+            # side, past each run it would sit on in turn.
             x = datum_x + 6
-            if hold != "mandrel":
-                x = max(x, jaw_end + 4)
-            if "part" in work:
-                x = max(x, page.x(beyond) + 14)
-            tools = []
-            if "plunge" in work:
-                plunge_x = page.x(values["shoulder_mm"])
-                tools.append((plunge_x - 2, plunge_x + 32))
-            tool = 30 if "face" in work else 50 if work & {"turn", "chamfer"} else 0
-            if tool:
-                tools.append((page.x_out - 2, page.x_out + tool + 6))
-            for lo, hi in sorted(tools):
-                if x + 3 * CHAR > lo and x < hi:
+            for lo, hi in sorted(runs):
+                if x + wide > lo and x < hi:
                     x = hi
             _datum_label(groups, x, low + 24, "Z0", "start")
-        else:
-            _datum_label(groups, datum_x - 4, low + 24, "Z0", "end")
     if "turn" in work:
         for name, z0, z1, radius in segments:
             if (
