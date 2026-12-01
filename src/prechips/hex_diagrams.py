@@ -183,21 +183,7 @@ def _upright(
         major = _cad(values, "thread_major_mm") * _S
         tip = top + sum(_band_mm(values, f"{hole}_tap_reach")) / 2 * _S
         groups["cutter"] += _tap_stack(centre, major, tip, top, 140.0, parameters, _S)
-        # The tap's length is not on record: its shank broken between the
-        # end and the wrench. Fed down by hand, arrowed beside it.
-        y = top - _WRENCH_GAP / 2
-        half = major / 2 + 6
-        for dy in (-3.0, 3.0):
-            groups["centre-line"].append(
-                _el(
-                    "path",
-                    d=f"M{centre - half:.2f} {y + dy + 3:.2f}"
-                    f"L{centre - half / 3:.2f} {y + dy - 3:.2f}"
-                    f"L{centre + half / 3:.2f} {y + dy + 3:.2f}"
-                    f"L{centre + half:.2f} {y + dy - 3:.2f}",
-                    fill="none",
-                )
-            )
+        # Fed down by hand, arrowed beside the tap.
         x = centre + major / 2 + 16
         groups["arrow"].append(_line(x, top - _WRENCH_GAP + 12, x, top - 6))
         text = [

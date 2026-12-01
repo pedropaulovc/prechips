@@ -793,7 +793,7 @@ A setup has at most one `diagram`, printed under its heading. An operation's `di
 
 A picture template (`data-cad-template`) draws the part from the CAD values and the tools from the plan's numbers. Each picture shows one moment, and every tool it draws has its feed arrowed. A setup's picture shows its first cutting operation; each later tool gets its own operation `diagram` drawn from the same template, with what came before marked done. The module docstrings (`bush_diagrams.py`, `turned_shaft_diagrams.py`, `clamp_diagrams.py`) list every attribute. These are the ones a plan uses to split a setup into per-operation pictures:
 
-- `data-done` (turned-bush, bar or block hold): work done earlier, drawn finished with no tool and no callout, from `face turn centre drill step-drill ream pocket tap recess`. `data-work` then names only this operation's tool. A part with `turn` in neither attribute stands at the bar's size.
+- `data-done` (turned-bush, bar or block hold): work done earlier, drawn finished with no tool and no callout, from `face turn centre drill step-drill ream pocket bore-holder tap recess`. `data-work` then names only this operation's tool. A part with `turn` in neither attribute stands at the bar's size.
 
   ```xml
   <svg xmlns="http://www.w3.org/2000/svg" data-cad-template="turned-bush"

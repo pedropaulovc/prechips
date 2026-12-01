@@ -361,16 +361,23 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
             " a vise hold or a turned-round blank"
         )
     dome_name = root.attrib.pop("data-dome-name", None)
-    if dome_name is not None and (not dome_name.strip() or hold != "vise"):
+    domed = [end for end in _OUTS if f"dome_{end}_height_mm" in values]
+    if dome_name is not None and (
+        not dome_name.strip() or hold != "vise" or len(domed) != 1
+    ):
         raise CadError(
             "turned-shaft: data-dome-name is a non-blank name, on a vise hold"
+            " of a part domed at one end"
         )
     face_label = root.attrib.pop("data-face-label", None)
     if face_label is not None and (
-        not face_label.strip() or hold not in ("bar", "blank", "regrip")
+        not all(line.strip() for line in face_label.split("|"))
+        or hold not in ("bar", "blank", "regrip")
+        or "face" not in work
     ):
         raise CadError(
-            "turned-shaft: data-face-label is a non-blank label, on a lathe hold"
+            "turned-shaft: data-face-label is non-blank lines split at |, on a"
+            " lathe hold that faces"
         )
     x0_label = None if blank_label else end_label or f"{x0} end"
     wrap = root.attrib.pop("data-wrap", "none")
@@ -415,11 +422,15 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     if hold == "blank" and "end_stickout_mm" not in values:
         raise CadError("turned-shaft: a blank hold needs process.end_stickout_in")
     if "dome-chamfer" in work and (
-        "dome_chamfer_in" not in parameters or f"dome_{out}_height_mm" not in values
+        "dome_chamfer_in" not in parameters
+        # The loader checks the leg against a formed dome only.
+        or f"dome_{out}_form_radius_mm" not in values
+        or "dome" in work
+        or f"dome-{out}" in done
     ):
         raise CadError(
-            "turned-shaft: dome-chamfer roughs a domed out end's corner by"
-            " process.dome_chamfer_in"
+            "turned-shaft: dome-chamfer roughs a formed dome's out-end corner by"
+            " process.dome_chamfer_in, before the dome is cut"
         )
     if "steps" in work and not ("dome" in work and "dome_steps" in parameters):
         raise CadError("turned-shaft: steps label a dome with process.dome_steps")
@@ -457,7 +468,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
                 x0,
                 None if milled is None else milled.split(),
                 milled_before,
-                x0_label,
+                end_label,
                 dome_name,
             )
         return _inspect(
@@ -631,7 +642,7 @@ def _lathe(
                     "turned-shaft: process.centre_stub_in must lie inside"
                     " process.face_allowance_in"
                 )
-            if work & {"dome", "thread"}:
+            if work & {"dome", "dome-chamfer", "thread"}:
                 raise CadError(
                     "turned-shaft: a centre stub holds the tailstock and the out"
                     " end: no dome or thread in its setup"
@@ -832,11 +843,7 @@ def _lathe(
         # turning tool on the compound, its edge on the chamfer, fed in at
         # 45°.
         leg = _param(parameters, "dome_chamfer_in") * 25.4
-        radius = stock or largest
-        if "turn" in made:
-            ends = _diameters(values)
-            ends.sort(key=lambda n: values[f"{n}_z0_mm"], reverse=out == "far")
-            radius = values[f"{ends[0]}_dia_mm"] / 2
+        radius = _radius(values, names[-1 if out == "far" else 0], made)
         x0, run = view.x(0), leg * scale
         for edge, inner in (
             (view.up(radius), view.up(radius - leg)),
@@ -1497,7 +1504,10 @@ def _vise(
     end = view.x(0.0 if x0 == "datum" else length)
     groups["datum"].append(_line(end, top - 24, end, bottom + 24))
     # Left of its line, clear of the flats' leaders.
-    _datum_label(groups, end - 4, top - 28, f"X0 {x0_label or f'{x0} end'}", "end")
+    named = f"X0 {x0_label or f'{x0} end'}"
+    if x0_label is not None and len(_bound(named)) * CHAR > end - 4:
+        raise CadError("turned-shaft: data-end-label runs off the picture")
+    _datum_label(groups, end - 4, top - 28, named, "end")
     # The flats' stations, each from the end its drawing states.
     origins = {
         "datum_end": 0.0,

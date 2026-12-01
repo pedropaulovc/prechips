@@ -241,7 +241,7 @@ def test_tools_are_drawn_to_scale():
         # (12 % of it deep) in the middle of its reach band; the wrench
         # turns with it; the guide's point and body at their own sizes.
         svg = _picture(cad, parameters, step="upright", end=end, work="tap")
-        tap, wrench, point, guide = _cutters(svg)
+        tap, _, wrench, point, guide = _cutters(svg)
         assert _width(tap) == pytest.approx(major * 25.4 * s, abs=0.2)
         rise = float(re.search(r"A\s*[-\d.]+\s+([-\d.]+)", tap.get("d"))[1])
         assert rise == pytest.approx(0.12 * major * 25.4 * s, abs=0.1)

@@ -635,7 +635,7 @@ def _plan(
     wide = _cad(values, "width_mm") * s
     x0 = column + (26 + _PLAN_JAW_TEXT if mirror else _PLAN_ROD)
     deep = across * s
-    y0 = low + 128
+    y0 = low + 142
     # The near side's x on the page, and the page x of a station from it.
     near = x0 + wide if mirror else x0
     step = -s if mirror else s
@@ -650,8 +650,8 @@ def _plan(
     groups["part-kept"].append(_rect(x0, y0, wide, deep))
     # At the top of the near line, above the stations' dimensions, reading
     # into the column over the part.
-    _datum_label(groups, near, y0 - 78, "X0: near side", "end" if mirror else "start")
-    groups["datum"].append(_line(near, y0 - 72, near, y0 + deep + 22))
+    _datum_label(groups, near, y0 - 92, "X0: near side", "end" if mirror else "start")
+    groups["datum"].append(_line(near, y0 - 86, near, y0 + deep + 22))
     bottom = y0 + deep + 40
     if stop is not None:
         rod = _param(parameters, "stop_rod_dia_mm") * s

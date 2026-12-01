@@ -1214,10 +1214,12 @@ def test_a_domed_ends_corner_is_roughed_off_at_45_degrees():
         _svg(hold="regrip", out="far", work="dome-chamfer"), cad, params
     ).decode()
     assert "rough the corner," in svg and ".010 × 45°" in svg
-    with pytest.raises(CadError, match="dome-chamfer roughs"):
-        render_cad_svg(
-            _svg(hold="regrip", out="far", work="dome-chamfer"), cad, HEADED_BAR
-        )
+    for attrs, given in (
+        ({"work": "dome-chamfer"}, HEADED_BAR),
+        ({"work": "dome-chamfer dome"}, params),
+    ):
+        with pytest.raises(CadError, match="dome-chamfer roughs"):
+            render_cad_svg(_svg(hold="regrip", out="far", **attrs), cad, given)
 
 
 def test_a_plan_names_the_face_cut_and_the_vise_holds_ends():
@@ -1234,7 +1236,11 @@ def test_a_plan_names_the_face_cut_and_the_vise_holds_ends():
         BLANK,
     ).decode()
     assert "+ 2 × the trial crown" in svg and "face to length" not in svg
-    with pytest.raises(CadError, match="data-face-label"):
-        render_cad_svg(_svg(hold="inspect", **{"face-label": "x"}), cad, BLANK)
+    for attrs in (
+        {"hold": "inspect", "face-label": "x"},
+        {"hold": "blank", "out": "far", "work": "face", "face-label": "a||b"},
+    ):
+        with pytest.raises(CadError, match="data-face-label"):
+            render_cad_svg(_svg(**attrs), cad, BLANK)
     with pytest.raises(CadError, match="data-dome-name"):
         render_cad_svg(_svg(hold="inspect", **{"dome-name": "crown"}), cad, BLANK)
