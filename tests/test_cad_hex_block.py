@@ -282,3 +282,16 @@ def test_tools_are_drawn_to_scale():
     swapped = parameters | {"tap_guide_dia_mm": 4.7625, "tap_guide_point_dia_mm": 12.7}
     with pytest.raises(CadError, match="must be smaller than"):
         _picture(cad, swapped, step="upright", end="top", work="tap")
+
+
+def test_the_inspect_bore_band_prints_four_places_off_the_thousandth(tmp_path):
+    # The .257–.261 bore prints to .001; a #F drill's Ø.2570 +.0035/0 to .0001.
+    plain = _picture(load_hex_block(SOURCE, {}, "hex-block"), {}, step="inspect")
+    assert "bore Ø.257–.261" in plain
+    text = SOURCE.read_text(encoding="utf-8")
+    old = '"dia" = [6.5278, 6.6294]'
+    assert text.count(old) == 1
+    source = tmp_path / "cad.toml"
+    source.write_text(text.replace(old, '"dia" = [6.5278, 6.6167]'), encoding="utf-8")
+    fine = _picture(load_hex_block(source, {}, "hex-block"), {}, step="inspect")
+    assert "bore Ø.2570–.2605" in fine

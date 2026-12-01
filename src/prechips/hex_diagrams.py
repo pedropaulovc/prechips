@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 from xml.etree import ElementTree
 
+from prechips.bush_diagrams import _bore_band
 from prechips.cad import CadError
 from prechips.cad_diagrams import Element, Layout, _cad, _el, _line, _process, _rect
 from prechips.jig_diagrams import (
@@ -417,7 +418,7 @@ def _inspect(groups: Groups, values: dict, step: str) -> Layout:
             station,
             middle + radius,
             [
-                "bore Ø{{cad.bore_dia_min_in:.3dot}}–{{cad.bore_dia_max_in:.3dot}}",
+                f"bore Ø{_bore_band(values)}",
                 "through the corners",
             ],
         ),
