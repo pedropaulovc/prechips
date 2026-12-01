@@ -135,7 +135,8 @@ def _tap_stack(
     its T-handle wrench (``wrench`` px across, no size on record) a little
     above the ``face``; the guide's point (process.tap_guide_point_dia_mm) in
     the wrench's centre hole and its body (process.tap_guide_dia_mm), both
-    at their diameters × ``s``, the body drawn short. All of it turns or
+    at their diameters × ``s``, the body drawn short; the tap's shank broken
+    between the face and the wrench. All of it turns or
     travels with the tap, so all of it is the tool."""
     point_dia = _param(parameters, "tap_guide_point_dia_mm")
     body_dia = _param(parameters, "tap_guide_dia_mm")
@@ -147,8 +148,22 @@ def _tap_stack(
     top = face - _WRENCH_GAP
     seat = top - _WRENCH
     body = seat - _guide_point(parameters, s)
+    # The tap's length is not on record: its shank broken between the face
+    # and the wrench, a gap between the two break lines.
+    left, right = cx - thread / 2, cx + thread / 2
+    gap = face - _WRENCH_GAP / 2
+    upper = _path(
+        [
+            (right, top),
+            (left, top),
+            (left, gap - 4),
+            *_zigzag(left, gap - 4, right, gap - 4),
+            (right, gap - 4),
+        ]
+    )
     return [
-        _tool(cx, thread, tip, top),
+        _tool(cx, thread, tip, gap + 4, broken=True),
+        upper,
         _rect(cx - wrench / 2, seat, wrench, _WRENCH),
         _tool(cx, point_dia * s, seat, body, _GUIDE_POINT_DEG),
         _tool(cx, body_dia * s, body, body - _SHORT, broken=True),

@@ -38,8 +38,14 @@ One picture per setup, drawn from the ``turned_shaft`` adapter's values.
   end (``datum`` or ``far``: the end its lengths are read from) at the left,
   marked "<end> end" or ``data-end-label`` (the plan's own name for it).
 
-``data-end-label`` names the one end a picture names, in the plan's words:
-the inspection's x0 end, or a turned-round blank's out end in its caption.
+``data-end-label`` names the one end a picture names, in the plan's words
+(empty on an inspection: the x0 end left unmarked):
+the inspection's x0 end, a vise hold's X0 end (its label and the stations
+read from it), or a turned-round blank's out end in its caption. On a vise
+hold ``data-dome-name`` names the dome in the stations read from its root
+(``crown`` prints "from the crown's root"). On a lathe hold that faces,
+``data-face-label`` replaces the face callout with the plan's words, lines
+split at ``|``, for a face cut to a size the drawing does not give.
 ``data-piece="offcut"`` on a ``blank`` hold not turned round (its
 ``data-done`` may only list ``face-<out>``, its out end faced; no
 ``data-end-label``) names the
@@ -55,7 +61,9 @@ arrowed, and over the flat in the end view, whose parallel is broken off.
 
 Lathe holds are side elevations, chuck at the left, ``data-out`` (``datum``
 or ``far``) the part's end toward the tailstock. ``data-work`` lists what the
-setup does: ``face``, ``turn``, ``dome`` (the out end's), ``groove``,
+setup does: ``face``, ``turn``, ``dome`` (the out end's), ``dome-chamfer``
+(the domed out end's corner roughed off at 45°, ``process.dome_chamfer_in``
+a leg, before the dome is swept), ``groove``,
 ``thread`` (a die from the tailstock, or a single-point bit for
 ``thread_process = "single_point"``), ``chamfer``, ``part`` (lathe holds)
 and ``flat`` (the vise);
@@ -114,7 +122,18 @@ Profile = list[tuple[float, float]]  # (Z, radius) along the upper meridian
 
 _HOLDS = ("saw", "bar", "blank", "regrip", "vise", "inspect")
 _OUTS = ("datum", "far")
-_WORK = ("face", "turn", "dome", "steps", "groove", "thread", "chamfer", "part", "flat")
+_WORK = (
+    "face",
+    "turn",
+    "dome",
+    "dome-chamfer",
+    "steps",
+    "groove",
+    "thread",
+    "chamfer",
+    "part",
+    "flat",
+)
 _DONE = ("turn", "groove", "thread", "dome-datum", "dome-far", "face-datum", "face-far")
 _TITLES = {
     "saw": "Sawing the blank, seen from the side",
@@ -331,14 +350,36 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
             "turned-shaft: data-x0 is datum or far, on a vise or inspect hold"
         )
     end_label = root.attrib.pop("data-end-label", None)
+    # On an inspection an empty label leaves the x0 end unmarked.
+    blank_label = end_label is not None and not end_label.strip()
     if end_label is not None and (
-        not end_label.strip() or not (hold == "inspect" or (hold == "blank" and done))
+        (blank_label and hold != "inspect")
+        or not (hold in ("inspect", "vise") or (hold == "blank" and done))
     ):
         raise CadError(
-            "turned-shaft: data-end-label is a non-blank label, on inspect"
-            " or a turned-round blank"
+            "turned-shaft: data-end-label is a non-blank label, on inspect,"
+            " a vise hold or a turned-round blank"
         )
-    x0_label = end_label or f"{x0} end"
+    dome_name = root.attrib.pop("data-dome-name", None)
+    domed = [end for end in _OUTS if f"dome_{end}_height_mm" in values]
+    if dome_name is not None and (
+        not dome_name.strip() or hold != "vise" or len(domed) != 1
+    ):
+        raise CadError(
+            "turned-shaft: data-dome-name is a non-blank name, on a vise hold"
+            " of a part domed at one end"
+        )
+    face_label = root.attrib.pop("data-face-label", None)
+    if face_label is not None and (
+        not all(line.strip() for line in face_label.split("|"))
+        or hold not in ("bar", "blank", "regrip")
+        or "face" not in work
+    ):
+        raise CadError(
+            "turned-shaft: data-face-label is non-blank lines split at |, on a"
+            " lathe hold that faces"
+        )
+    x0_label = None if blank_label else end_label or f"{x0} end"
     wrap = root.attrib.pop("data-wrap", "none")
     if wrap not in ("none", "shim") or (
         wrap == "shim" and hold not in ("bar", "blank")
@@ -380,6 +421,17 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         raise CadError("turned-shaft: parts are parted off in a bar hold")
     if hold == "blank" and "end_stickout_mm" not in values:
         raise CadError("turned-shaft: a blank hold needs process.end_stickout_in")
+    if "dome-chamfer" in work and (
+        "dome_chamfer_in" not in parameters
+        # The loader checks the leg against a formed dome only.
+        or f"dome_{out}_form_radius_mm" not in values
+        or "dome" in work
+        or f"dome-{out}" in done
+    ):
+        raise CadError(
+            "turned-shaft: dome-chamfer roughs a formed dome's out-end corner by"
+            " process.dome_chamfer_in, before the dome is cut"
+        )
     if "steps" in work and not ("dome" in work and "dome_steps" in parameters):
         raise CadError("turned-shaft: steps label a dome with process.dome_steps")
     tool = root.attrib.pop("data-dome-tool", "form")
@@ -416,6 +468,8 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
                 x0,
                 None if milled is None else milled.split(),
                 milled_before,
+                end_label,
+                dome_name,
             )
         return _inspect(
             groups,
@@ -433,12 +487,27 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     if hold == "blank" and done and piece != "offcut":
         named = end_label or f"{out} end"
         title = f"Turned round, the {named} out, seen from the operator's side"
+    if "dome" in work and tool == "ball-turner":
+        # The turner swings level about its pivot: the picture is from
+        # above, the turned part's outline the same from either side.
+        title = title.replace("the operator's side", "above")
     _title(groups, 20, 24, title)
     made = done | (work & {"turn", "groove", "thread"})
     if "dome" in work:
         made.add(f"dome-{out}")
     return _lathe(
-        groups, values, parameters, hold, out, work, made, grip, wrap, tool, piece
+        groups,
+        values,
+        parameters,
+        hold,
+        out,
+        work,
+        made,
+        grip,
+        wrap,
+        tool,
+        piece,
+        face_label,
     )
 
 
@@ -448,6 +517,7 @@ def _ball_turner(
     view: _View,
     prefix: str,
     below: list[tuple[float, float, list[str]]],
+    largest: float,
 ) -> None:
     """A radius (ball) turner seen from above: its pivot on the axis one
     radius behind the apex (Z0), the bit from the pivot to its tip where it
@@ -493,6 +563,28 @@ def _ball_turner(
         (tip[0] - nx, tip[1] - ny),
         (start[0] - nx, start[1] - ny),
     ]
+    if start == pivot:
+        # Schematic: the turntable about the pivot and its handle, swung
+        # away from the bit.
+        ux, uy = -dx / norm, -dy / norm
+        # Clipped to stay inside the window and under the part's top, clear
+        # of the chuck and the callouts above.
+        reach = 70.0
+        if ux < 0:
+            reach = min(reach, (pivot[0] - view.x0) / -ux)
+        if uy < 0:
+            reach = min(reach, (pivot[1] - (view.up(largest) - 10)) / -uy)
+        hx, hy = pivot[0] + ux * reach, pivot[1] + uy * reach
+        groups["cutter"] += [
+            _el(
+                "path",
+                d=f"M{pivot[0] - uy * 4:.2f} {pivot[1] + ux * 4:.2f}"
+                f"L{hx - uy * 4:.2f} {hy + ux * 4:.2f}"
+                f"L{hx + uy * 4:.2f} {hy - ux * 4:.2f}"
+                f"L{pivot[0] + uy * 4:.2f} {pivot[1] - ux * 4:.2f}Z",
+            ),
+            _el("circle", cx=f"{pivot[0]:.2f}", cy=_AXIS, r=16),
+        ]
     groups["cutter"].append(_el("path", d="M" + "L".join(_pt(*p) for p in bit) + "Z"))
     if start == pivot:
         groups["cutter"].append(_el("circle", cx=f"{pivot[0]:.2f}", cy=_AXIS, r=3.5))
@@ -502,7 +594,7 @@ def _ball_turner(
             tip[0],
             tip[1],
             [
-                "ball turner, from above:",
+                "ball turner (schematic):",
                 f"R{{{{cad.{prefix}_form_radius_in:.3dot}}}} about a pivot on the axis,",
                 *height,
                 f"swept 0–{{{{cad.{prefix}_form_sweep_deg:.0f}}}}° from the apex",
@@ -523,6 +615,7 @@ def _lathe(
     wrap: str,
     tool: str,
     piece: str,
+    face_label: str | None = None,
 ) -> Layout:
     length = _cad(values, "length_mm")
     names = _diameters(values)
@@ -549,7 +642,7 @@ def _lathe(
                     "turned-shaft: process.centre_stub_in must lie inside"
                     " process.face_allowance_in"
                 )
-            if work & {"dome", "thread"}:
+            if work & {"dome", "dome-chamfer", "thread"}:
                 raise CadError(
                     "turned-shaft: a centre stub holds the tailstock and the out"
                     " end: no dome or thread in its setup"
@@ -714,7 +807,18 @@ def _lathe(
     )
     other = "far" if out == "datum" else "datum"
     to_length = hold == "regrip" or f"face-{other}" in made
-    _labels(values, view, work, z_of, out, above, below, to_length, stub=stub)
+    _labels(
+        values,
+        view,
+        work,
+        z_of,
+        out,
+        above,
+        below,
+        to_length,
+        stub=stub,
+        face_label=face_label,
+    )
     # A ball turner or form tool cuts the dome itself: no turning tool for
     # it (a stepped dome is turned with the turning tool).
     turning = {"face", "turn", "groove", "chamfer"}
@@ -734,9 +838,51 @@ def _lathe(
             groups["arrow"].append(_line(x + 28, bottom + 38, x + 28, bottom + 10))
         else:
             groups["arrow"].append(_line(x + 48, bottom + 20, x + 24, bottom + 20))
+    if "dome-chamfer" in work:
+        # The corner roughed off at 45° before the dome is swept: the
+        # turning tool on the compound, its edge on the chamfer, fed in at
+        # 45°.
+        leg = _param(parameters, "dome_chamfer_in") * 25.4
+        radius = _radius(values, names[-1 if out == "far" else 0], made)
+        x0, run = view.x(0), leg * scale
+        for edge, inner in (
+            (view.up(radius), view.up(radius - leg)),
+            (view.down(radius), view.down(radius - leg)),
+        ):
+            groups["part-removed"].append(
+                _el(
+                    "path",
+                    d=f"M{_pt(x0, edge)}L{_pt(x0 - run, edge)}L{_pt(x0, inner)}Z",
+                )
+            )
+        xm, ym = x0 - run / 2, (view.down(radius) + view.down(radius - leg)) / 2
+        u = math.sqrt(0.5)
+        # Its cutting edge along the chamfer (up and out), the shank
+        # standing off down and out.
+        tool_pts = [
+            (xm - 9 * u, ym + 9 * u),
+            (xm + 9 * u, ym - 9 * u),
+            (xm + 9 * u + 44 * u, ym - 9 * u + 44 * u),
+            (xm - 9 * u + 44 * u, ym + 9 * u + 44 * u),
+        ]
+        groups["cutter"].append(
+            _el("path", d="M" + "L".join(_pt(*p) for p in tool_pts) + "Z")
+        )
+        groups["arrow"].append(
+            _line(
+                xm + 50 * u + 12, ym + 50 * u - 12, xm + 22 * u + 12, ym + 22 * u - 12
+            )
+        )
+        below.append(
+            (
+                xm + 30 * u,
+                ym + 30 * u,
+                ["rough the corner,", "{{process.dome_chamfer_in:.3dot}} × 45°"],
+            )
+        )
     prefix = f"dome_{out}"
     if "dome" in work and tool == "ball-turner":
-        _ball_turner(groups, values, view, prefix, below)
+        _ball_turner(groups, values, view, prefix, below, largest)
     elif "dome" in work and f"{prefix}_form_radius_mm" in values:
         # The form tool, its concave face standing off the dome it cuts.
         apex = 0.0 if out == "datum" else length
@@ -914,6 +1060,7 @@ def _labels(
     below: list,
     to_length: bool,
     stub: float = 0.0,
+    face_label: str | None = None,
 ) -> None:
     length = values["length_mm"]
     if "face" in work:
@@ -921,13 +1068,18 @@ def _labels(
         text = (
             ["face the bar end", "for the stub"] if stub else ["face the end", "to Z0"]
         )
-        if to_length:
-            band = (
-                _band("faced_length")
-                if "faced_length_min_in" in values
-                else _length_text(values)
-            )
-            text = ["face to length", band]
+        if to_length and "faced_length_min_in" in values:
+            text = ["face to length", _band("faced_length")]
+        elif to_length and "length_min_in" in values:
+            text = ["face to length", _band("length")]
+        elif to_length:
+            # The drawing gives the length only as a REF: no size to face
+            # to, so none printed; the operation states what it faces to.
+            text = ["face the end", "square"]
+        if face_label is not None:
+            # The plan's own words, its lines split at "|": a face cut to a
+            # size the drawing does not give (read per part).
+            text = [line.strip() for line in face_label.split("|")]
         below.append(
             (view.x(stub) + 1, view.down(values.get("stock_dia_mm", 0) / 2 or 1), text)
         )
@@ -1078,7 +1230,7 @@ def _inspect(
     made: set,
     as_left: bool,
     x0: str,
-    x0_label: str,
+    x0_label: str | None,
     names: dict | None = None,
 ) -> Layout:
     """The part as it leaves, its ``data-x0`` end (the end lengths are read
@@ -1100,10 +1252,11 @@ def _inspect(
     groups["centre-line"].append(_line(left - 30, _AXIS, right + 30, _AXIS))
     largest = max(r for _, r in top_profile)
     top, bottom = view.up(largest), view.down(largest)
-    groups["datum"].append(_line(left, top - 10, left, bottom + 10))
-    if len(_bound(x0_label)) * CHAR > left - 6:
-        raise CadError("turned-shaft: data-end-label runs off the picture")
-    _datum_label(groups, left - 6, bottom + 24, x0_label, "end")
+    if x0_label is not None:
+        groups["datum"].append(_line(left, top - 10, left, bottom + 10))
+        if len(_bound(x0_label)) * CHAR > left - 6:
+            raise CadError("turned-shaft: data-end-label runs off the picture")
+        _datum_label(groups, left - 6, bottom + 24, x0_label, "end")
     # Seen across the flats' normal (drawn up): a hole along the line of
     # sight is a circle.
     flats = _names(values, "flat_", "_across_mm")
@@ -1282,6 +1435,8 @@ def _vise(
     x0: str,
     milled: list | None = None,
     milled_before: set | None = None,
+    x0_label: str | None = None,
+    dome_name: str | None = None,
 ) -> Layout:
     """Top view in the vise, flats up; an end view of the hold at the right.
     ``milled`` the flats this setup cuts (default every flat),
@@ -1349,7 +1504,10 @@ def _vise(
     end = view.x(0.0 if x0 == "datum" else length)
     groups["datum"].append(_line(end, top - 24, end, bottom + 24))
     # Left of its line, clear of the flats' leaders.
-    _datum_label(groups, end - 4, top - 28, f"X0 {x0} end", "end")
+    named = f"X0 {x0_label or f'{x0} end'}"
+    if x0_label is not None and len(_bound(named)) * CHAR > end - 4:
+        raise CadError("turned-shaft: data-end-label runs off the picture")
+    _datum_label(groups, end - 4, top - 28, named, "end")
     # The flats' stations, each from the end its drawing states.
     origins = {
         "datum_end": 0.0,
@@ -1357,11 +1515,14 @@ def _vise(
         "datum_root": values.get("dome_datum_root_z_mm", 0.0),
         "far_root": values.get("dome_far_root_z_mm", length),
     }
+    # The plan's names: data-end-label the X0 end's, data-dome-name the
+    # dome's (one name for a part domed at one end).
     names = {
         "datum_end": "datum end",
         "far_end": "far end",
-        "datum_root": "datum dome's root",
-        "far_root": "far dome's root",
+        f"{x0}_end": x0_label or f"{x0} end",
+        "datum_root": f"{dome_name or 'datum dome'}'s root",
+        "far_root": f"{dome_name or 'far dome'}'s root",
     }
     runs = []
     for f in flats:

@@ -15,7 +15,10 @@ for the F drill), the tap at its thread's major diameter (``cad.thread_major_mm`
 in the middle of its reach band, the spring tap guide at
 ``process.tap_guide_dia_mm`` with its ``process.tap_guide_point_dia_mm`` point
 (``prechips.tool_shapes``); square ends drawn round, shanks broken off. Jaws,
-parallels and the tap's wrench are schematic symbols.
+parallels and the tap's wrench are schematic symbols; the tap's shank is
+broken between the end and the wrench (its length is not on record). Each
+tool's feed is arrowed. Bottom end up, the blank stands at
+``process.upright_top_max_mm`` when given (the top not yet faced).
 """
 
 from __future__ import annotations
@@ -116,6 +119,11 @@ def _upright(
 ) -> Layout:
     af = _cad(values, "af_mm") * _S
     tall = _cad(values, "block_height_mm") * _S
+    if end == "bottom" and "upright_top_max_mm" in parameters:
+        # Bottom end up, the top not faced yet: the blank stands at its
+        # height once this end is faced (process.upright_top_max_mm over
+        # the parallels).
+        tall = _param(parameters, "upright_top_max_mm") * _S
     thick = _param(parameters, "parallel_thickness_mm") * _S
     rise = _param(parameters, "parallel_height_mm") * _S
     jaw = _param(parameters, "vise_jaw_height_mm") * _S
@@ -151,6 +159,9 @@ def _upright(
         groups["cutter"].append(
             _tool(centre, drill, tip, top - reach, _DRILL_POINT_DEG, broken=True)
         )
+        # Fed down, arrowed beside its shank.
+        x = centre + drill / 2 + 12
+        groups["arrow"].append(_line(x, top - reach + 8, x, top - 12))
     items = [
         (
             left + thick / 2,
@@ -172,6 +183,9 @@ def _upright(
         major = _cad(values, "thread_major_mm") * _S
         tip = top + sum(_band_mm(values, f"{hole}_tap_reach")) / 2 * _S
         groups["cutter"] += _tap_stack(centre, major, tip, top, 140.0, parameters, _S)
+        # Fed down by hand, arrowed beside the tap.
+        x = centre + major / 2 + 16
+        groups["arrow"].append(_line(x, top - _WRENCH_GAP + 12, x, top - 6))
         text = [
             "tap by hand until its",
             f"point is {{{{cad.{hole}_tap_reach_min_in:.3dot}}}}–{{{{cad.{hole}_tap_reach_max_in:.3dot}}}} below this end",
@@ -251,6 +265,9 @@ def _cross(groups: Groups, values: dict, parameters: dict) -> Layout:
     groups["cutter"].append(
         _tool(centre, bore, tip, middle - ac / 2 - 46, _DRILL_POINT_DEG, broken=True)
     )
+    # Fed down, arrowed beside its shank (the datum label is at the right).
+    x = centre - bore / 2 - 12
+    groups["arrow"].append(_line(x, middle - ac / 2 - 44, x, middle - ac / 2 - 8))
     groups["centre-line"].append(_line(centre, middle - ac / 2 - 60, centre, bed + 6))
     _datum_label(
         groups, centre + bore / 2 + 6, middle - ac / 2 - 30, "Y0: hex axis", "start"

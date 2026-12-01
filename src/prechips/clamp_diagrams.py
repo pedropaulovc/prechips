@@ -28,8 +28,9 @@ the bore, at the depth it is bored at and at its mating face with the ears'
 drill exits.
 
 The vise holds are seen along the jaws from the low X end, the fixed jaw at
-the left, with a plan from above (beside an upright blank, below a lying
-one). A picture shows one moment: both views show the same tool at the same
+the left, with a plan from above beside it (a lying half's plans in the
+right column, each to the scale that fits it), and the inspection's two
+views side by side, so every picture stays short enough to print legibly. A picture shows one moment: both views show the same tool at the same
 place, so a setup that faces, then drills, then taps draws the end mill in
 its ``face`` picture and the drill or tap in that operation's own picture.
 ``data-stop`` draws the work stop's rod against the near side (an upright
@@ -58,6 +59,7 @@ wrench and the 1-2-3 block's length are schematic.
 from __future__ import annotations
 
 import math
+import re
 from contextlib import contextmanager
 from xml.etree import ElementTree
 
@@ -120,6 +122,12 @@ _JAW = 40.0  # schematic jaw body, px
 _S = 6.0  # px per mm
 _REMOVED = 7.0  # px: the layer a face takes off, schematic
 _ROD_OUT = 130.0  # px: the work stop's rod drawn out from its tip
+# A lying half's picture in two columns, so it stays short enough to print
+# legibly: the view along the jaws left of _SPLIT, the plan(s) from above
+# right of it, each plan to its own scale (at most _S) to fit its column.
+_SPLIT = 390.0
+_PLAN_ROD = 60.0  # px: the rod drawn out from its tip in a plan column
+_PLAN_JAW_TEXT = 100.0  # px: the two-line jaw label beside a plan
 
 
 def _saw(groups: Groups, parameters: dict) -> Layout:
@@ -216,13 +224,20 @@ def _shown_pass(parameters: dict, across: float) -> tuple[float, float, int, int
     return insides[index], step, index, count
 
 
-def _rod(groups: Groups, tip: float, outward: int, cy: float, width: float) -> None:
+def _rod(
+    groups: Groups,
+    tip: float,
+    outward: int,
+    cy: float,
+    width: float,
+    out: float = _ROD_OUT,
+) -> None:
     """The work stop's rod from above, its diameter ``width`` to scale, on
     the line ``cy``: its tip at ``tip`` (its square end, drawn round, touching
     there), reaching in from its post beside the vise on the ``outward`` side
     (-1 left, +1 right); drawn out to a break line, the post not drawn
     (where it stands on the table is not on record)."""
-    end = tip + outward * _ROD_OUT
+    end = tip + outward * out
     low, high = cy - width / 2, cy + width / 2
     shoulder = tip + outward * _ROUND_RISE * width
     rise = _ROUND_RISE * width
@@ -241,14 +256,24 @@ def _rod(groups: Groups, tip: float, outward: int, cy: float, width: float) -> N
     groups["centre-line"].append(_line(tip - outward * 6, cy, end, cy))
 
 
-def _stop_label(groups: Groups, x: float, y: float, face: str) -> float:
+def _stop_label(
+    groups: Groups, x: float, y: float, face: str, narrow: bool = False
+) -> float:
     """The work stop named once, in the first picture that draws it: what the
-    rod is and when it is set. Returns the bottom of the text."""
+    rod is and when it is set; ``narrow`` in shorter lines, for a plan
+    column. Returns the bottom of the text."""
     lines = [
         "work stop: Ø{{process.stop_rod_dia_mm:in.3dot}} rod from its post",
         "beside the vise; drawn back for the",
         f"touch-offs, then set on {face}",
     ]
+    if narrow:
+        lines = [
+            "work stop: Ø{{process.stop_rod_dia_mm:in.3dot}} rod",
+            "from its post beside the vise;",
+            "drawn back for the touch-offs,",
+            f"then set on {face}",
+        ]
     for index, line in enumerate(lines):
         _label(groups, x, y + 16 * index, line, "start")
     return y + 16 * (len(lines) - 1)
@@ -343,11 +368,16 @@ def _qualify_since(groups: Groups, marks: dict[str, int], part: str) -> None:
     """Bind the ``{{cad.KEY}}`` and ``{{process.KEY}}`` tokens drawn since
     ``marks`` to the family's ``part``, whichever part the picture is drawn
     for."""
+    # A token another half's drawing already bound (drawn nested inside
+    # this one) keeps its part.
+    parts = "|".join(re.escape(name) for name in _family.get() or {})
+    plain = re.compile(
+        r"\{\{(cad|process)\." + (rf"(?!(?:{parts})\.)" if parts else "")
+    )
     for items, index in _since(groups, marks):
         tag, attrs, text = items[index]
         if text and "{{" in text:
-            for namespace in ("cad", "process"):
-                text = text.replace(f"{{{{{namespace}.", f"{{{{{namespace}.{part}.")
+            text = plain.sub(lambda m: f"{{{{{m[1]}.{part}.", text)
             items[index] = (tag, attrs, text)
 
 
@@ -360,10 +390,13 @@ def _half(
     end: str | None,
     stop: str | None,
     which: str | None = None,
+    then=None,
 ) -> Layout:
     """One half in the vise, seen along the jaws (from the low X end, the
     fixed jaw at the left), with a plan from above; ``which`` names the half
-    under the plan's heading when a picture draws both."""
+    under the plan's heading when a picture draws both, and ``then`` draws
+    the other half's plan under it, from the first plan's bottom, returning
+    its own."""
     if work not in _HALF[up]:
         raise CadError(
             f"clamp-half: with data-up {up!r}, data-work must be one of "
@@ -524,10 +557,21 @@ def _half(
                 )
             text = _ear_text(values, drill=True)
         items.append((middle - hole / 2, top + tall * s / 2, text))
-    low = _callouts(groups, items, cut + 24, above=False)
     if up == "end":
+        low = _callouts(groups, items, cut + 24, above=False)
         return _finish(groups, max(low, _upright_plan(groups, parameters, stop)))
-    return _plan(groups, values, parameters, up, work, across, low, mirror, stop, which)
+    plan = _plan(
+        groups, values, parameters, up, work, across, 30.0, mirror, stop, which
+    )
+    if then is not None:
+        plan = then(plan)
+    # The view's labels under it, in its own column; too wide for that, they
+    # go under the plans as well, across the page.
+    try:
+        low = _callouts(groups, items, cut + 24, above=False, span=(10.0, _SPLIT - 10))
+    except CadError:
+        low = _callouts(groups, items, max(cut + 24, plan + 10), above=False)
+    return _finish(groups, max(low, plan))
 
 
 def _upright_plan(groups: Groups, parameters: dict, stop: str | None) -> float:
@@ -560,6 +604,13 @@ def _upright_plan(groups: Groups, parameters: dict, stop: str | None) -> float:
     return bottom
 
 
+def _plan_scale(width_mm: float) -> float:
+    """A plan column's px per mm: the column holds the rod (near side), the
+    part, and the jaw label and the ears' height (the other end)."""
+    room = 720.0 - 10 - (_SPLIT + 10) - _PLAN_ROD - 26 - _PLAN_JAW_TEXT
+    return min(_S, room / width_mm)
+
+
 def _plan(
     groups: Groups,
     values: dict,
@@ -571,19 +622,20 @@ def _plan(
     mirror: bool,
     stop: str | None,
     which: str | None = None,
-) -> Layout:
-    """From above: the width along the jaws, the near side at the left, or at
+) -> float:
+    """From above, in the picture's right column from ``low``: the width
+    along the jaws, the near side at the left, or at
     the right when ``mirror``, the stations measured from it; the work stop's
     rod on the near side when ``stop``. ``which`` names the half under the
-    heading when a picture draws both."""
+    heading when a picture draws both. Returns the view's bottom."""
     heading = f"From above, {which}:" if which else "From above:"
-    _label(groups, 40, low + 34, heading, "start", **{"class": "title"})
-    s = 6.0
-    # Mirrored, the jaw label sits left of the part: room for it on the page.
-    x0 = 210.0 if mirror else 150.0
+    column = _SPLIT + 10
+    _label(groups, column, low + 34, heading, "start", **{"class": "title"})
+    s = _plan_scale(_cad(values, "width_mm"))
     wide = _cad(values, "width_mm") * s
+    x0 = column + (26 + _PLAN_JAW_TEXT if mirror else _PLAN_ROD)
     deep = across * s
-    y0 = low + 110
+    y0 = low + 142
     # The near side's x on the page, and the page x of a station from it.
     near = x0 + wide if mirror else x0
     step = -s if mirror else s
@@ -596,20 +648,19 @@ def _plan(
         _rect(x0 - 20, y0 + deep, wide + 40, 18),
     ]
     groups["part-kept"].append(_rect(x0, y0, wide, deep))
-    _datum_label(
-        groups,
-        near + (6 if mirror else -6),
-        y0 - 26,
-        "X0: near side",
-        "start" if mirror else "end",
-    )
-    groups["datum"].append(_line(near, y0 - 22, near, y0 + deep + 22))
+    # At the top of the near line, above the stations' dimensions, reading
+    # into the column over the part.
+    _datum_label(groups, near, y0 - 92, "X0: near side", "end" if mirror else "start")
+    groups["datum"].append(_line(near, y0 - 86, near, y0 + deep + 22))
     bottom = y0 + deep + 40
     if stop is not None:
         rod = _param(parameters, "stop_rod_dia_mm") * s
-        _rod(groups, near, 1 if mirror else -1, y0 + deep / 2, rod)
+        _rod(groups, near, 1 if mirror else -1, y0 + deep / 2, rod, _PLAN_ROD)
         if stop == "rod-labelled":
-            bottom = _stop_label(groups, x0, y0 + deep + 40, "the N end") + 14
+            bottom = (
+                _stop_label(groups, column, y0 + deep + 40, "the N end", narrow=True)
+                + 14
+            )
     if work in ("tap", "drill"):
         # The tap (its thread's major diameter) or the drill (the hole's) in
         # the near hole, where the program goes first.
@@ -628,13 +679,15 @@ def _plan(
     # The jaw label goes at the end away from the near side.
     other = x0 if mirror else x0 + wide
     if up in ("mating", "outside"):
-        _label(
-            groups,
-            other + (-26 if mirror else 26),
-            y0 - 4,
-            "fixed jaw: BOTTOM face",
-            "end" if mirror else "start",
-        )
+        # Above the ears' height dimension beside that end.
+        for index, line in enumerate(("fixed jaw:", "BOTTOM face")):
+            _label(
+                groups,
+                other + (-26 if mirror else 26),
+                y0 - 36 + 16 * index,
+                line,
+                "end" if mirror else "start",
+            )
     if work == "face-off":
         bore = at("bore_location_mm")
         radius = _cad(values, "bore_dia_in") * 25.4 * s / 2
@@ -649,7 +702,7 @@ def _plan(
             y0,
             "{{cad.width_min_in:.2dot}}–{{cad.width_max_in:.2dot}}",
         )
-        return _finish(groups, bottom)
+        return bottom
     hole = _cad(values, "ear_dia_in") * 25.4 * s
     ear_y = y0 + _cad(values, "ear_height_mm") * s
     first, second = at("ear_near_x_mm"), at("ear_far_x_mm")
@@ -668,7 +721,7 @@ def _plan(
         witness=(other, second),
         place=DimText.ALONG_LEFT if mirror else DimText.RIGHT,
     )
-    return _finish(groups, bottom)
+    return bottom
 
 
 # The drawing gives the bore as a reference size with a sliding fit on the
@@ -681,11 +734,13 @@ _BORE_FIT = [
 
 
 def _inspect(groups: Groups, values: dict, bored: bool) -> Layout:
-    """The half down its bore axis, then at its outside face; before the bore
-    (``bored`` false), at the depth it is bored at and at its mating face,
-    where the ears' drill exits are."""
-    s = 7.0
-    x0, y0 = 150.0, 100.0
+    """The half down its bore axis, and beside it at its outside face; before
+    the bore (``bored`` false), at the depth it is bored at and at its mating
+    face, where the ears' drill exits are. Side by side, to a scale that
+    fits the two in the page width, so the picture stays short enough to
+    print legibly."""
+    s = min(7.0, 150.0 / _cad(values, "width_mm"))
+    x0, y0 = 110.0, 100.0
     wide = _cad(values, "width_mm") * s
     depth = "depth" if bored else "bore_axis_depth"
     deep = _cad(values, f"{depth}_mm") * s
@@ -771,8 +826,9 @@ def _inspect(groups: Groups, values: dict, bored: bool) -> Layout:
             )
         )
     # At the outside face, or before the bore at the mating face (up): the
-    # height and the ears' height.
-    top = face + 70
+    # height and the ears' height, in the right column.
+    dx = 340.0
+    x0, bore, top = x0 + dx, bore + dx, y0
     tall = _cad(values, "height_mm") * s
     groups["part-kept"].append(_rect(x0, top, wide, tall))
     _label(
@@ -817,13 +873,15 @@ def _inspect(groups: Groups, values: dict, bored: bool) -> Layout:
             text,
         )
     )
-    return _finish(groups, _callouts(groups, items, top + tall + 20, above=False))
+    low = max(face + gap, top + tall) + 20
+    return _finish(groups, _callouts(groups, items, low, above=False))
 
 
 def _pair(groups: Groups, values: dict, parameters: dict) -> Layout:
     """From above: the back on the fixed jaw, the front on a block between
-    its screw heads, the bore on the split line; parallels underneath."""
-    s = 6.0
+    its screw heads, the bore on the split line; parallels underneath.
+    Drawn at 4.5 px/mm, short enough to print legibly."""
+    s = 4.5
     x0, y0 = 170.0, 110.0
     wide = _cad(values, "width_mm") * s
     split = y0 + _cad(values, "pair_back_depth_mm") * s
@@ -1048,22 +1106,26 @@ def _clamp_half(values: dict, parameters: dict, root: ElementTree.Element) -> La
         # from above, where they differ: the front, then the back below it,
         # each text bound to its own half.
         (front_id, front, front_p), (back_id, back, back_p) = _both_halves()
+
+        def back_plan(low: float) -> float:
+            with _drawing(groups, back_id):
+                return _plan(
+                    groups,
+                    back,
+                    back_p,
+                    up,
+                    work,
+                    _cad(back, "height_mm"),
+                    low - 20,
+                    (back.get("half") == "front") == (up == "outside"),
+                    "rod" if stop else None,
+                    "a back",
+                )
+
         with _drawing(groups, front_id):
-            view, _ = _half(groups, front, front_p, up, work, end, stop, "a front")
-        with _drawing(groups, back_id):
-            layout = _plan(
-                groups,
-                back,
-                back_p,
-                up,
-                work,
-                _cad(back, "height_mm"),
-                view["height"] - 40,
-                (back.get("half") == "front") == (up == "outside"),
-                "rod" if stop else None,
-                "a back",
+            return _half(
+                groups, front, front_p, up, work, end, stop, "a front", back_plan
             )
-        return layout
     return _half(groups, values, parameters, up, work, end, stop)
 
 

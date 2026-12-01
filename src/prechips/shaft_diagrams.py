@@ -185,8 +185,10 @@ def _callouts(
     *,
     above: bool,
     gap: float = 16.0,
+    span: tuple[float, float] = (10.0, WIDTH - 10),
 ) -> float:
-    """Place ``(anchor_x, anchor_y, lines)`` labels on one row with leaders.
+    """Place ``(anchor_x, anchor_y, lines)`` labels on one row with leaders,
+    within the page columns ``span`` (the whole width by default).
 
     Labels keep anchor order, so leaders never cross, and spread apart so text
     never overlaps; leaders steepen as labels move away from their anchors.
@@ -200,16 +202,16 @@ def _callouts(
         max(len(_bound(line)) for line in lines) * CHAR + 12 for *_, lines in items
     ]
     centres: list[float] = []
-    edge = 10.0
+    edge = span[0]
     for (x, _, _), width in zip(items, widths):
         centres.append(max(x, edge + width / 2))
         edge = centres[-1] + width / 2
-    edge = WIDTH - 10
+    edge = span[1]
     for index in reversed(range(len(items))):
         centres[index] = min(centres[index], edge - widths[index] / 2)
         edge = centres[index] - widths[index] / 2
     # A tolerance so labels that exactly fill the width are not refused.
-    if edge < 10 - 1e-9:
+    if edge < span[0] - 1e-9:
         raise CadError("diagram labels do not fit across the printed width")
     offset = max(abs(centre - x) for (x, _, _), centre in zip(items, centres))
     gap = max(gap, min(80.0, offset / 3))
