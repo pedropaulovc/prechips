@@ -1716,7 +1716,7 @@ def test_the_knurl_dish_countersink_and_wrench_draw_their_tools():
     (ax, ay), (px, _) = arrow(wide), arrow(plain)
     y = next(y for x, y in dots(wide) if abs(ax - 20 - x) < 0.01)
     assert (y + ay - 10) / 2 == pytest.approx(_AXIS) and ax > px
-    centre = re.search(r'class="centre-line"[^>]*>(.*?)</g>', wide, re.DOTALL)[1]
+    centre = _cutters(wide, "centre-line")
     assert float(re.search(r'x2="([\d.]+)"', centre)[1]) > ax
     # Refused under what it cuts, and on a part with no countersink, in any
     # setup (validated on loading, not by the picture).
@@ -1741,24 +1741,30 @@ def test_the_knurl_dish_countersink_and_wrench_draw_their_tools():
 
 
 def test_a_centre_drill_to_scale_keeps_the_centre_line_and_callouts_past_it():
-    # A #8 combined drill (Ø.750 body) on the plug: the centre line runs past
-    # its broken end, the callouts below start under its arrow.
-    drill = {
+    # A #8 combined drill (Ø.750 body) on the cup from Ø.4375 bar, drawn
+    # near full scale: the centre line runs past the drill's broken end and
+    # the page reaches below its feed arrow.
+    params = {
+        "stock_dia_in": 0.4375,
+        "face_allowance_in": 0.02,
+        "part_kerf_in": 0.0625,
         "centre_drill_body_in": 0.75,
         "centre_drill_pilot_in": 0.3125,
         "centre_spot_dia_in": 0.33,
     }
-    params = BAR | drill
-    cad = load_turned_bush(PLUG, params, "turned-plug")
+    cad = load_turned_bush(CUP, params, "turned-cup")
     svg = render_cad_svg(
-        _svg(hold="bar", out="datum", work="face centre"), cad, params
+        _svg(hold="bar", out="datum", work="centre", done="face"), cad, params
     ).decode()
-    arrows = re.findall(r'<line x1="([\d.]+)" y1="([\d.]+)"', _cutters(svg, "arrow"))
-    centre = re.search(r'class="centre-line"[^>]*>(.*?)</g>', svg, re.DOTALL)[1]
-    end = float(re.search(r'x2="([\d.]+)"', centre)[1])
-    assert all(end > float(x) for x, _ in arrows)
+    drill = max(
+        float(x)
+        for x in re.findall(r"[MLHV ]?([\d.]+) [\d.]+", _cutters(svg, "cutter"))
+    )
+    end = float(re.search(r'x2="([\d.]+)"', _cutters(svg, "centre-line"))[1])
+    assert end > drill
+    arrow = float(re.search(r'y1="([\d.]+)"', _cutters(svg, "arrow"))[1])
     height = float(re.search(r'height="([\d.]+)"', svg)[1])
-    assert all(float(y) < height for _, y in arrows)
+    assert arrow + 10 <= height
 
 
 def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):

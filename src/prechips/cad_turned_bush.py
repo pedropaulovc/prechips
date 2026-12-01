@@ -912,9 +912,10 @@ def _csk_body(parameters: dict, values: dict) -> None:
     if not values["countersinks"]:
         raise CadError("process.csk_body_dia_in: the part has no countersink")
     body = _positive(parameters["csk_body_dia_in"], "process.csk_body_dia_in") * 25.4
-    cut = values.get(
-        "csk_dia_mm",
-        max(values[f"{name}_dia_max_mm"] for name in values["countersinks"]),
+    cut = (
+        values["csk_dia_mm"]
+        if "csk_dia_mm" in values
+        else max(values[f"{name}_dia_max_mm"] for name in values["countersinks"])
     )
     if body < cut - _TOLERANCE:
         raise CadError(
