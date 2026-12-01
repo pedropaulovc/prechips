@@ -1273,20 +1273,29 @@ def _setup(
         # The parting blade and its feed arrow (6 past the blade's
         # tailstock-side face, on the parting line) under the label's place.
         blade_in_way = "part" in work and page.x(beyond) + 10 > datum_x - 4 - 3 * CHAR
-        if hold == "regrip" and jaw_end > datum_x - 4 - 3 * CHAR or blade_in_way:
+        jaws_in_way = hold != "mandrel" and jaw_end > datum_x - 4 - 3 * CHAR
+        if jaws_in_way or blade_in_way:
             # Jaws or the blade reaching under the label's place: it goes on
-            # the tailstock side of the line, past a regrip's jaws, the
-            # blade's feed arrow on a part thinner than the label's gap, and
-            # the turning tool and its feed arrow when it would sit on them
-            # (up at +28 when facing, else along to +50).
+            # the tailstock side of the line, past the jaws and the blade's
+            # feed arrow on a part thinner than the label's gap, then past
+            # any tool it would sit on: the turning tool and its feed arrow
+            # at the out end (up at +28 when facing, else along to +50), the
+            # plunge tool on the shoulder and its arrow (+26).
             x = datum_x + 6
-            if hold == "regrip":
+            if hold != "mandrel":
                 x = max(x, jaw_end + 4)
             if "part" in work:
                 x = max(x, page.x(beyond) + 14)
+            tools = []
+            if "plunge" in work:
+                plunge_x = page.x(values["shoulder_mm"])
+                tools.append((plunge_x - 2, plunge_x + 32))
             tool = 30 if "face" in work else 50 if work & {"turn", "chamfer"} else 0
-            if tool and x + 3 * CHAR > page.x_out - 2 and x < page.x_out + tool + 6:
-                x = page.x_out + tool + 6
+            if tool:
+                tools.append((page.x_out - 2, page.x_out + tool + 6))
+            for lo, hi in sorted(tools):
+                if x + 3 * CHAR > lo and x < hi:
+                    x = hi
             _datum_label(groups, x, low + 24, "Z0", "start")
         else:
             _datum_label(groups, datum_x - 4, low + 24, "Z0", "end")

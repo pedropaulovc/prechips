@@ -1624,6 +1624,11 @@ def test_further_tools_draw_alone_from_the_plans_numbers():
         _svg(hold="regrip", out="far", grip="outer", work="plunge"), plug, BAR
     ).decode()
     assert "sharp-nose tool, flank on the shoulder:" in svg
+    # The jaws reach the shoulder: Z0, past them, clears the plunge tool and
+    # its arrow too.
+    label = float(re.search(r'<text x="([\d.]+)"[^>]*class="datum-label">Z0', svg)[1])
+    tool = re.search(r'd="M([\d.]+) [\d.]+V', _cutters(svg))
+    assert label >= float(tool[1]) + 32
 
 
 def test_data_turn_names_what_was_turned_or_is_still_to_turn():
@@ -1865,9 +1870,24 @@ def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):
         load_turned_bush(shim, wide, "turned-spacer"),
         wide,
     ).decode()
-    datum = float(re.search(r'x1="([\d.]+)"', _cutters(part, "datum"))[1])
+    # Faced on Ø1.25 bar, the shim's datum line close to the jaws: Z0 goes
+    # past their fronts, not onto the lower jaw.
+    faced = render_cad_svg(
+        _svg(hold="bar", out="datum", work="face"),
+        load_turned_bush(shim, wide, "turned-spacer"),
+        wide,
+    ).decode()
+    jaw = max(
+        float(x) + float(w)
+        for x, w in re.findall(
+            r'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', _cutters(faced, "clamp")
+        )
+    )
+    assert label_at(faced) >= jaw + 4
+    assert 'text-anchor="start" class="datum-label"' in faced
+    shim_datum = float(re.search(r'x1="([\d.]+)"', _cutters(part, "datum"))[1])
     arrow = float(re.search(r'<line x1="([\d.]+)"', _cutters(part, "arrow"))[1])
-    assert datum < arrow and arrow + 8 <= label_at(part)
+    assert shim_datum < arrow and arrow + 8 <= label_at(part)
     # Turned and parted in one picture: past the turning tool's feed arrow,
     # run along to 50 past the out end.
     turned = render_cad_svg(
