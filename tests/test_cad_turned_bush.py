@@ -10,6 +10,7 @@ import pytest
 from prechips.cad import CadError
 from prechips.cad_diagrams import render_cad_svg
 from prechips.cad_turned_bush import load_turned_bush
+from prechips.shaft_diagrams import CHAR
 from prechips.traveler import _turning_step_html
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -496,6 +497,46 @@ def test_a_band_with_a_fit_prints_both():
     # The cup's through hole is drilled: labelled a hole, not a bore.
     assert "hole</text>" in picture
     assert "bore</text>" not in picture
+
+
+def test_inspect_dimensions_take_a_tier_each_clear_of_extension_lines():
+    # The knob: flange, head and length, shortest nearest the part.
+    params = KNOB_BAR | {"regrip_allowance_in": 0.02, "regrip_grip_in": 0.2}
+    cad = load_turned_bush(KNOB, params, "turned-knob")
+    picture = render_cad_svg(_svg(hold="inspect"), cad, params).decode()
+    dims = re.search(r'class="dims"[^>]*>(.*?)</g>', picture, re.DOTALL)[1]
+    rows = [
+        (float(x0), float(x1), float(y))
+        for x0, y, x1 in re.findall(
+            r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="\2" marker', dims
+        )
+    ]
+    # Each tier farther out spans farther: its extension line passes the
+    # nearer tiers past their far ends.
+    rows.sort(key=lambda row: -row[2])
+    assert [x1 for _, x1, _ in rows] == sorted(x1 for _, x1, _ in rows)
+    labels = re.findall(
+        r'<text x="([\d.]+)" y="([\d.]+)"( text-anchor="(?:end|middle)")?>'
+        r"((?:length|shoulder|to) [^<]*)</text>",
+        picture,
+    )
+    # The dimension labels: those on a tier's row.
+    labels = [
+        label
+        for label in labels
+        if any(abs(float(label[1]) - y) <= 6 for _, _, y in rows)
+    ]
+    assert len(labels) == len(rows)
+    extensions = [x1 for _, x1, _ in rows]
+    for x, _, anchor, text in labels:
+        width = len(text) * CHAR
+        x = float(x)
+        left, right = {
+            ' text-anchor="end"': (x - width, x),
+            ' text-anchor="middle"': (x - width / 2, x + width / 2),
+            "": (x, x + width),
+        }[anchor]
+        assert not any(left < e < right for e in extensions), text
 
 
 def test_a_drilled_bore_off_the_thousandth_prints_four_places(tmp_path):

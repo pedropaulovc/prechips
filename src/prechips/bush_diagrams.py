@@ -1432,34 +1432,48 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     _datum_label(groups, datum - 6, low + 24, datum_label, "end")
     top = page.up(largest)
 
-    def dimension(x1: float, y: float, text: str) -> None:
-        # A label wider than its span would sit across the extension lines:
-        # it goes past the span's far end instead.
-        beside = len(_bound(text)) * CHAR + 8 > x1 - datum
-        _dimension(groups, datum, x1, y, top - 2, text, beside=beside)
-
-    dimension(page.x(length), top - 18, _length_text(values, largest))
-    # The nearest shoulder sits nearest the part, so the extension lines of
-    # the farther ones run clear of the nearer dimensions.
+    # One tier per dimension, the shortest span nearest the part and the
+    # length outermost: each extension line rises past the nearer dimensions'
+    # far ends, clear of their lines.
     shoulders = sorted(
         values.get("shoulders", []),
         key=lambda name: values[f"{name}_mm"],
     )
-    for index, name in enumerate(shoulders):
+    tiers = []
+    for name in shoulders:
         # A named shoulder's dimension runs from the datum end to that face.
         word = (
             "shoulder"
             if name == "shoulder"
             else f"to {name.removeprefix('shoulder_').replace('_', ' ')} face"
         )
-        y = top - 44 - 26 * index
-        if y < 34:
-            raise CadError("turned-bush: the shoulder dimensions run off the top")
-        dimension(
-            page.x(values[f"{name}_mm"]),
-            y,
-            f"{word} {{{{cad.{name}_min_in:.3dot}}}}–{{{{cad.{name}_max_in:.3dot}}}}",
+        tiers.append(
+            (
+                page.x(values[f"{name}_mm"]),
+                f"{word} {{{{cad.{name}_min_in:.3dot}}}}–{{{{cad.{name}_max_in:.3dot}}}}",
+            )
         )
+    tiers.append((page.x(length), _length_text(values, largest)))
+    if top - 18 - 26 * (len(tiers) - 1) < 34:
+        raise CadError("turned-bush: the shoulder dimensions run off the top")
+    for index, (x1, text) in enumerate(tiers):
+        width = len(_bound(text)) * CHAR
+        placing = {}
+        # A label wider than its span would sit across the extension lines:
+        # past the span's far end when no farther dimension's extension line
+        # runs there, else before the datum end (CHAR is a conservative mean
+        # glyph width: a label it measures at the datum's own x still ends 6
+        # short of the line, on the page).
+        if width + 8 > x1 - datum:
+            if all(not x1 + 2 <= x <= x1 + 10 + width for x, _ in tiers[index + 1 :]):
+                placing = {"beside": True}
+            elif width <= datum:
+                placing = {"before": True}
+            else:
+                raise CadError(
+                    f"turned-bush: no room for the dimension {_bound(text)!r}"
+                )
+        _dimension(groups, datum, x1, top - 18 - 26 * index, top - 2, text, **placing)
     items = []
     for name, z0, z1, radius in segments:
         a, b = page.span(z0, z1)
