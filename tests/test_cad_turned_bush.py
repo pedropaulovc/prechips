@@ -498,6 +498,24 @@ def test_a_band_with_a_fit_prints_both():
     assert "bore</text>" not in picture
 
 
+def test_a_drilled_bore_off_the_thousandth_prints_four_places(tmp_path):
+    # A #30 drill, Ø.1285 +.004/0: .1285–.1325, never rounded to .129–.133.
+    source = tmp_path / "cad.toml"
+    text = CUP.read_text(encoding="utf-8")
+    old = '"dia" = [4.0894, 4.191]\n"nominal_dia" = 4.0894'
+    assert text.count(old) == 1
+    source.write_text(
+        text.replace(old, '"dia" = [3.2639, 3.3655]\n"nominal_dia" = 3.2639'),
+        encoding="utf-8",
+    )
+    cad = load_turned_bush(source, {}, "turned-cup")
+    picture = render_cad_svg(_svg(hold="inspect"), cad, {}).decode()
+    assert "Ø.1285–.1325" in picture and "Ø.129–.133" not in picture
+    # A band whole at .001 keeps three places.
+    plain = load_turned_bush(CUP, {}, "turned-cup")
+    assert "Ø.161–.165" in render_cad_svg(_svg(hold="inspect"), plain, {}).decode()
+
+
 def test_an_inspect_dimension_too_narrow_for_its_label_prints_it_beside():
     def labels(source: Path, part: str) -> dict[str, str]:
         cad = load_turned_bush(source, {}, part)
@@ -570,6 +588,10 @@ def test_an_unseated_regrip_sets_z0_on_its_out_end_and_inspect_names_its_datum()
     # callout says so; Z0 moves from the end in the jaws to the faced end.
     assert body_right(floating) == pytest.approx(body_right(seated) - 14.0)
     assert b"nothing behind the part" in floating
+    # Its DRO preset from a measured length: the face is cut to Z0, not read
+    # to a length; a regrip faced to length still says so.
+    assert b"face to Z0" in floating and b"face to Z0" not in seated
+    assert b"face to</text>" in seated
     assert b"nothing behind the part" not in seated
     assert datum_x(floating) > datum_x(seated)
     inspect = render_cad_svg(_svg(hold="inspect", datum="head-end face"), cad, params)

@@ -106,7 +106,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from xml.etree import ElementTree
 
-from prechips.bush_diagrams import _AXIS, _JAW, _SHIM, _chuck, _supplied
+from prechips.bush_diagrams import _AXIS, _JAW, _SHIM, _chuck, _places, _supplied
 from prechips.cad import CadError
 from prechips.cad_diagrams import Element, Layout, _bound, _cad, _el, _line, _rect
 from prechips.jig_diagrams import _datum_label, _finish, _groups, _label, _param, _title
@@ -215,8 +215,9 @@ def _thread_length(values: dict, made: set) -> str:
 def _groove_dia(values: dict, groove: str) -> str:
     """A groove's printed Ø: its band, or its single MAX limit."""
     if f"{groove}_dia_max_mm" in values:
-        return f"Ø{{{{cad.{groove}_dia_max_in:.3dot}}}} max"
-    return f"Ø{_band(f'{groove}_dia')}"
+        places = _places(values, f"{groove}_dia")
+        return f"Ø{{{{cad.{groove}_dia_max_in:.{places}dot}}}} max"
+    return f"Ø{_band(f'{groove}_dia', _places(values, f'{groove}_dia'))}"
 
 
 def _chamfer_leg(values: dict, name: str) -> str:

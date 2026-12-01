@@ -13,7 +13,7 @@ names how the work is held:
   parting) on its out end to face; it may turn what stands out of the
   jaws, never a diameter inside them, and then marks Z0 on its out end;
   ``data-z0="out"`` marks Z0 there without turning (a DRO set from a
-  measured length), and ``data-seat="none"`` draws the chuck body clear of
+  measured length; its facing callout then reads "face to Z0"), and ``data-seat="none"`` draws the chuck body clear of
   the part's end, nothing behind it (default ``chuck``: seated on the body);
   unseated, the grip reaches the part's chuck-side end or only smaller
   diameters stand behind it, inside the jaws' bore;
@@ -225,11 +225,24 @@ def _chamfer_leg(values: dict, name: str) -> str:
     return f"{{{{cad.{name}_leg_max_in:.3dot}}}} max"
 
 
+def _places(values: dict, key: str) -> int:
+    """The places a diameter band ``key`` prints at: four on a band under
+    .002 in wide (a reamed or ground fit) or when either limit is not a
+    whole .001 in (a drill's "Ø.1285 +.004/0" prints .1285–.1325, never
+    rounded), else three."""
+    ends = [
+        values[f"{key}_{end}_in"]
+        for end in ("min", "max")
+        if f"{key}_{end}_in" in values
+    ]
+    if len(ends) == 2 and ends[1] - ends[0] < 0.002:
+        return 4
+    return 4 if any(abs(x * 1000 - round(x * 1000)) > 1e-6 for x in ends) else 3
+
+
 def _bore_band(values: dict) -> str:
-    """``min–max`` tokens of the bore's band: four places on a band under
-    .002 in wide (a reamed fit), as the turned diameters print."""
-    spread = values["bore_dia_max_in"] - values["bore_dia_min_in"]
-    return _band("bore_dia", 4 if spread < 0.002 else 3)
+    """``min–max`` tokens of the bore's band, at ``_places``."""
+    return _band("bore_dia", _places(values, "bore_dia"))
 
 
 def _ream_size(values: dict) -> str:
@@ -253,8 +266,7 @@ def _size(values: dict, name: str) -> list[str]:
         return [f"Ø{{{{cad.{name}_ref_in:.4dot}}}}", "bar as bought"]
     fit = [f"{_band(f'{name}_clearance', 4)} under its mate"]
     if f"{name}_dia_min_in" in values:
-        spread = values[f"{name}_dia_max_in"] - values[f"{name}_dia_min_in"]
-        band = [f"Ø{_band(f'{name}_dia', 4 if spread < 0.002 else 3)}"]
+        band = [f"Ø{_band(f'{name}_dia', _places(values, f'{name}_dia'))}"]
         if values.get(f"{name}_as_supplied"):
             # Left as supplied: the drawing's band, and the bar the plan
             # names (checked inside that band when the plan loaded), both to
@@ -603,6 +615,9 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     chamfer_names = root.attrib.pop("data-chamfers", None)
     seat = root.attrib.pop("data-seat", None)
     z0 = root.attrib.pop("data-z0", None)
+    # data-z0="out": the DRO preset from a measured length, so the face is cut
+    # to Z0, not read to a length.
+    preset = z0 == "out"
     datum_label = root.attrib.pop("data-datum", None)
     outer = "outer"
     if member is not None:
@@ -792,6 +807,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         z0,
         done,
         tap_hold,
+        preset=preset,
     )
 
 
@@ -812,6 +828,8 @@ def _setup(
     z0_at: str,
     done: set,
     tap_hold: str,
+    *,
+    preset: bool = False,
 ) -> Layout:
     length = _cad(values, "length_mm")
     segments = _segments(values, outer)
@@ -1186,7 +1204,7 @@ def _setup(
                 # Turned to its knurl blank; the knurl raises it into its band.
                 lines = [f"Ø{{{{cad.{name}_knurl_blank_in:.3dot}}}} blank"]
                 if "knurl" in work:
-                    band = _band(f"{name}_dia", 3)
+                    band = _band(f"{name}_dia", _places(values, f"{name}_dia"))
                     lines = [
                         f"Ø{{{{cad.{name}_knurl_blank_in:.3dot}}}},",
                         "knurl to",
@@ -1209,7 +1227,9 @@ def _setup(
         below.append((*_recess_anchor(page, values), _recess_lines()))
     text = []
     if "face" in work:
-        if hold == "regrip":
+        if hold == "regrip" and preset:
+            text = ["face to Z0"]
+        elif hold == "regrip":
             text = ["face to", _length_text(values, largest)]
         elif out == "datum":
             text = ["face the end", "to Z0"]
