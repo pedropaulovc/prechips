@@ -53,13 +53,16 @@ chucked piece a trial offcut (caption and jaw label), faced by
 ``process.trial_face_in`` when given, e.g. the offcut a
 radius turner is set on; the default ``blank`` names the sawn blank.
 
-Every tool drawn has its feed arrowed (the ball turner its sweep); a
+Every tool drawn has its feed arrowed (the ball turner its sweep); the
+turning tool is a symbol, its callout "turning tool (schematic)", with the
+facing text and "cross-slide in" (the arrow toward the axis) when it faces; a
 ball turner sweeping the dome draws no turning tool for it, so a picture
 with ``data-work="dome"`` shows that one tool. The vise draws its end mill
 at one moment in both views: on the first flat from above, its pass
 arrowed, and over the flat in the end view, whose parallel is broken off.
 
-Lathe holds are side elevations, chuck at the left, ``data-out`` (``datum``
+Lathe holds are seen from above (the operator at the bottom, so the
+cross-slide feeds in up the page), chuck at the left, ``data-out`` (``datum``
 or ``far``) the part's end toward the tailstock. ``data-work`` lists what the
 setup does: ``face``, ``turn``, ``dome`` (the out end's), ``dome-chamfer``
 (the domed out end's corner roughed off at 45°, ``process.dome_chamfer_in``
@@ -137,12 +140,16 @@ _WORK = (
 _DONE = ("turn", "groove", "thread", "dome-datum", "dome-far", "face-datum", "face-far")
 _TITLES = {
     "saw": "Sawing the blank, seen from the side",
-    "bar": "Bar in the chuck, seen from the operator's side",
-    "blank": "Sawn blank in the chuck, seen from the operator's side",
-    "regrip": "Part turned round in the chuck, seen from the operator's side",
+    "bar": "Bar in the chuck, seen from above",
+    "blank": "Sawn blank in the chuck, seen from above",
+    "regrip": "Part turned round in the chuck, seen from above",
     "vise": "In the vise, flats up, seen from above",
     "inspect": "Finished part, seen from the side",
 }
+# What the turning tool symbol cuts, and its callout's head (two lines, to
+# keep the callout row narrow).
+_TURNING = ("face", "turn", "groove", "chamfer")
+_TOOL_HEAD = ("turning tool", "(schematic)")
 _X0 = 110.0  # page x of the window's chuck-side end
 _HELD = 10.0  # mm of work drawn in the jaws
 _ARC = 12  # points per dome meridian
@@ -483,14 +490,10 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         )
     title = _TITLES[hold]
     if piece == "offcut":
-        title = "Trial offcut in the chuck, seen from the operator's side"
+        title = "Trial offcut in the chuck, seen from above"
     if hold == "blank" and done and piece != "offcut":
         named = end_label or f"{out} end"
-        title = f"Turned round, the {named} out, seen from the operator's side"
-    if "dome" in work and tool == "ball-turner":
-        # The turner swings level about its pivot: the picture is from
-        # above, the turned part's outline the same from either side.
-        title = title.replace("the operator's side", "above")
+        title = f"Turned round, the {named} out, seen from above"
     _title(groups, 20, 24, title)
     made = done | (work & {"turn", "groove", "thread"})
     if "dome" in work:
@@ -807,6 +810,13 @@ def _lathe(
     )
     other = "far" if out == "datum" else "datum"
     to_length = hold == "regrip" or f"face-{other}" in made
+    # A ball turner or form tool cuts the dome itself: no turning tool for
+    # it (a stepped dome is turned with the turning tool).
+    turning = set(_TURNING)
+    form = f"dome_{out}_form_radius_mm" in values and "steps" not in work
+    if tool != "ball-turner" and not form:
+        turning.add("dome")
+    x = view.x(0 if hold == "blank" else bar_end) + 4
     _labels(
         values,
         view,
@@ -818,19 +828,15 @@ def _lathe(
         to_length,
         stub=stub,
         face_label=face_label,
+        tool_at=(x + 9, bottom + 30) if work & turning else None,
+        turning=turning,
     )
-    # A ball turner or form tool cuts the dome itself: no turning tool for
-    # it (a stepped dome is turned with the turning tool).
-    turning = {"face", "turn", "groove", "chamfer"}
-    form = f"dome_{out}_form_radius_mm" in values and "steps" not in work
-    if tool != "ball-turner" and not form:
-        turning.add("dome")
     if work & turning:
         # The turning tool beside the out end, past the stick-out's witness
         # (a blank's at Z0, under its faced end: the end of the cut), clear
-        # of the labels, its feed arrowed: in across the face when facing,
-        # else toward the chuck.
-        x = view.x(0 if hold == "blank" else bar_end) + 4
+        # of the labels, its feed arrowed: in across the face when facing
+        # (the cross-slide fed in, toward the axis), else toward the chuck.
+        # A symbol, not to scale: its callout says so.
         groups["cutter"].append(
             _el("path", d=f"M{x:.2f} {bottom + 6:.2f}l18 5v28h-18z")
         )
@@ -877,7 +883,12 @@ def _lathe(
             (
                 xm + 30 * u,
                 ym + 30 * u,
-                ["rough the corner,", "{{process.dome_chamfer_in:.3dot}} × 45°"],
+                [
+                    _TOOL_HEAD[0],
+                    f"{_TOOL_HEAD[1]}:",
+                    "rough the corner,",
+                    "{{process.dome_chamfer_in:.3dot}} × 45°",
+                ],
             )
         )
     prefix = f"dome_{out}"
@@ -926,20 +937,21 @@ def _lathe(
         radius = values[f"{values['thread_on']}_dia_mm"] / 2
         lines = ["{{cad.thread_designation}}", f"{_band('thread_length', 3)} long"]
         if values["thread_process"] == "single_point":
-            # A 60° threading bit on the thread's top, from the cross slide.
+            # A 60° threading bit from the cross slide, on the operator's
+            # side (below the axis, seen from above).
             a = view.x(z_of(values["thread_z0_mm"]))
             b = view.x(z_of(values["thread_z1_mm"]))
-            x, y = (a + b) / 2, view.up(radius)
+            x, y = (a + b) / 2, view.down(radius)
             groups["cutter"].append(
                 _el(
                     "path",
-                    d=f"M{_pt(x, y)}L{_pt(x + 7, y - 12)}V{y - 40:.2f}"
-                    f"H{x - 7:.2f}V{y - 12:.2f}Z",
+                    d=f"M{_pt(x, y)}L{_pt(x + 7, y + 12)}V{y + 40:.2f}"
+                    f"H{x - 7:.2f}V{y + 12:.2f}Z",
                 )
             )
             # Fed along the thread toward the chuck.
-            groups["arrow"].append(_line(x + 34, y - 26, x + 12, y - 26))
-            above.append((x, y - 40, ["single-point threading bit:", *lines]))
+            groups["arrow"].append(_line(x + 34, y + 26, x + 12, y + 26))
+            below.append((x, y + 40, ["single-point threading bit:", *lines]))
         else:
             x = view.x(face) + 40
             # The die (no size on record, schematic) and its holder from the
@@ -1061,7 +1073,12 @@ def _labels(
     to_length: bool,
     stub: float = 0.0,
     face_label: str | None = None,
+    tool_at: tuple[float, float] | None = None,
+    turning: set | None = None,
 ) -> None:
+    """The cuts' callouts; ``tool_at`` where the schematic turning tool's
+    callout lands, when the picture draws it: the facing text goes there,
+    naming the cross-slide feed the arrow shows."""
     length = values["length_mm"]
     if "face" in work:
         # With a centre stub the faced end stands the stub beyond Z0.
@@ -1080,9 +1097,16 @@ def _labels(
             # The plan's own words, its lines split at "|": a face cut to a
             # size the drawing does not give (read per part).
             text = [line.strip() for line in face_label.split("|")]
+        # Facing always draws the turning tool: the text goes on it.
+        assert tool_at is not None
         below.append(
-            (view.x(stub) + 1, view.down(values.get("stock_dia_mm", 0) / 2 or 1), text)
+            (*tool_at, [_TOOL_HEAD[0], f"{_TOOL_HEAD[1]}:", *text, "cross-slide in"])
         )
+    elif tool_at is not None:
+        # A groove alone is plunged with the same symbol, its tool a
+        # grooving one.
+        name = "grooving tool" if work & turning == {"groove"} else _TOOL_HEAD[0]
+        below.append((*tool_at, [name, _TOOL_HEAD[1]]))
     if "turn" in work:
         for name in _diameters(values):
             if values.get(f"{name}_stock") or values.get(f"{name}_as_supplied"):

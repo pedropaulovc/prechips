@@ -851,7 +851,7 @@ A picture template (`data-cad-template`) draws the part from the CAD values and 
 - `data-end-label=""` on a turned-shaft inspection leaves the x0 end unmarked. On a vise hold, `data-end-label` names the X0 end and `data-dome-name="crown"` names the dome ("from the crown's root").
 - `data-face-label="face to the body|+ 2 × the trial crown"` (turned-shaft lathe holds) replaces the face callout with the plan's words, lines split at `|`.
 - hex-block: bottom end up, `process.upright_top_max_mm` stands the blank at its faced height.
-- Shims, soft jaws and straps in an authored picture are `class="clamp"`, keyed "vise jaw, work holder". The sheet's one picture key lists every role its pictures draw.
+- Shims, soft jaws and straps in an authored picture are `class="clamp"`, keyed "vise jaw, work holder". Enamel, paint or a blackening film is `class="coating"`, keyed "enamel, paint, coating". Dashed outlines (hidden or behind) are `class="hidden"`. The sheet's one picture key lists every role its pictures draw.
 
 ## Development
 

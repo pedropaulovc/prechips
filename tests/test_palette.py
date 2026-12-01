@@ -138,3 +138,14 @@ def test_every_hobby_picture_names_a_real_font(hobby_pictures):
         family = ElementTree.fromstring(base64.b64decode(picture)).get("font-family")
         primary = (family or "").split(",")[0].strip().strip("'\"").strip().lower()
         assert primary not in {"", *GENERIC_FAMILIES, *CSS_WIDE_KEYWORDS}, family
+
+
+def test_a_coating_is_painted_and_keyed():
+    root = ElementTree.fromstring(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<rect class="coating" x="0" y="0" width="4" height="4"/></svg>'
+    )
+    assert paint(root) == {"coating"}
+    assert root.find("{http://www.w3.org/2000/svg}rect").get("fill") == "#111"
+    entries = [entry for entry in LEGEND if entry[0] == "coating"]
+    assert "enamel, paint, coating" in legend_svg(entries).decode("utf-8")
