@@ -121,6 +121,9 @@ ROLES: dict[str, dict[str, str]] = {
         "stroke-width": "0.6",
     },
     "holes": {"fill": "#fff", "stroke": "#111", "stroke-width": "1.2"},
+    # Enamel, paint or a blackening film: over the part and into its holes
+    # and grooves.
+    "coating": {"fill": "#111", "stroke": "none"},
     "hidden": {
         "fill": "none",
         "stroke": "#555",
@@ -193,6 +196,7 @@ LEGEND = (
     ("fixture-vise", "vise or chuck body"),
     ("fixture-plate", "fixture plate, fence"),
     ("bond", "tape, bond"),
+    ("coating", "enamel, paint, coating"),
     ("fixture-support", "1-2-3, parallel, jack, stop"),
     ("clamp", "vise jaw, work holder"),
     ("stop-rod", "work stop rod"),
