@@ -1151,6 +1151,7 @@ def load_plan(path: Path) -> LoadedPlan:
                         "feed",
                         "feed_mm_rev",
                         "chip_load_mm_per_tooth",
+                        *speeds.THREAD_FIELDS,
                     }
                     & shared.keys()
                 ):
