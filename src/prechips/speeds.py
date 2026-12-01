@@ -9,18 +9,31 @@ the top of the range below when it falls in a gap between spindle ranges.
 A machine may name how each spindle range is selected (``rpm_range_settings``)
 and the feeds its gearbox gives (``feed_chart``, or ``feed_chart_fallback``
 while the chart is not recorded); an operation fed per revolution then prints
-the selection to make, never a feed the machine cannot give.
+the selection to make, never a feed the machine cannot give. A lathe's
+``thread_chart`` likewise gives the selection for a threading setting's lead
+(``thread_tpi`` or ``thread_pitch_mm``), which must be one of its rows.
 """
 
-from math import ceil, floor, isfinite, pi
+from math import ceil, floor, isclose, isfinite, pi
 
 from prechips import shop
 from prechips.checks import CheckError
 
 # Shared-setting fields beyond the literal ``rpm`` and ``feed``.
 SETTING_FIELDS = frozenset(
-    {"sfm", "feed_mm_rev", "chip_load_mm_per_tooth", "flutes", "feed_unit"}
+    {
+        "sfm",
+        "feed_mm_rev",
+        "chip_load_mm_per_tooth",
+        "flutes",
+        "feed_unit",
+        "thread_tpi",
+        "thread_pitch_mm",
+    }
 )
+
+# A threading setting's lead fields, each with its thread_chart row key.
+THREAD_FIELDS = {"thread_tpi": "tpi", "thread_pitch_mm": "pitch_mm"}
 
 
 def _positive(value: object, where: str) -> float:
@@ -136,6 +149,35 @@ def chip_load_feed(shared: dict, rpm: float) -> tuple[str, float]:
     return f"{millimetres} mm/min", float(millimetres)
 
 
+def thread_feed(shared: dict, where: str, op_where: str, machine: dict | None) -> str:
+    """The feed text a threading setting prints: its lead and the selection
+    the machine's ``thread_chart`` gives for it, then any authored feed text.
+
+    The lead must be a chart row; a thread is never cut at a nearby lead.
+    """
+    ((field, lead),) = [item for item in THREAD_FIELDS.items() if item[0] in shared]
+    size = _positive(shared[field], f"{where}.{field}")
+    label = f"{size:g} TPI" if lead == "tpi" else f"{size:g} mm pitch"
+    if machine is None:
+        raise CheckError(f"{op_where}: {where}.{field} requires setup machine_ref")
+    if "thread_chart" not in machine:
+        raise CheckError(
+            f"{op_where}: {where}.{field} requires the setup machine's thread_chart"
+        )
+    rows = [
+        row
+        for row in machine["thread_chart"]
+        if row["lead"] == lead and isclose(row[lead], size)
+    ]
+    if not rows:
+        raise CheckError(
+            f"{op_where}: {where}.{field} {size:g} is not a row of "
+            f"{machine['where']}.thread_chart"
+        )
+    text = f"{label}: {rows[0]['setting']}"
+    return f"{text}; {shared['feed']}" if "feed" in shared else text
+
+
 def setting_values(
     shared: dict,
     where: str,
@@ -149,8 +191,8 @@ def setting_values(
     Literal values pass through. ``sfm`` needs the operation's
     ``cut_diameter_mm`` and the setup's machine; per-tooth feeds use the
     operation's resolved rpm; a per-revolution feed reads the machine's feed
-    chart (:func:`per_rev_feed`). Values the operation authors are not
-    calculated.
+    chart (:func:`per_rev_feed`) and a thread lead its thread chart
+    (:func:`thread_feed`). Values the operation authors are not calculated.
     """
     if "rpm" in shared and "sfm" in shared:
         raise CheckError(f"{where}: declare rpm or sfm, not both")
@@ -159,6 +201,14 @@ def setting_values(
         raise CheckError(f"{where}: declare only one of {', '.join(sorted(feeds))}")
     chip_load = "chip_load_mm_per_tooth" in shared
     per_rev = "feed_mm_rev" in shared
+    leads = THREAD_FIELDS.keys() & shared.keys()
+    if len(leads) > 1:
+        raise CheckError(f"{where}: declare only one of {', '.join(sorted(leads))}")
+    if leads and (per_rev or chip_load):
+        raise CheckError(
+            f"{where}.{min(leads)}: a thread's lead is its feed; "
+            "no feed_mm_rev or chip_load_mm_per_tooth beside it"
+        )
     if "flutes" in shared and not chip_load:
         raise CheckError(f"{where}.flutes: requires chip_load_mm_per_tooth")
     if "feed_unit" in shared and not (chip_load or per_rev):
@@ -188,7 +238,7 @@ def setting_values(
     machine = None
     if machine_ref is not None and (
         ("sfm" in shared and "rpm" not in operation)
-        or (per_rev and "feed" not in operation)
+        or ((per_rev or leads) and "feed" not in operation)
     ):
         machine = shop.record(
             shop_data, "machines", machine_ref, f"{op_where}.machine_ref"
@@ -210,6 +260,8 @@ def setting_values(
         values["feed"] = shared["feed"]
     if per_rev and "feed" not in operation:
         values["feed"] = per_rev_feed(shared, where, operation, op_where, machine)
+    if leads and "feed" not in operation:
+        values["feed"] = thread_feed(shared, where, op_where, machine)
     if chip_load and "feed" not in operation:
         if rpm is None:
             raise CheckError(

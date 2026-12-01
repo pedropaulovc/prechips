@@ -117,6 +117,40 @@ def _feed_chart(value: object, where: str) -> list[dict]:
     return rows
 
 
+# A thread chart row's lead: threads per inch, or a metric pitch.
+THREAD_LEADS = ("tpi", "pitch_mm")
+
+
+def _thread_chart(value: object, where: str) -> list[dict]:
+    """Rows of a lathe's thread chart: one lead, threads per inch or a metric
+    pitch, and the selection that cuts it, in the operator's words."""
+    if not isinstance(value, list) or not value:
+        raise CheckError(f"{where}: expected a nonempty array of threads")
+    rows = []
+    for index, row in enumerate(value, 1):
+        row_where = f"{where}[{index}]"
+        leads = row.keys() - {"setting"} if isinstance(row, dict) else set()
+        if (
+            not isinstance(row, dict)
+            or "setting" not in row
+            or len(leads) != 1
+            or not leads <= set(THREAD_LEADS)
+        ):
+            raise CheckError(f"{row_where}: expected tpi or pitch_mm, and setting")
+        (lead,) = leads
+        size = _positive(row[lead], f"{row_where}.{lead}")
+        if any(other["lead"] == lead and isclose(other[lead], size) for other in rows):
+            raise CheckError(f"{row_where}: a second row at {lead} {size:g}")
+        rows.append(
+            {
+                "lead": lead,
+                lead: size,
+                "setting": _text(row["setting"], f"{row_where}.setting"),
+            }
+        )
+    return rows
+
+
 def _choice(*choices: str):
     def validate(value: object, where: str) -> str:
         if value not in choices:
@@ -141,6 +175,7 @@ _RECORDS = {
         "rpm_range_settings": _texts,
         "feed_chart": _feed_chart,
         "feed_chart_fallback": _text,
+        "thread_chart": _thread_chart,
         "travel_mm": _axes,
         "spindle_to_table_mm": _pair,
         "swing_over_bed_mm": _positive,
@@ -200,7 +235,7 @@ def record(shop: dict, section: str, key: object, where: str) -> dict:
         raise CheckError(
             f"{name}.rpm_range_settings: expected one per rpm_ranges entry"
         )
-    charted = {"feed_chart", "feed_chart_fallback"} & result.keys()
+    charted = {"feed_chart", "feed_chart_fallback", "thread_chart"} & result.keys()
     if charted and result.get("kind") != "lathe":
         raise CheckError(f'{name}.{min(charted)}: requires kind = "lathe"')
     result["where"] = name

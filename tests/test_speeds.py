@@ -283,3 +283,60 @@ def test_hand_fed_operation_authors_its_feed_on_a_charted_machine(tmp_path):
     )
     plan, _ = prepare(tmp_path, text, CHART)
     assert operation(plan)["feed"] == "compound handwheel"
+
+
+THREADS = SHOP.replace(
+    'kind = "lathe"\n',
+    'kind = "lathe"\n'
+    "thread_chart = [\n"
+    '  { tpi = 20, setting = "gears 3, knob A, feed/thread knob to thread" },\n'
+    '  { pitch_mm = 1.25, setting = "gears 7, knob A" },\n'
+    "]\n",
+).replace(
+    "sfm = 110\nfeed_mm_rev = 0.05\n",
+    'rpm = 70\nthread_tpi = 20\nfeed = "compound at 29°"\n',
+)
+
+
+def test_thread_chart_selection(tmp_path):
+    plan, _ = prepare(tmp_path, PLAN, THREADS)
+    assert operation(plan)["feed"] == (
+        "20 TPI: gears 3, knob A, feed/thread knob to thread; compound at 29°"
+    )
+    metric = THREADS.replace("thread_tpi = 20", "thread_pitch_mm = 1.25")
+    plan, _ = prepare(tmp_path, PLAN, metric)
+    assert operation(plan)["feed"] == "1.25 mm pitch: gears 7, knob A; compound at 29°"
+
+
+@pytest.mark.parametrize(
+    ("shop_text", "message"),
+    [
+        (
+            THREADS.replace("thread_tpi = 20", "thread_tpi = 18"),
+            "thread_tpi 18 is not a row of shop.machines.lathe.thread_chart",
+        ),
+        (
+            SHOP.replace(
+                "sfm = 110\nfeed_mm_rev = 0.05\n", "rpm = 70\nthread_tpi = 20\n"
+            ),
+            "thread_tpi requires the setup machine's thread_chart",
+        ),
+        (
+            THREADS.replace('feed = "compound at 29°"', "feed_mm_rev = 0.05"),
+            "thread_tpi: a thread's lead is its feed",
+        ),
+        (
+            THREADS.replace("{ pitch_mm = 1.25,", "{ tpi = 20,"),
+            "a second row at tpi 20",
+        ),
+        (
+            THREADS.replace('kind = "lathe"', 'kind = "mill"'),
+            'thread_chart: requires kind = "lathe"',
+        ),
+    ],
+)
+def test_thread_chart_refusals(tmp_path, capsys, shop_text, message):
+    code, err, out = run(tmp_path, capsys, PLAN, shop_text)
+    assert code == 2
+    assert message in err
+    assert not out.exists()
