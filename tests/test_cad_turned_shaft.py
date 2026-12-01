@@ -1244,3 +1244,9 @@ def test_a_plan_names_the_face_cut_and_the_vise_holds_ends():
             render_cad_svg(_svg(**attrs), cad, BLANK)
     with pytest.raises(CadError, match="data-dome-name"):
         render_cad_svg(_svg(hold="inspect", **{"dome-name": "crown"}), cad, BLANK)
+
+
+def test_the_turning_tool_is_called_out_as_a_schematic_fed_by_the_cross_slide():
+    cad = load_turned_shaft(SHAFT, BLANK, "demo-turned-shaft")
+    svg = render_cad_svg(_svg(hold="blank", work="face"), cad, BLANK).decode()
+    assert "turning tool (schematic):" in svg and "cross-slide in" in svg

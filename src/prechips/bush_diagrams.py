@@ -44,7 +44,9 @@ marked), ``turn`` (the part stands turned, no arriving bar over it),
 ``centre`` (nothing to draw), ``drill``, ``step-drill``, ``ream``,
 ``pocket``, ``bore-holder`` (the pocket at its bored size), ``tap`` and
 ``recess`` (their holes drawn),
-so one operation's picture shows only its own tool; every tool drawn has
+so one operation's picture shows only its own tool; the turning tool is a
+symbol, called out "turning tool (schematic)" with the facing text and
+"cross-slide in" when it faces; every tool drawn has
 its feed arrowed, and the parting blade is drawn at
 ``process.blade_width_in`` when given (else the kerf), its tailstock-side
 face on the parting line;
@@ -1196,6 +1198,7 @@ def _setup(
                 above.append(((a + b) / 2, page.up(radius), lines))
     if "recess" in work:
         below.append((*_recess_anchor(page, values), _recess_lines()))
+    text = []
     if "face" in work:
         if hold == "regrip":
             text = ["face to", _length_text(values, largest)]
@@ -1203,9 +1206,13 @@ def _setup(
             text = ["face the end", "to Z0"]
         else:
             text = ["face the end", "square"]
-        below.append((page.x_out + 1, 2 * _AXIS - top_y, text))
+        text.append("cross-slide in")
     if "turn" in work or "face" in work or "chamfer" in work:
         y = 2 * _AXIS - top_y + 6
+        # A symbol, not to scale: its callout says so, with the facing
+        # cut's text (the arrow up is the cross-slide fed in).
+        head = "turning tool (schematic)" + (":" if text else "")
+        below.append((page.x_out + 9, y + 36, [head, *text]))
         groups["cutter"].append(
             _el("path", d=f"M{page.x_out:.2f} {y:.2f}l18 5v44h-18z")
         )

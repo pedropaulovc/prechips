@@ -53,7 +53,9 @@ chucked piece a trial offcut (caption and jaw label), faced by
 ``process.trial_face_in`` when given, e.g. the offcut a
 radius turner is set on; the default ``blank`` names the sawn blank.
 
-Every tool drawn has its feed arrowed (the ball turner its sweep); a
+Every tool drawn has its feed arrowed (the ball turner its sweep); the
+turning tool is a symbol, its callout "turning tool (schematic)", with the
+facing text and "cross-slide in" (the arrow toward the axis) when it faces; a
 ball turner sweeping the dome draws no turning tool for it, so a picture
 with ``data-work="dome"`` shows that one tool. The vise draws its end mill
 at one moment in both views: on the first flat from above, its pass
@@ -807,6 +809,13 @@ def _lathe(
     )
     other = "far" if out == "datum" else "datum"
     to_length = hold == "regrip" or f"face-{other}" in made
+    # A ball turner or form tool cuts the dome itself: no turning tool for
+    # it (a stepped dome is turned with the turning tool).
+    turning = {"face", "turn", "groove", "chamfer"}
+    form = f"dome_{out}_form_radius_mm" in values and "steps" not in work
+    if tool != "ball-turner" and not form:
+        turning.add("dome")
+    x = view.x(0 if hold == "blank" else bar_end) + 4
     _labels(
         values,
         view,
@@ -818,19 +827,14 @@ def _lathe(
         to_length,
         stub=stub,
         face_label=face_label,
+        tool_at=(x + 9, bottom + 30) if work & turning else None,
     )
-    # A ball turner or form tool cuts the dome itself: no turning tool for
-    # it (a stepped dome is turned with the turning tool).
-    turning = {"face", "turn", "groove", "chamfer"}
-    form = f"dome_{out}_form_radius_mm" in values and "steps" not in work
-    if tool != "ball-turner" and not form:
-        turning.add("dome")
     if work & turning:
         # The turning tool beside the out end, past the stick-out's witness
         # (a blank's at Z0, under its faced end: the end of the cut), clear
-        # of the labels, its feed arrowed: in across the face when facing,
-        # else toward the chuck.
-        x = view.x(0 if hold == "blank" else bar_end) + 4
+        # of the labels, its feed arrowed: in across the face when facing
+        # (the cross-slide fed in, toward the axis), else toward the chuck.
+        # A symbol, not to scale: its callout says so.
         groups["cutter"].append(
             _el("path", d=f"M{x:.2f} {bottom + 6:.2f}l18 5v28h-18z")
         )
@@ -1061,7 +1065,11 @@ def _labels(
     to_length: bool,
     stub: float = 0.0,
     face_label: str | None = None,
+    tool_at: tuple[float, float] | None = None,
 ) -> None:
+    """The cuts' callouts; ``tool_at`` where the schematic turning tool's
+    callout lands, when the picture draws it: the facing text goes there,
+    naming the cross-slide feed the arrow shows."""
     length = values["length_mm"]
     if "face" in work:
         # With a centre stub the faced end stands the stub beyond Z0.
@@ -1080,9 +1088,20 @@ def _labels(
             # The plan's own words, its lines split at "|": a face cut to a
             # size the drawing does not give (read per part).
             text = [line.strip() for line in face_label.split("|")]
-        below.append(
-            (view.x(stub) + 1, view.down(values.get("stock_dia_mm", 0) / 2 or 1), text)
-        )
+        if tool_at is None:
+            below.append(
+                (
+                    view.x(stub) + 1,
+                    view.down(values.get("stock_dia_mm", 0) / 2 or 1),
+                    text,
+                )
+            )
+        else:
+            below.append(
+                (*tool_at, ["turning tool (schematic):", *text, "cross-slide in"])
+            )
+    elif tool_at is not None:
+        below.append((*tool_at, ["turning tool (schematic)"]))
     if "turn" in work:
         for name in _diameters(values):
             if values.get(f"{name}_stock") or values.get(f"{name}_as_supplied"):
