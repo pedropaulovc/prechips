@@ -590,9 +590,8 @@ def _thread(item: dict, name: str, values: dict, start: float, end: float) -> No
         most = _positive(item["thread_incomplete_max"], f"{name}.thread_incomplete_max")
         values["thread_incomplete_max_mm"] = most
         values["thread_incomplete_max_in"] = most / 25.4
-    if "thread_apex_length" in item or "thread_apex_length" in item.get(
-        "requirements", []
-    ):
+    apex = ("thread_apex_length", "thread_apex_length_nominal")
+    if any(key in item for key in apex) or apex[0] in item.get("requirements", []):
         _thread_apex(item, name, values, side, length)
 
 
@@ -608,6 +607,11 @@ def _thread_apex(item: dict, name: str, values: dict, side: str, length: float) 
     band = _limits(item, "thread_apex_length", name, "thread_apex_length", values)
     apex = _nominal(item, "thread_apex_length_nominal", band, name)
     height = values[f"{prefix}_height_mm"]
+    if band[0] <= height:
+        raise CadError(
+            f"{name}.thread_apex_length: the least {band[0]:.4f} mm does not "
+            f"reach past the {side} dome's height {height:.4f}"
+        )
     if abs(apex - (length + height)) > _STATION:
         raise CadError(
             f"{name}.thread_apex_length_nominal: {apex:.4f} mm is not the "

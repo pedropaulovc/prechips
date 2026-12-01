@@ -1285,10 +1285,17 @@ def test_a_thread_may_print_its_length_to_the_dome_apex(tmp_path):
     assert values["thread_length_mm"] == pytest.approx(3.81)
     for svg in (
         _svg(hold="inspect"),
-        _svg(hold="regrip", out="datum", work="thread"),
+        _svg(hold="regrip", out="datum", work="thread", done="dome-datum"),
     ):
         text = render_cad_svg(svg, cad, BAR).decode()
         assert ".157–.173 to the apex" in text and ".140–.160 long" not in text
+    # A picture without the dome yet has no apex to dimension to.
+    for svg in (
+        _svg(hold="inspect", done="turn thread face-datum face-far"),
+        _svg(hold="regrip", out="datum", work="thread"),
+    ):
+        text = render_cad_svg(svg, cad, BAR).decode()
+        assert ".140–.160 long" in text and "apex" not in text
     # Without it the pictures keep the thread's own band.
     plain = load_turned_shaft(PIN, BAR, "demo-turned-pin")
     text = render_cad_svg(_svg(hold="inspect"), plain, BAR).decode()
@@ -1299,6 +1306,27 @@ def test_a_thread_may_print_its_length_to_the_dome_apex(tmp_path):
 def test_a_thread_apex_length_is_refused_off_the_dome_height(tmp_path):
     with pytest.raises(CadError, match="not the thread_length nominal 3.8100 plus"):
         load_turned_shaft(_apex(tmp_path, "4.25"), BAR, "demo-turned-pin")
+    # A least apex length inside the dome's own height.
+    with pytest.raises(CadError, match="does not reach past the datum_end dome"):
+        load_turned_shaft(
+            _apex(
+                tmp_path,
+                "4.2371",
+                '"thread_apex_length" = [4.0, 4.4]',
+                '"thread_apex_length" = [0.4, 4.4]',
+            ),
+            BAR,
+            "demo-turned-pin",
+        )
+    # A nominal without its band.
+    orphan = _edited(
+        tmp_path,
+        PIN,
+        '"thread_incomplete_max" = 1.27',
+        '"thread_incomplete_max" = 1.27\n"thread_apex_length_nominal" = 4.2371',
+    )
+    with pytest.raises(CadError, match="thread_apex_length: missing"):
+        load_turned_shaft(orphan, BAR, "demo-turned-pin")
     # Listed but not printed.
     source = _edited(
         tmp_path,
