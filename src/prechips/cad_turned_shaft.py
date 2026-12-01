@@ -14,7 +14,9 @@ station is a distance from the ``datum_end`` into the part, and ``outer`` and
 - ``far_end`` takes a ``length`` band or ``length_ref``, and optionally a
   ``body_length`` band or ``body_length_ref`` (root to root) and a
   ``supply_length`` band (made uncut, cut to fit at assembly);
-- a diameter may carry an external ``thread`` (at most one);
+- a diameter may carry an external ``thread`` (at most one); run to a domed
+  end, it may also print ``thread_apex_length``, the band to that dome's
+  apex, its nominal ``thread_length``'s plus the dome's height;
 - ``groove``/``groove_*``, ``cross_hole``/``cross_hole_*``, ``flat_*`` and
   ``fillet_*``;
 - further diameters ``step_*`` (a head, a land), each with ``outer``'s
@@ -588,6 +590,36 @@ def _thread(item: dict, name: str, values: dict, start: float, end: float) -> No
         most = _positive(item["thread_incomplete_max"], f"{name}.thread_incomplete_max")
         values["thread_incomplete_max_mm"] = most
         values["thread_incomplete_max_in"] = most / 25.4
+    apex = ("thread_apex_length", "thread_apex_length_nominal")
+    if any(key in item for key in apex) or apex[0] in item.get("requirements", []):
+        _thread_apex(item, name, values, side, length)
+
+
+def _thread_apex(item: dict, name: str, values: dict, side: str, length: float) -> None:
+    """``thread_apex_length``: the thread's printed length run on over its
+    end's dome to the apex. Its nominal must be ``thread_length``'s plus that
+    dome's height."""
+    prefix = _DOMES[side]
+    if f"{prefix}_height_mm" not in values:
+        raise CadError(
+            f"{name}.thread_apex_length: binds only on a thread run to a domed end"
+        )
+    band = _limits(item, "thread_apex_length", name, "thread_apex_length", values)
+    apex = _nominal(item, "thread_apex_length_nominal", band, name)
+    height = values[f"{prefix}_height_mm"]
+    if band[0] <= height:
+        raise CadError(
+            f"{name}.thread_apex_length: the least {band[0]:.4f} mm does not "
+            f"reach past the {side} dome's height {height:.4f}"
+        )
+    if abs(apex - (length + height)) > _STATION:
+        raise CadError(
+            f"{name}.thread_apex_length_nominal: {apex:.4f} mm is not the "
+            f"thread_length nominal {length:.4f} plus the {side} dome's height "
+            f"{height:.4f} ({length + height:.4f})"
+        )
+    values["thread_apex_length_mm"] = apex
+    values["thread_apex_length_nominal_in"] = apex / 25.4
 
 
 def _shoulder_from(item: dict, frame: tuple, values: dict) -> None:
