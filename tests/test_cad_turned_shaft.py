@@ -1205,3 +1205,16 @@ def test_an_inspection_may_leave_its_x0_end_unmarked():
     assert "datum end" in marked and "datum end" not in bare.decode()
     with pytest.raises(CadError, match="data-end-label"):
         render_cad_svg(_svg(hold="blank", work="face", **{"end-label": ""}), cad, BLANK)
+
+
+def test_a_domed_ends_corner_is_roughed_off_at_45_degrees():
+    params = HEADED_BAR | {"dome_chamfer_in": 0.01}
+    cad = load_turned_shaft(HEADED, params, "demo-headed-pin")
+    svg = render_cad_svg(
+        _svg(hold="regrip", out="far", work="dome-chamfer"), cad, params
+    ).decode()
+    assert "rough the corner," in svg and ".010 × 45°" in svg
+    with pytest.raises(CadError, match="dome-chamfer roughs"):
+        render_cad_svg(
+            _svg(hold="regrip", out="far", work="dome-chamfer"), cad, HEADED_BAR
+        )

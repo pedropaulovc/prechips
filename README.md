@@ -846,6 +846,7 @@ A picture template (`data-cad-template`) draws the part from the CAD values and 
   centre_spot_dia_in = 0.18
   pocket_plunge_dia_in = 0.25
   ```
+- `data-work="dome-chamfer"` (turned-shaft lathe holds): the domed out end's corner roughed off at 45° by `process.dome_chamfer_in`, the turning tool on the compound at 45°.
 - `data-end-label=""` on a turned-shaft inspection leaves the x0 end unmarked.
 - Shims, soft jaws and straps in an authored picture are `class="clamp"`, keyed "vise jaw, work holder". The sheet's one picture key lists every role its pictures draw.
 

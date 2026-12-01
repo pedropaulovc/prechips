@@ -56,7 +56,9 @@ arrowed, and over the flat in the end view, whose parallel is broken off.
 
 Lathe holds are side elevations, chuck at the left, ``data-out`` (``datum``
 or ``far``) the part's end toward the tailstock. ``data-work`` lists what the
-setup does: ``face``, ``turn``, ``dome`` (the out end's), ``groove``,
+setup does: ``face``, ``turn``, ``dome`` (the out end's), ``dome-chamfer``
+(the domed out end's corner roughed off at 45°, ``process.dome_chamfer_in``
+a leg, before the dome is swept), ``groove``,
 ``thread`` (a die from the tailstock, or a single-point bit for
 ``thread_process = "single_point"``), ``chamfer``, ``part`` (lathe holds)
 and ``flat`` (the vise);
@@ -115,7 +117,18 @@ Profile = list[tuple[float, float]]  # (Z, radius) along the upper meridian
 
 _HOLDS = ("saw", "bar", "blank", "regrip", "vise", "inspect")
 _OUTS = ("datum", "far")
-_WORK = ("face", "turn", "dome", "steps", "groove", "thread", "chamfer", "part", "flat")
+_WORK = (
+    "face",
+    "turn",
+    "dome",
+    "dome-chamfer",
+    "steps",
+    "groove",
+    "thread",
+    "chamfer",
+    "part",
+    "flat",
+)
 _DONE = ("turn", "groove", "thread", "dome-datum", "dome-far", "face-datum", "face-far")
 _TITLES = {
     "saw": "Sawing the blank, seen from the side",
@@ -384,6 +397,14 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         raise CadError("turned-shaft: parts are parted off in a bar hold")
     if hold == "blank" and "end_stickout_mm" not in values:
         raise CadError("turned-shaft: a blank hold needs process.end_stickout_in")
+    if "dome-chamfer" in work and (
+        "dome_chamfer_in" not in parameters
+        or f"dome_{root.get('data-out', 'datum')}_height_mm" not in values
+    ):
+        raise CadError(
+            "turned-shaft: dome-chamfer roughs a domed out end's corner by"
+            " process.dome_chamfer_in"
+        )
     if "steps" in work and not ("dome" in work and "dome_steps" in parameters):
         raise CadError("turned-shaft: steps label a dome with process.dome_steps")
     tool = root.attrib.pop("data-dome-tool", "form")
@@ -757,6 +778,52 @@ def _lathe(
             groups["arrow"].append(_line(x + 28, bottom + 38, x + 28, bottom + 10))
         else:
             groups["arrow"].append(_line(x + 48, bottom + 20, x + 24, bottom + 20))
+    if "dome-chamfer" in work:
+        # The corner roughed off at 45° before the dome is swept: the
+        # turning tool on the compound, its edge on the chamfer, fed in at
+        # 45°.
+        leg = _param(parameters, "dome_chamfer_in") * 25.4
+        radius = stock or largest
+        if "turn" in made:
+            ends = _diameters(values)
+            ends.sort(key=lambda n: values[f"{n}_z0_mm"], reverse=out == "far")
+            radius = values[f"{ends[0]}_dia_mm"] / 2
+        x0, run = view.x(0), leg * scale
+        for edge, inner in (
+            (view.up(radius), view.up(radius - leg)),
+            (view.down(radius), view.down(radius - leg)),
+        ):
+            groups["part-removed"].append(
+                _el(
+                    "path",
+                    d=f"M{_pt(x0, edge)}L{_pt(x0 - run, edge)}L{_pt(x0, inner)}Z",
+                )
+            )
+        xm, ym = x0 - run / 2, (view.down(radius) + view.down(radius - leg)) / 2
+        u = math.sqrt(0.5)
+        # Its cutting edge along the chamfer (up and out), the shank
+        # standing off down and out.
+        tool_pts = [
+            (xm - 9 * u, ym + 9 * u),
+            (xm + 9 * u, ym - 9 * u),
+            (xm + 9 * u + 44 * u, ym - 9 * u + 44 * u),
+            (xm - 9 * u + 44 * u, ym + 9 * u + 44 * u),
+        ]
+        groups["cutter"].append(
+            _el("path", d="M" + "L".join(_pt(*p) for p in tool_pts) + "Z")
+        )
+        groups["arrow"].append(
+            _line(
+                xm + 50 * u + 12, ym + 50 * u - 12, xm + 22 * u + 12, ym + 22 * u - 12
+            )
+        )
+        below.append(
+            (
+                xm + 30 * u,
+                ym + 30 * u,
+                ["rough the corner,", "{{process.dome_chamfer_in:.3dot}} × 45°"],
+            )
+        )
     prefix = f"dome_{out}"
     if "dome" in work and tool == "ball-turner":
         _ball_turner(groups, values, view, prefix, below)
