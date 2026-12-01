@@ -40,7 +40,12 @@ One picture per setup, drawn from the ``turned_shaft`` adapter's values.
 
 ``data-end-label`` names the one end a picture names, in the plan's words
 (empty on an inspection: the x0 end left unmarked):
-the inspection's x0 end, or a turned-round blank's out end in its caption.
+the inspection's x0 end, a vise hold's X0 end (its label and the stations
+read from it), or a turned-round blank's out end in its caption. On a vise
+hold ``data-dome-name`` names the dome in the stations read from its root
+(``crown`` prints "from the crown's root"). On a lathe hold that faces,
+``data-face-label`` replaces the face callout with the plan's words, lines
+split at ``|``, for a face cut to a size the drawing does not give.
 ``data-piece="offcut"`` on a ``blank`` hold not turned round (its
 ``data-done`` may only list ``face-<out>``, its out end faced; no
 ``data-end-label``) names the
@@ -349,11 +354,23 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     blank_label = end_label is not None and not end_label.strip()
     if end_label is not None and (
         (blank_label and hold != "inspect")
-        or not (hold == "inspect" or (hold == "blank" and done))
+        or not (hold in ("inspect", "vise") or (hold == "blank" and done))
     ):
         raise CadError(
-            "turned-shaft: data-end-label is a non-blank label, on inspect"
-            " or a turned-round blank"
+            "turned-shaft: data-end-label is a non-blank label, on inspect,"
+            " a vise hold or a turned-round blank"
+        )
+    dome_name = root.attrib.pop("data-dome-name", None)
+    if dome_name is not None and (not dome_name.strip() or hold != "vise"):
+        raise CadError(
+            "turned-shaft: data-dome-name is a non-blank name, on a vise hold"
+        )
+    face_label = root.attrib.pop("data-face-label", None)
+    if face_label is not None and (
+        not face_label.strip() or hold not in ("bar", "blank", "regrip")
+    ):
+        raise CadError(
+            "turned-shaft: data-face-label is a non-blank label, on a lathe hold"
         )
     x0_label = None if blank_label else end_label or f"{x0} end"
     wrap = root.attrib.pop("data-wrap", "none")
@@ -398,8 +415,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     if hold == "blank" and "end_stickout_mm" not in values:
         raise CadError("turned-shaft: a blank hold needs process.end_stickout_in")
     if "dome-chamfer" in work and (
-        "dome_chamfer_in" not in parameters
-        or f"dome_{root.get('data-out', 'datum')}_height_mm" not in values
+        "dome_chamfer_in" not in parameters or f"dome_{out}_height_mm" not in values
     ):
         raise CadError(
             "turned-shaft: dome-chamfer roughs a domed out end's corner by"
@@ -441,6 +457,8 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
                 x0,
                 None if milled is None else milled.split(),
                 milled_before,
+                x0_label,
+                dome_name,
             )
         return _inspect(
             groups,
@@ -467,7 +485,18 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     if "dome" in work:
         made.add(f"dome-{out}")
     return _lathe(
-        groups, values, parameters, hold, out, work, made, grip, wrap, tool, piece
+        groups,
+        values,
+        parameters,
+        hold,
+        out,
+        work,
+        made,
+        grip,
+        wrap,
+        tool,
+        piece,
+        face_label,
     )
 
 
@@ -567,6 +596,7 @@ def _lathe(
     wrap: str,
     tool: str,
     piece: str,
+    face_label: str | None = None,
 ) -> Layout:
     length = _cad(values, "length_mm")
     names = _diameters(values)
@@ -758,7 +788,18 @@ def _lathe(
     )
     other = "far" if out == "datum" else "datum"
     to_length = hold == "regrip" or f"face-{other}" in made
-    _labels(values, view, work, z_of, out, above, below, to_length, stub=stub)
+    _labels(
+        values,
+        view,
+        work,
+        z_of,
+        out,
+        above,
+        below,
+        to_length,
+        stub=stub,
+        face_label=face_label,
+    )
     # A ball turner or form tool cuts the dome itself: no turning tool for
     # it (a stepped dome is turned with the turning tool).
     turning = {"face", "turn", "groove", "chamfer"}
@@ -1004,6 +1045,7 @@ def _labels(
     below: list,
     to_length: bool,
     stub: float = 0.0,
+    face_label: str | None = None,
 ) -> None:
     length = values["length_mm"]
     if "face" in work:
@@ -1019,6 +1061,10 @@ def _labels(
             # The drawing gives the length only as a REF: no size to face
             # to, so none printed; the operation states what it faces to.
             text = ["face the end", "square"]
+        if face_label is not None:
+            # The plan's own words, its lines split at "|": a face cut to a
+            # size the drawing does not give (read per part).
+            text = [line.strip() for line in face_label.split("|")]
         below.append(
             (view.x(stub) + 1, view.down(values.get("stock_dia_mm", 0) / 2 or 1), text)
         )
@@ -1374,6 +1420,8 @@ def _vise(
     x0: str,
     milled: list | None = None,
     milled_before: set | None = None,
+    x0_label: str | None = None,
+    dome_name: str | None = None,
 ) -> Layout:
     """Top view in the vise, flats up; an end view of the hold at the right.
     ``milled`` the flats this setup cuts (default every flat),
@@ -1441,7 +1489,7 @@ def _vise(
     end = view.x(0.0 if x0 == "datum" else length)
     groups["datum"].append(_line(end, top - 24, end, bottom + 24))
     # Left of its line, clear of the flats' leaders.
-    _datum_label(groups, end - 4, top - 28, f"X0 {x0} end", "end")
+    _datum_label(groups, end - 4, top - 28, f"X0 {x0_label or f'{x0} end'}", "end")
     # The flats' stations, each from the end its drawing states.
     origins = {
         "datum_end": 0.0,
@@ -1449,11 +1497,14 @@ def _vise(
         "datum_root": values.get("dome_datum_root_z_mm", 0.0),
         "far_root": values.get("dome_far_root_z_mm", length),
     }
+    # The plan's names: data-end-label the X0 end's, data-dome-name the
+    # dome's (one name for a part domed at one end).
     names = {
         "datum_end": "datum end",
         "far_end": "far end",
-        "datum_root": "datum dome's root",
-        "far_root": "far dome's root",
+        f"{x0}_end": x0_label or f"{x0} end",
+        "datum_root": f"{dome_name or 'datum dome'}'s root",
+        "far_root": f"{dome_name or 'far dome'}'s root",
     }
     runs = []
     for f in flats:

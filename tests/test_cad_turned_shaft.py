@@ -1218,3 +1218,23 @@ def test_a_domed_ends_corner_is_roughed_off_at_45_degrees():
         render_cad_svg(
             _svg(hold="regrip", out="far", work="dome-chamfer"), cad, HEADED_BAR
         )
+
+
+def test_a_plan_names_the_face_cut_and_the_vise_holds_ends():
+    cad = load_turned_shaft(SHAFT, BLANK, "demo-turned-shaft")
+    svg = render_cad_svg(
+        _svg(
+            hold="blank",
+            out="far",
+            work="face",
+            done="face-datum",
+            **{"face-label": "face to the body|+ 2 × the trial crown"},
+        ),
+        cad,
+        BLANK,
+    ).decode()
+    assert "+ 2 × the trial crown" in svg and "face to length" not in svg
+    with pytest.raises(CadError, match="data-face-label"):
+        render_cad_svg(_svg(hold="inspect", **{"face-label": "x"}), cad, BLANK)
+    with pytest.raises(CadError, match="data-dome-name"):
+        render_cad_svg(_svg(hold="inspect", **{"dome-name": "crown"}), cad, BLANK)
