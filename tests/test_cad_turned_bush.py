@@ -482,6 +482,17 @@ def test_a_band_with_a_fit_prints_both():
     picture = render_cad_svg(_svg(hold="inspect"), cad, {}).decode()
     assert "Ø.417–.427" in picture
     assert ".0020–.0060 under its mate" in picture
+    # Left as supplied, the fit still prints beside the band and the bar.
+    bar = {
+        "stock_dia_in": 0.42,
+        "face_allowance_in": 0.02,
+        "part_kerf_in": 0.0625,
+        "as_supplied_outer": 1,
+    }
+    supplied = load_turned_bush(CUP, bar, "turned-cup")
+    text = render_cad_svg(_svg(hold="inspect"), supplied, bar).decode()
+    assert "Ø.4170–.4270" in text and "bar Ø.4200 as supplied" in text
+    assert ".0020–.0060 under its mate" in text
     # The cup's through hole is drilled: labelled a hole, not a bore.
     assert "hole</text>" in picture
     assert "bore</text>" not in picture
@@ -607,7 +618,8 @@ def test_a_bar_inside_its_band_is_left_as_supplied():
     assert "outer_rough_dia_mm" not in cad.values
     # The inspect picture prints the drawing's band and the plan's bar.
     svg = render_cad_svg(_svg(hold="inspect"), cad, params).decode()
-    assert "Ø.490–.510" in svg and "bar Ø.5000 as supplied" in svg
+    # Both to .0001, so a bar on a band end never reads outside it.
+    assert "Ø.4900–.5100" in svg and "bar Ø.5000 as supplied" in svg
     # Without as_supplied the bar must clear the band to be turned down to it.
     turned = load_turned_bush(PLUG, BAR, "turned-plug").stock_requirement.axes
     assert turned[0].required_mm == pytest.approx(12.954)

@@ -257,8 +257,9 @@ def _size(values: dict, name: str) -> list[str]:
         band = [f"Ø{_band(f'{name}_dia', 4 if spread < 0.002 else 3)}"]
         if values.get(f"{name}_as_supplied"):
             # Left as supplied: the drawing's band, and the bar the plan
-            # names (checked inside that band when the plan loaded).
-            return [*band, _supplied(values, name)]
+            # names (checked inside that band when the plan loaded), both to
+            # .0001 so a bar on a band end never reads outside it.
+            band = [f"Ø{_band(f'{name}_dia', 4)}", _supplied(values, name)]
         if f"{name}_knurl_tpi" in values:
             return [f"{band[0]} over", *_knurl_lines(name)]
         # A band with a fit on its mate prints both: the fit holds too.

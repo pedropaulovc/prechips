@@ -251,6 +251,12 @@ def _project(shop: dict) -> str:
     _text(sheet, "inventory", "shop.sheet", optional=True)
     _text(sheet, "unproven_note", "shop.sheet", optional=True)
     _text(sheet, "all_unproven_note", "shop.sheet", optional=True)
+    # The notes' text is checked here, for every sheet and the standing page.
+    if "unproven_note" in sheet and PROVEN_MARK not in sheet["unproven_note"]:
+        raise PlanError(
+            f"shop.sheet.unproven_note: explains the {PROVEN_MARK} mark, "
+            "so it holds the mark"
+        )
     if "all_unproven_note" in sheet:
         if "unproven_note" not in sheet:
             raise PlanError(
@@ -350,11 +356,6 @@ def _measured(shop: dict, inventory: dict | None) -> set[str] | None:
     sheet = shop.get("sheet")
     if not isinstance(sheet, dict) or "unproven_note" not in sheet:
         return None
-    if PROVEN_MARK not in sheet["unproven_note"]:
-        raise PlanError(
-            f"shop.sheet.unproven_note: explains the {PROVEN_MARK} mark, "
-            "so it holds the mark"
-        )
     if inventory is None:
         raise PlanError(
             "shop.sheet.unproven_note: requires an inventory, whose measured_cuts "

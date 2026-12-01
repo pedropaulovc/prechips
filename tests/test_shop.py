@@ -5,7 +5,7 @@ import pytest
 from prechips.checks import CheckError
 from prechips.cli import main
 from prechips.shop import fact, record
-from prechips.traveler import PlanError, load_plan, render_traveler
+from prechips.traveler import PlanError, load_plan, load_standing, render_traveler
 
 PLAN = """\
 shop = "shop.toml"
@@ -597,3 +597,24 @@ def test_standing_output_never_overwrites_or_joins_the_shop(tmp_path):
         pytest.skip("this account cannot create symlinks")
     assert main(["standing", str(folder), "--out", str(link)]) == 2
     assert not (tmp_path / "elsewhere.html").exists()
+
+
+@pytest.mark.parametrize(
+    ("notes", "message"),
+    [
+        ('unproven_note = "starting values"', "unproven_note: explains the ✓"),
+        ('all_unproven_note = "starting values"', "needs unproven_note"),
+        (
+            'unproven_note = "✓ proven"\nall_unproven_note = "no ✓ here"',
+            "does not mention the mark",
+        ),
+    ],
+)
+def test_the_standing_page_checks_the_sheet_notes(tmp_path, notes, message):
+    # The standing page reads no inventory, but the notes' text is the same
+    # contract it is on a sheet.
+    _, shop, _ = prepare(
+        tmp_path, PLAN, SHOP + STANDING.replace("[sheet]", f"[sheet]\n{notes}")
+    )
+    with pytest.raises(PlanError, match=message):
+        load_standing(shop)
