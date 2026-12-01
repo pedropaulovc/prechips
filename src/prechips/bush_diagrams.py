@@ -406,19 +406,23 @@ def _profile(
     """Solid stepped outline of one part, ``shift`` mm from the out end; a
     diameter in ``forms`` drawn as its concave arc out from the waist (its
     radius) to both ends."""
+    forms = forms or {}
     points = []
     for name, z0, z1, radius in sorted(segments, key=lambda seg: page.x(seg[1], shift)):
-        if name not in (forms or {}):
+        if name not in forms:
             x0, x1 = page.span(z0, z1, shift)
             points += [(x0, page.up(radius)), (x1, page.up(radius))]
             continue
         waist, arc = forms[name]
+        stations = {z0 + (z1 - z0) * k / 24 for k in range(25)} | {waist}
         run = [
             (
                 page.x(z, shift),
-                page.up(radius + arc - math.sqrt(arc * arc - (z - waist) ** 2)),
+                page.up(
+                    radius + arc - math.sqrt(max(0.0, arc * arc - (z - waist) ** 2))
+                ),
             )
-            for z in (z0 + (z1 - z0) * k / 24 for k in range(25))
+            for z in stations
         ]
         points += sorted(run)
     top = "L".join(f"{x:.2f} {y:.2f}" for x, y in points)
@@ -885,6 +889,16 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
                 f"turned-bush: data-turn {turn!r} must name turned diameters"
                 f" ({', '.join(names)})"
             )
+    formed = set(values.get("formed", [])) & set(names)
+    if "form" in done and not (formed and "turn" in done and formed <= turned):
+        raise CadError(
+            "turned-bush: form in data-done needs a formed diameter, turned"
+            " (turn in data-done, data-turn naming it)"
+        )
+    if hold == "regrip" and grip in formed:
+        raise CadError(
+            "turned-bush: a regrip grips a straight diameter, not a formed one"
+        )
     chamfers = sorted(
         key.removesuffix("_leg_mm")
         for key in values
@@ -939,15 +953,22 @@ def _setup(
 ) -> Layout:
     length = _cad(values, "length_mm")
     segments = _segments(values, outer)
-    # A diameter formed to a concave arc: on the bar or blank until ``form``
-    # is done it stands at its blank (the seat Ø), straight; formed after.
+    # A diameter formed to a concave arc stands at its blank (the seat Ø),
+    # straight, until formed: on the bar or blank until ``form`` is done, in
+    # a regrip while it is turned there. Formed, its arc flares from the
+    # waist (its radius in ``segments``) to the seat Ø at both ends: ``tops``
+    # holds that outermost radius for the layout.
     forms = _forms(values)
-    if hold in ("bar", "block") and "form" not in done:
-        segments = [
-            (*seg[:3], values[f"{seg[0]}_seat_dia_mm"] / 2) if seg[0] in forms else seg
-            for seg in segments
-        ]
-        forms = {}
+    if hold in ("bar", "block"):
+        blank = set(forms) if "form" not in done else set()
+    else:
+        blank = set(forms) & turned if "turn" in work else set()
+    segments = [
+        (*seg[:3], values[f"{seg[0]}_seat_dia_mm"] / 2) if seg[0] in blank else seg
+        for seg in segments
+    ]
+    forms = {name: arc for name, arc in forms.items() if name not in blank}
+    tops = {name: values[f"{name}_seat_dia_mm"] / 2 for name in forms}
     if (
         "pocket_plunge_dia_in" in parameters
         and "pocket_dia_mm" in values
@@ -963,7 +984,7 @@ def _setup(
             else values["pocket_depth_mm"],
         }
     stock_key = values.get(f"{outer}_stock_key", "stock_dia_in")
-    largest = max(seg[3] for seg in segments)
+    largest = max(tops.get(seg[0], seg[3]) for seg in segments)
     count = 1
     if hold == "bar" and "parts_per_pull" in parameters:
         count = int(_param(parameters, "parts_per_pull"))
@@ -1007,8 +1028,18 @@ def _setup(
     if hold in ("bar", "block") and "turn" not in work | done:
         # Not turned yet: the part stands at the bar's (or blank's) size.
         segments = [(*seg[:3], stock) for seg in segments]
+    # A formed diameter still standing at its waist is drawn formed; one
+    # left as it arrived (bar or an earlier pass's size) straight.
+    waists = {seg[0] for seg in segments if seg[3] == values[f"{seg[0]}_dia_mm"] / 2}
+    forms = {name: arc for name, arc in forms.items() if name in waists}
+    tops = {name: top for name, top in tops.items() if name in forms}
+
+    def size(seg: tuple) -> float:
+        """A diameter's outermost radius as drawn (a formed one's seat)."""
+        return tops.get(seg[0], seg[3])
+
     # The part as drawn: the datum line and leaders reach its largest size.
-    largest = max(seg[3] for seg in segments)
+    largest = max(size(seg) for seg in segments)
     face = 0.0
     if "face" in work and hold == "regrip":
         # The regrip faces off what the parting left on the parted end.
@@ -1090,7 +1121,7 @@ def _setup(
         ):
             end_station = length if out == "datum" else 0.0
             r_end = next(
-                seg[3] for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
+                size(seg) for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
             )
             x_run = min(end, page.x_out + values["run_end_z_mm"] * scale)
             if page.x_out + values["run_end_z_mm"] * scale <= end + 1e-6:
@@ -1154,7 +1185,7 @@ def _setup(
                 for seg in segments
                 if (seg[2] <= z0 + 1e-6 if out == "far" else seg[1] >= z1 - 1e-6)
             ]
-            if end > 1e-6 and any(seg[3] >= radius - 1e-6 for seg in back_segments):
+            if end > 1e-6 and any(size(seg) >= radius - 1e-6 for seg in back_segments):
                 raise CadError(
                     "turned-bush: data-seat none needs the grip at the part's"
                     " chuck-side end, or only smaller diameters behind it"
@@ -1221,7 +1252,9 @@ def _setup(
             radius = stock
             if "turn" in work | done:
                 radius = next(
-                    seg[3] for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
+                    size(seg)
+                    for seg in segments
+                    if seg[1] <= end_station <= seg[2] + 1e-6
                 )
             a, b = sorted(
                 (page.x(beyond, shift), page.x(length - end_station, shift + pitch))
@@ -1238,7 +1271,7 @@ def _setup(
             # Left on the parted end for the regrip to face off.
             end_station = length if out == "datum" else 0.0
             radius = next(
-                seg[3] for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
+                size(seg) for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
             )
             a, b = sorted((page.x(beyond, shift), page.x(end_station, shift)))
             groups["part-kept"].append(
@@ -1295,7 +1328,7 @@ def _setup(
         if hold == "regrip":
             end_station = 0.0 if out == "datum" else length
             radius = next(
-                seg[3] for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
+                size(seg) for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
             )
             groups["part-arriving"].append(
                 _rect(page.x_out, page.up(radius), face * scale, page.size(radius))
@@ -1354,7 +1387,8 @@ def _setup(
             lines = _size(values, name)
             if name in values.get("formed", []) and "form" not in done:
                 # Turned to its blank; the form tool cuts the arc later.
-                lines = [f"Ø{_band(f'{name}_seat_dia', 3)} blank"]
+                seat = _band(f"{name}_seat_dia", _places(values, f"{name}_seat_dia"))
+                lines = [f"Ø{seat} blank"]
             if f"{name}_knurl_tpi" in values:
                 # Turned to its knurl blank; the knurl raises it into its band.
                 lines = [f"Ø{{{{cad.{name}_knurl_blank_in:.3dot}}}} blank"]
@@ -1472,7 +1506,7 @@ def _setup(
         # its nose at the root (the smaller diameter), plunged in X.
         station = values["shoulder_mm"]
         sizes = [
-            seg[3] for seg in segments if seg[1] - 1e-6 <= station <= seg[2] + 1e-6
+            size(seg) for seg in segments if seg[1] - 1e-6 <= station <= seg[2] + 1e-6
         ]
         root = min(sizes)
         x = page.x(station)
@@ -1481,7 +1515,7 @@ def _setup(
         larger = next(
             seg
             for seg in segments
-            if seg[1] - 1e-6 <= station <= seg[2] + 1e-6 and seg[3] == max(sizes)
+            if seg[1] - 1e-6 <= station <= seg[2] + 1e-6 and size(seg) == max(sizes)
         )
         toward = 1 if page.x((larger[1] + larger[2]) / 2) < x else -1
         if toward < 0:
@@ -1610,7 +1644,11 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     """The finished part, datum end at the left, its printed sizes."""
     length = _cad(values, "length_mm")
     segments = _segments(values, outer)
-    largest = max(seg[3] for seg in segments)
+    forms = _forms(values)
+    largest = max(
+        values[f"{seg[0]}_seat_dia_mm"] / 2 if seg[0] in forms else seg[3]
+        for seg in segments
+    )
     scale = min(14.0, 360.0 / length, 170.0 / (2 * largest))
     top = _AXIS - largest * scale
     # One tier per dimension, the shortest span nearest the part and the
@@ -1659,7 +1697,7 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     if outer_y - (9 if placings[-1] else 19) < 34:
         raise CadError("turned-bush: the shoulder dimensions run off the top")
     page = _Page(datum + length * scale, scale, length, "far")
-    groups["part-kept"].append(_profile(page, segments, 0.0, _forms(values)))
+    groups["part-kept"].append(_profile(page, segments, 0.0, forms))
     _holes(groups, values, page, 0.0, set(_HOLES))
     groups["centre-line"].append(_line(datum - 40, _AXIS, page.x_out + 40, _AXIS))
     low = 2 * _AXIS - page.up(largest)
@@ -1677,7 +1715,7 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
         if name in values.get("formed", []):
             # Formed: its arc's radius and the waist, labelled at the waist.
             first, *rest = _size(values, name)
-            lines = [f"R{{{{cad.{name}_form_radius_in:.2dot}}}},", "waist", first]
+            lines = [f"R{_band(f'{name}_form_radius', 3)},", "waist", first]
             x = page.x(values[f"{name}_waist_z_mm"])
             items.append((x, 2 * _AXIS - page.up(radius), lines + rest))
             continue

@@ -1939,10 +1939,28 @@ def test_a_concave_neck_binds_its_arc_and_draws_it_once_formed(tmp_path):
         cad,
         KNOB_BAR,
     ).decode()
-    assert "Ø.453–.465 blank" in turning
+    assert "Ø.4528–.4646 blank" in turning
     # The bench: its radius and waist at the waist.
     inspect = render_cad_svg(_svg(hold="inspect"), cad, KNOB_BAR).decode()
-    assert ">R.08,<" in inspect and ">waist<" in inspect and ">Ø.420–.440<" in inspect
+    assert (
+        ">R.075–.083,<" in inspect
+        and ">waist<" in inspect
+        and ">Ø.420–.440<" in inspect
+    )
+    # Formed only once turned, never gripped.
+    with pytest.raises(CadError, match="form in data-done needs a formed diameter"):
+        render_cad_svg(
+            _svg(hold="bar", out="far", work="drill", done="face form"), cad, KNOB_BAR
+        )
+    with pytest.raises(CadError, match="grips a straight diameter"):
+        render_cad_svg(
+            _svg(hold="regrip", out="far", grip="step_waist", work="face"),
+            cad,
+            KNOB_BAR,
+        )
+    # Bought at its waist band, it would never be formed.
+    with pytest.raises(CadError, match="step_waist is formed"):
+        load_turned_bush(neck, KNOB_BAR | {"as_supplied_step_waist": 1}, "turned-knob")
     # A waist off the middle: the arc misses the seat band at the far end.
     wrong = _edited(
         KNOB,

@@ -342,9 +342,11 @@ def _form(item: dict, name: str, frame: tuple, values: dict) -> None:
     requirements = set(item.get("requirements", []))
     if not {"dia", "radius", "seat_dia"} <= requirements:
         raise CadError(f"{name}: a concave_arc needs dia, radius and seat_dia")
+    if requirements & ({"stock", "knurl"} | _FITS):
+        raise CadError(f"{name}: a concave_arc takes no stock size, knurl or fit")
     radius = _limits(item, "radius", name, f"{name}_form_radius", values)
-    r = _nominal(item, "radius_nominal", radius, name)
-    values[f"{name}_form_radius_mm"], values[f"{name}_form_radius_in"] = r, r / 25.4
+    values[f"{name}_form_radius_mm"] = _nominal(item, "radius_nominal", radius, name)
+    r = values[f"{name}_form_radius_mm"]
     seat = _limits(item, "seat_dia", name, f"{name}_seat_dia", values)
     values[f"{name}_seat_dia_mm"] = _nominal(item, "seat_dia_nominal", seat, name)
     z0, z1 = values[f"{name}_z0_mm"], values[f"{name}_z1_mm"]
@@ -419,6 +421,8 @@ _BOUND_WORDS = frozenset(
         "as",
         "supplied",
         "mate",
+        "seat",
+        "form",
     ]
 )
 
@@ -776,6 +780,8 @@ def _as_supplied(parameters: dict, sizes: dict, values: dict) -> list[str]:
             raise CadError(f"process.{key}: {name!r} is not a banded diameter")
         if parameters[key] and f"{name}_knurl_tpi" in values:
             raise CadError(f"process.{key}: {name} is knurled, so turned to its blank")
+        if parameters[key] and name in values.get("formed", []):
+            raise CadError(f"process.{key}: {name} is formed, so turned to its blank")
         if parameters[key]:
             supplied.append(name)
             values[f"{name}_as_supplied"] = True
@@ -794,10 +800,12 @@ def _rough_sizes(
     )
     for name in turned:
         if f"{name}_turn_min_mm" in values and name not in supplied:
-            # Roughed to this, a side's allowance over its smallest size.
-            values[f"{name}_rough_dia_mm"] = (
-                values[f"{name}_turn_min_mm"] + 2 * allowance * 25.4
-            )
+            # Roughed to this, a side's allowance over its smallest size (a
+            # formed diameter's, its blank: the form tool cuts the rest).
+            least = values[f"{name}_turn_min_mm"]
+            if f"{name}_seat_dia_band_mm" in values:
+                least = values[f"{name}_seat_dia_band_mm"][0]
+            values[f"{name}_rough_dia_mm"] = least + 2 * allowance * 25.4
             # The bar must also reach the rough size it is roughed to.
             sizes[name] = max(sizes[name], values[f"{name}_rough_dia_mm"])
 
@@ -1023,9 +1031,16 @@ def load_turned_bush(path: Path, parameters: dict, part: str) -> CadData:
     for name in turned:
         if "knurl" in features[name].get("requirements", []):
             _knurl(features[name], name, values)
-    values["formed"] = [name for name in turned if "profile" in features[name]]
+    values["formed"] = [
+        name
+        for name in turned
+        if "profile" in features[name]
+        or {"radius", "seat_dia"} & set(features[name].get("requirements", []))
+    ]
     for name in values["formed"]:
         _form(features[name], name, frame, values)
+        # The bar reaches the blank, the arc's ends.
+        sizes[name] = max(sizes[name], values[f"{name}_seat_dia_band_mm"][1])
     _tiles(values, body)
     values["step_diameters"] = [name for name in body if name.startswith("step_")]
     for name in turned:
