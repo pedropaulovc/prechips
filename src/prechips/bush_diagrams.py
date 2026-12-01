@@ -214,12 +214,19 @@ def _recess_anchor(page: _Page, values: dict) -> tuple[float, float]:
 
 
 def _knurl_wheel(
-    groups: Groups, below: list, values: dict, page: _Page, segments: list
+    groups: Groups,
+    below: list,
+    values: dict,
+    page: _Page,
+    segments: list,
+    tool_x: float,
 ) -> None:
     """The knurl on each knurled diameter: its wheel (no size on record,
     schematic) on the operator's side at the middle of the diameter, its
     teeth along the axis for a straight knurl, crossed for a diamond, the
-    holder behind it, fed along toward the chuck."""
+    holder behind it, fed along toward the chuck: arrowed on the holder's
+    tailstock side, or its chuck side when the turning tool (from
+    ``tool_x``) stands in the way."""
     for name, z0, z1, radius in segments:
         if f"{name}_knurl_tpi" not in values:
             continue
@@ -235,22 +242,26 @@ def _knurl_wheel(
             teeth = [_line(x - 7, y + k, x + 7, y + k + 8) for k in (0, 6, 12)]
             teeth += [_line(x - 7, y + k + 8, x + 7, y + k) for k in (0, 6, 12)]
         groups["cutter"] += teeth
-        groups["arrow"].append(_line(x + 44, y + 36, x + 16, y + 36))
+        if x + 48 < tool_x:
+            groups["arrow"].append(_line(x + 44, y + 36, x + 16, y + 36))
+        else:
+            groups["arrow"].append(_line(x - 16, y + 36, x - 44, y + 36))
         below.append((x, y + 50, ["knurl wheel and holder", "(schematic)"]))
 
 
 def _recess_tool(
     groups: Groups, below: list, values: dict, page: _Page, x_tail: float
-) -> float:
+) -> None:
     """The dish's tool, a turning tool (no size on record, schematic), its
     nose at the floor's corner on the operator's side, its body out of the
-    dish past the face (``x_tail``, the arriving end); its feed arrowed
-    along the flank, the compound's travel from the floor out to the rim, a
-    fixed 30 px at the flank's angle. Returns how far right it reaches."""
+    dish past the face (``x_tail``, the arriving end) and past a Z0 label
+    set beside it; its feed arrowed along the flank, the compound's travel
+    from the floor out to the rim, a fixed 30 px at the flank's angle,
+    short of the centre line's end."""
     x_floor, x_rim = page.x(values["recess_z0_mm"]), page.x(values["length_mm"])
     y_floor = 2 * _AXIS - page.up(values["recess_floor_dia_mm"] / 2)
     y_rim = 2 * _AXIS - page.up(values["recess_dia_mm"] / 2)
-    end = x_tail + 50
+    end = x_tail + 66
     groups["cutter"].append(
         _el(
             "path",
@@ -263,10 +274,7 @@ def _recess_tool(
     start = end + 8
     tip = (start + 30 * dx / run, y_floor + 30 * dy / run)
     groups["arrow"].append(_line(start, y_floor, *tip))
-    below.append(
-        (end - 10, y_floor, ["turning tool", "(schematic):", *_recess_lines()])
-    )
-    return tip[0]
+    below.append((end - 6, y_floor, ["turning tool", "(schematic):", *_recess_lines()]))
 
 
 def _band(key: str, places: int) -> str:
@@ -1002,6 +1010,14 @@ def _setup(
             # A body turned on past the parting line: the jaws stand the
             # clearance beyond its end.
             reach = max(reach, -values["run_end_z_mm"] + clear + face + held)
+    if hold == "bar" and "stickout_mm" in values:
+        # The bar out of the jaws as the plan pulls it (cad.stickout_mm, to
+        # the arriving end), less the facing allowance once faced: every
+        # picture of the setup stands it the same.
+        reach = max(
+            reach,
+            held + values["stickout_mm"] - values["face_allowance_mm"] + face,
+        )
     scale = min(14.0, 420.0 / reach, 150.0 / (2 * stock))
     if hold == "regrip":
         page = _Page(_LEFT + 20 + length * scale, scale, length, out)
@@ -1250,10 +1266,14 @@ def _setup(
             datum_x = page.x_out
         low = 2 * _AXIS - page.up(largest)
         groups["datum"].append(_line(datum_x, page.up(largest) - 10, datum_x, low + 10))
-        if hold == "regrip" and jaw_end > datum_x - 4 - 3 * CHAR:
-            # Jaws reaching under the label's place: it goes past the facing
-            # tool, on the tailstock side of the line.
-            _datum_label(groups, datum_x + 36, low + 24, "Z0", "start")
+        # The parting blade and its feed arrow (6 past the blade's
+        # tailstock-side face, on the parting line) under the label's place.
+        blade_in_way = "part" in work and page.x(beyond) + 10 > datum_x - 4 - 3 * CHAR
+        if hold == "regrip" and jaw_end > datum_x - 4 - 3 * CHAR or blade_in_way:
+            # Jaws or the blade reaching under the label's place: it goes on
+            # the tailstock side of the line, past the turning tool if drawn.
+            past = 36 if work & {"turn", "face", "chamfer"} else 6
+            _datum_label(groups, datum_x + past, low + 24, "Z0", "start")
         else:
             _datum_label(groups, datum_x - 4, low + 24, "Z0", "end")
     if "turn" in work:
@@ -1289,9 +1309,10 @@ def _setup(
                 a, b = page.span(z0, z1)
                 lines = [*_knurl_lines(name), *_size(values, name)[:1]]
                 above.append(((a + b) / 2, page.up(radius), lines))
-        _knurl_wheel(groups, below, values, page, segments)
+        tool_x = page.x_out if work & {"turn", "face", "chamfer"} else math.inf
+        _knurl_wheel(groups, below, values, page, segments, tool_x)
     if "recess" in work:
-        right = max(right, _recess_tool(groups, below, values, page, x_tail) + 10)
+        _recess_tool(groups, below, values, page, x_tail)
     text = []
     if "face" in work:
         if hold == "regrip" and z0_at == "preset":
