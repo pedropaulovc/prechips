@@ -428,8 +428,9 @@ _BOUND_WORDS = frozenset(
 
 
 def _family_names(features: dict) -> None:
-    """``step_*`` and ``shoulder_*`` names whose keys cannot meet a sibling's."""
-    for family in ("step", "shoulder"):
+    """``step_*``, ``shoulder_*`` and member ``outer_*`` names whose keys
+    cannot meet a sibling's."""
+    for family in ("step", "shoulder", "outer"):
         names = [n for n in features if n.startswith(f"{family}_")]
         for name in names:
             words = name.removeprefix(f"{family}_").split("_")
@@ -635,6 +636,9 @@ def _recess(item: dict, frame: tuple, values: dict, diameters: list[str]) -> Non
             f"{name}_stock_dia_min_mm",
             values.get(f"{name}_turn_min_mm", values[f"{name}_dia_mm"]),
         )
+        if name in values.get("formed", []):
+            # Formed: its least is the waist, not the blank turned first.
+            least = values[f"{name}_dia_band_mm"][0]
         if rim[1] >= least:
             raise CadError(f"recess.dia: not inside {name}")
         if values[f"{name}_z0_mm"] > floor_at + _TOLERANCE:
@@ -1040,10 +1044,6 @@ def load_turned_bush(path: Path, parameters: dict, part: str) -> CadData:
         # form tool the rest.
         sizes[name] = max(sizes[name], values[f"{name}_seat_dia_band_mm"][1])
         values[f"{name}_turn_min_mm"] = values[f"{name}_seat_dia_band_mm"][0]
-        if name == "outer" and {"seat", "form"} & {
-            n.removeprefix("outer_") for n in turned if n.startswith("outer_")
-        }:
-            raise CadError("outer: a member named seat or form meets its keys")
     _tiles(values, body)
     values["step_diameters"] = [name for name in body if name.startswith("step_")]
     for name in turned:

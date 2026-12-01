@@ -139,6 +139,8 @@ _DONE = (
     "form",
 )
 _CHUCKS = ("3-jaw", "4-jaw")
+# Work that draws the turning tool at the out end.
+_TURNING = {"turn", "face", "chamfer"}
 _TITLES = {
     "bar": "Bar in the chuck, seen from above",
     "block": "Squared blank in the 4-jaw, seen from above",
@@ -391,32 +393,32 @@ class _Page:
         return 2 * radius * self.scale
 
 
-def _forms(values: dict) -> dict[str, tuple[float, float]]:
-    """``{name: (waist station, arc radius)}`` of the diameters formed to a
-    concave arc, mm."""
+def _forms(values: dict) -> dict[str, tuple[float, float, float]]:
+    """``{name: (waist station, arc radius, waist radius)}`` of the diameters
+    formed to a concave arc, mm: the arc the adapter checked, through the
+    nominal waist."""
     return {
-        name: (values[f"{name}_waist_z_mm"], values[f"{name}_form_radius_mm"])
+        name: (
+            values[f"{name}_waist_z_mm"],
+            values[f"{name}_form_radius_mm"],
+            values[f"{name}_nominal_mm"] / 2,
+        )
         for name in values.get("formed", [])
     }
 
 
-def _arc_radius(values: dict, name: str, station: float) -> float:
-    """A formed diameter's radius at ``station``: its concave arc through
-    the drawn waist."""
-    waist, arc = values[f"{name}_waist_z_mm"], values[f"{name}_form_radius_mm"]
-    return (
-        values[f"{name}_dia_mm"] / 2
-        + arc
-        - math.sqrt(max(0.0, arc * arc - (station - waist) ** 2))
-    )
+def _arc_radius(form: tuple[float, float, float], station: float) -> float:
+    """A formed diameter's radius at ``station`` (``form`` from ``_forms``)."""
+    waist, arc, radius = form
+    return radius + arc - math.sqrt(max(0.0, arc * arc - (station - waist) ** 2))
 
 
 def _profile(
     page: _Page, segments: list, shift: float, forms: dict | None = None
 ) -> Element:
     """Solid stepped outline of one part, ``shift`` mm from the out end; a
-    diameter in ``forms`` drawn as its concave arc out from the waist (its
-    radius) to both ends."""
+    diameter in ``forms`` drawn as its concave arc from the waist out to both
+    ends."""
     forms = forms or {}
     points = []
     for name, z0, z1, radius in sorted(segments, key=lambda seg: page.x(seg[1], shift)):
@@ -424,16 +426,9 @@ def _profile(
             x0, x1 = page.span(z0, z1, shift)
             points += [(x0, page.up(radius)), (x1, page.up(radius))]
             continue
-        waist, arc = forms[name]
-        stations = {z0 + (z1 - z0) * k / 24 for k in range(25)} | {waist}
+        stations = {z0 + (z1 - z0) * k / 24 for k in range(25)} | {forms[name][0]}
         run = [
-            (
-                page.x(z, shift),
-                page.up(
-                    radius + arc - math.sqrt(max(0.0, arc * arc - (z - waist) ** 2))
-                ),
-            )
-            for z in stations
+            (page.x(z, shift), page.up(_arc_radius(forms[name], z))) for z in stations
         ]
         points += sorted(run)
     top = "L".join(f"{x:.2f} {y:.2f}" for x, y in points)
@@ -967,8 +962,7 @@ def _setup(
     # A diameter formed to a concave arc stands at its blank (the seat Ø),
     # straight, until formed: on the bar or blank until ``form`` is done, in
     # a regrip while it is turned there. Formed, its arc flares from the
-    # waist (its radius in ``segments``) to the seat Ø at both ends: ``tops``
-    # holds that outermost radius for the layout.
+    # waist out to both ends: ``size`` reads it for the layout.
     forms = _forms(values)
     if hold in ("bar", "block"):
         blank = set(forms) if "form" not in done else set()
@@ -986,8 +980,8 @@ def _setup(
         if seg[0] not in forms:
             return seg[3]
         if station is None:
-            return max(_arc_radius(values, seg[0], z) for z in seg[1:3])
-        return _arc_radius(values, seg[0], station)
+            return max(_arc_radius(forms[seg[0]], z) for z in seg[1:3])
+        return _arc_radius(forms[seg[0]], station)
 
     if (
         "pocket_plunge_dia_in" in parameters
@@ -1385,10 +1379,21 @@ def _setup(
             plunge_x = page.x(values["shoulder_mm"])
             runs.append((plunge_x - 2, plunge_x + 32))
         if "knurl" in work:
-            for name, z0, z1, _ in segments:
+            for name, z0, z1, radius in segments:
                 if f"{name}_knurl_tpi" in values:
+                    # The wheel and holder, and the feed arrow beside them
+                    # (as _knurl_wheel draws it: chuck side when the turning
+                    # tool stands on the other) when a smaller diameter
+                    # lifts it (36 under the wheel) to the label's height.
                     x_k = sum(page.span(z0, z1)) / 2
                     runs.append((x_k - 13, x_k + 13))
+                    y_arrow = 2 * _AXIS - page.up(radius) + 36
+                    if not low + 5 < y_arrow < low + 29:
+                        continue
+                    if x_k + 48 < (page.x_out if work & _TURNING else math.inf):
+                        runs.append((x_k + 13, x_k + 50))
+                    else:
+                        runs.append((x_k - 50, x_k - 13))
         tool = 30 if "face" in work else 50 if work & {"turn", "chamfer"} else 0
         if tool:
             runs.append((page.x_out - 2, page.x_out + tool + 6))
@@ -1440,7 +1445,7 @@ def _setup(
                 a, b = page.span(z0, z1)
                 lines = [*_knurl_lines(name), *_size(values, name)[:1]]
                 above.append(((a + b) / 2, page.up(radius), lines))
-        tool_x = page.x_out if work & {"turn", "face", "chamfer"} else math.inf
+        tool_x = page.x_out if work & _TURNING else math.inf
         chuck_x = jaw_end
         if "part" in work:
             # The blade's tailstock-side face is on the parting line, its
@@ -1677,7 +1682,7 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     segments = _segments(values, outer)
     forms = _forms(values)
     largest = max(
-        max(_arc_radius(values, seg[0], z) for z in seg[1:3])
+        max(_arc_radius(forms[seg[0]], z) for z in seg[1:3])
         if seg[0] in forms
         else seg[3]
         for seg in segments
@@ -1745,7 +1750,7 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     items = []
     for name, z0, z1, radius in segments:
         a, b = page.span(z0, z1)
-        if name in values.get("formed", []):
+        if name in forms:
             # Formed: its arc's radius and the waist, labelled at the waist.
             first, *rest = _size(values, name)
             lines = [f"R{_band(f'{name}_form_radius', 3)},", "waist", first]
