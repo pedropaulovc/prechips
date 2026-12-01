@@ -1256,3 +1256,96 @@ def test_the_turning_tool_is_called_out_as_a_schematic_fed_by_the_cross_slide():
     assert "turning tool" in svg and "cross-slide in" not in svg
     svg = render_cad_svg(_svg(hold="inspect"), cad, BLANK).decode()
     assert "turning tool" not in svg
+
+
+def _apex(tmp_path: Path, nominal: str = "4.2371", *pairs: str) -> Path:
+    # The pin's thread printed to the datum dome's apex as well: 3.81 to the
+    # root plus the R2.54 cap's 0.4271 on Ø2.8194.
+    return _edited(
+        tmp_path,
+        PIN,
+        '"requirements" = ["dia", "thread", "thread_length"]',
+        '"requirements" = ["dia", "thread", "thread_length", "thread_apex_length"]',
+        '"thread_incomplete_max" = 1.27',
+        '"thread_incomplete_max" = 1.27\n"thread_apex_length" = [4.0, 4.4]\n'
+        f'"thread_apex_length_nominal" = {nominal}',
+        *pairs,
+    )
+
+
+def test_a_thread_may_print_its_length_to_the_dome_apex(tmp_path):
+    cad = load_turned_shaft(_apex(tmp_path), BAR, "demo-turned-pin")
+    values = cad.values
+    assert values["thread_apex_length_min_in"] == pytest.approx(4.0 / 25.4)
+    assert values["thread_apex_length_max_in"] == pytest.approx(4.4 / 25.4)
+    assert values["thread_apex_length_band_mm"] == pytest.approx([4.0, 4.4])
+    assert values["thread_apex_length_mm"] == pytest.approx(4.2371)
+    assert values["thread_apex_length_nominal_in"] == pytest.approx(4.2371 / 25.4)
+    # The thread itself still runs to the dome's root.
+    assert values["thread_length_mm"] == pytest.approx(3.81)
+    for svg in (
+        _svg(hold="inspect"),
+        _svg(hold="regrip", out="datum", work="thread", done="dome-datum"),
+    ):
+        text = render_cad_svg(svg, cad, BAR).decode()
+        assert ".157–.173 to the apex" in text and ".140–.160 long" not in text
+    # A picture without the dome yet has no apex to dimension to.
+    for svg in (
+        _svg(hold="inspect", done="turn thread face-datum face-far"),
+        _svg(hold="regrip", out="datum", work="thread"),
+    ):
+        text = render_cad_svg(svg, cad, BAR).decode()
+        assert ".140–.160 long" in text and "apex" not in text
+    # Without it the pictures keep the thread's own band.
+    plain = load_turned_shaft(PIN, BAR, "demo-turned-pin")
+    text = render_cad_svg(_svg(hold="inspect"), plain, BAR).decode()
+    assert ".140–.160 long" in text and "apex" not in text
+    assert not any("apex_length" in key for key in plain.values)
+
+
+def test_a_thread_apex_length_is_refused_off_the_dome_height(tmp_path):
+    with pytest.raises(CadError, match="not the thread_length nominal 3.8100 plus"):
+        load_turned_shaft(_apex(tmp_path, "4.25"), BAR, "demo-turned-pin")
+    # A least apex length inside the dome's own height.
+    with pytest.raises(CadError, match="does not reach past the datum_end dome"):
+        load_turned_shaft(
+            _apex(
+                tmp_path,
+                "4.2371",
+                '"thread_apex_length" = [4.0, 4.4]',
+                '"thread_apex_length" = [0.4, 4.4]',
+            ),
+            BAR,
+            "demo-turned-pin",
+        )
+    # A nominal without its band.
+    orphan = _edited(
+        tmp_path,
+        PIN,
+        '"thread_incomplete_max" = 1.27',
+        '"thread_incomplete_max" = 1.27\n"thread_apex_length_nominal" = 4.2371',
+    )
+    with pytest.raises(CadError, match="thread_apex_length: missing"):
+        load_turned_shaft(orphan, BAR, "demo-turned-pin")
+    # Listed but not printed.
+    source = _edited(
+        tmp_path,
+        PIN,
+        '"requirements" = ["dia", "thread", "thread_length"]',
+        '"requirements" = ["dia", "thread", "thread_length", "thread_apex_length"]',
+    )
+    with pytest.raises(CadError, match="thread_apex_length: missing|two-number"):
+        load_turned_shaft(source, BAR, "demo-turned-pin")
+    # A thread run to a square end has no apex past its length.
+    square = _apex(
+        tmp_path,
+        "4.2371",
+        '"kind" = "dome"',
+        '"kind" = "face"',
+        '"requirements" = ["plane", "radius"]',
+        '"requirements" = ["plane"]',
+        '"span" = [0.42710011832079475, 6.35]',
+        '"span" = [0.0, 6.35]',
+    )
+    with pytest.raises(CadError, match="binds only on a thread run to a domed end"):
+        load_turned_shaft(square, BAR, "demo-turned-pin")
