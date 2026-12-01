@@ -146,6 +146,10 @@ _TITLES = {
     "vise": "In the vise, flats up, seen from above",
     "inspect": "Finished part, seen from the side",
 }
+# What the turning tool symbol cuts, and its callout's head (two lines, to
+# keep the callout row narrow).
+_TURNING = ("face", "turn", "groove", "chamfer")
+_TOOL_HEAD = ("turning tool", "(schematic)")
 _X0 = 110.0  # page x of the window's chuck-side end
 _HELD = 10.0  # mm of work drawn in the jaws
 _ARC = 12  # points per dome meridian
@@ -808,7 +812,7 @@ def _lathe(
     to_length = hold == "regrip" or f"face-{other}" in made
     # A ball turner or form tool cuts the dome itself: no turning tool for
     # it (a stepped dome is turned with the turning tool).
-    turning = {"face", "turn", "groove", "chamfer"}
+    turning = set(_TURNING)
     form = f"dome_{out}_form_radius_mm" in values and "steps" not in work
     if tool != "ball-turner" and not form:
         turning.add("dome")
@@ -878,7 +882,12 @@ def _lathe(
             (
                 xm + 30 * u,
                 ym + 30 * u,
-                ["rough the corner,", "{{process.dome_chamfer_in:.3dot}} × 45°"],
+                [
+                    _TOOL_HEAD[0],
+                    f"{_TOOL_HEAD[1]}:",
+                    "rough the corner,",
+                    "{{process.dome_chamfer_in:.3dot}} × 45°",
+                ],
             )
         )
     prefix = f"dome_{out}"
@@ -1085,20 +1094,15 @@ def _labels(
             # The plan's own words, its lines split at "|": a face cut to a
             # size the drawing does not give (read per part).
             text = [line.strip() for line in face_label.split("|")]
-        if tool_at is None:
-            below.append(
-                (
-                    view.x(stub) + 1,
-                    view.down(values.get("stock_dia_mm", 0) / 2 or 1),
-                    text,
-                )
-            )
-        else:
-            below.append(
-                (*tool_at, ["turning tool (schematic):", *text, "cross-slide in"])
-            )
+        # Facing always draws the turning tool: the text goes on it.
+        below.append(
+            (*tool_at, [_TOOL_HEAD[0], f"{_TOOL_HEAD[1]}:", *text, "cross-slide in"])
+        )
     elif tool_at is not None:
-        below.append((*tool_at, ["turning tool (schematic)"]))
+        # A groove alone is plunged with the same symbol, its tool a
+        # grooving one.
+        name = "grooving tool" if work & set(_TURNING) == {"groove"} else _TOOL_HEAD[0]
+        below.append((*tool_at, [name, _TOOL_HEAD[1]]))
     if "turn" in work:
         for name in _diameters(values):
             if values.get(f"{name}_stock") or values.get(f"{name}_as_supplied"):

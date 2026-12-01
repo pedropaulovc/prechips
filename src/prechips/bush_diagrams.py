@@ -1212,8 +1212,9 @@ def _setup(
         y = 2 * _AXIS - top_y + 6
         # A symbol, not to scale: its callout says so, with the facing
         # cut's text (the arrow up is the cross-slide fed in).
-        head = "turning tool (schematic)" + (":" if text else "")
-        below.append((page.x_out + 9, y + 36, [head, *text]))
+        # On two lines, to keep the callout row narrow.
+        head = ["turning tool", "(schematic)" + (":" if text else "")]
+        below.append((page.x_out + 9, y + 36, [*head, *text]))
         groups["cutter"].append(
             _el("path", d=f"M{page.x_out:.2f} {y:.2f}l18 5v44h-18z")
         )
