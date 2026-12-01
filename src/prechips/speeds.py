@@ -209,6 +209,8 @@ def setting_values(
             f"{where}.{min(leads)}: a thread's lead is its feed; "
             "no feed_mm_rev or chip_load_mm_per_tooth beside it"
         )
+    for field in leads:
+        _positive(shared[field], f"{where}.{field}")
     if "flutes" in shared and not chip_load:
         raise CheckError(f"{where}.flutes: requires chip_load_mm_per_tooth")
     if "feed_unit" in shared and not (chip_load or per_rev):
@@ -256,7 +258,7 @@ def setting_values(
         rpm = calculated_rpm(12 * shared["sfm"] / (pi * diameter / 25.4), ranges)
     if rpm is not None:
         values["rpm"] = rpm
-    if "feed" in shared:
+    if "feed" in shared and not leads:
         values["feed"] = shared["feed"]
     if per_rev and "feed" not in operation:
         values["feed"] = per_rev_feed(shared, where, operation, op_where, machine)

@@ -340,3 +340,15 @@ def test_thread_chart_refusals(tmp_path, capsys, shop_text, message):
     assert code == 2
     assert message in err
     assert not out.exists()
+
+
+def test_thread_lead_is_validated_under_an_authored_feed(tmp_path, capsys):
+    text = PLAN.replace(
+        'settings = "finish"\n', 'settings = "finish"\nfeed = "compound handwheel"\n'
+    )
+    code, err, out = run(
+        tmp_path, capsys, text, THREADS.replace("thread_tpi = 20", "thread_tpi = 0")
+    )
+    assert code == 2
+    assert "shop.settings.finish.thread_tpi: expected a positive number" in err
+    assert not out.exists()
