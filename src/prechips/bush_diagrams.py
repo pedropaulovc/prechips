@@ -65,7 +65,9 @@ for ``data-work``;
 ``process.pocket_plunge_dia_in`` (and ``pocket_plunge_depth_in``) a pocket
 plunged under size until ``bore-holder`` bores it out;
 ``data-tap="wrench"`` draws the tap turned in a T-handle wrench (the
-tool's colour) on the tailstock centre, not driven from the tailstock;
+tool's colour) guided by the tailstock's dead centre, its point in the
+wrench's centre hole (a work holder's colour), not driven from the
+tailstock;
 ``data-member`` draws a member on its own bar (the default member when
 omitted or named). Part
 sizes come from the adapter; chuck, jaws, lathe bits, bolt and nut are
@@ -209,6 +211,56 @@ def _recess_anchor(page: _Page, values: dict) -> tuple[float, float]:
     x = (page.x(values["length_mm"]) + page.x(values["recess_z0_mm"])) / 2
     radius = (values["recess_dia_mm"] + values["recess_floor_dia_mm"]) / 4
     return x, 2 * _AXIS - page.up(radius)
+
+
+def _knurl_wheel(
+    groups: Groups, below: list, values: dict, page: _Page, segments: list
+) -> None:
+    """The knurl on each knurled diameter: its wheel (no size on record,
+    schematic) on the operator's side at the middle of the diameter, its
+    teeth along the axis for a straight knurl, crossed for a diamond, the
+    holder behind it, fed along toward the chuck."""
+    for name, z0, z1, radius in segments:
+        if f"{name}_knurl_tpi" not in values:
+            continue
+        a, b = page.span(z0, z1)
+        x, y = (a + b) / 2, 2 * _AXIS - page.up(radius)
+        groups["cutter"] += [
+            _rect(x - 7, y, 14, 20),
+            _rect(x - 11, y + 20, 22, 30),
+        ]
+        if values[f"{name}_knurl_pattern"] == "straight":
+            teeth = [_line(x - 7, y + k, x + 7, y + k) for k in (5, 10, 15)]
+        else:
+            teeth = [_line(x - 7, y + k, x + 7, y + k + 8) for k in (0, 6, 12)]
+            teeth += [_line(x - 7, y + k + 8, x + 7, y + k) for k in (0, 6, 12)]
+        groups["cutter"] += teeth
+        groups["arrow"].append(_line(x + 44, y + 36, x + 16, y + 36))
+        below.append((x, y + 50, ["knurl wheel and holder", "(schematic)"]))
+
+
+def _recess_tool(groups: Groups, below: list, values: dict, page: _Page) -> None:
+    """The dish's tool, a turning tool (no size on record, schematic), its
+    nose at the floor's corner on the operator's side, its body out of the
+    dish past the face; its feed arrowed along the flank, the compound's
+    travel from the floor out to the rim."""
+    x_floor, x_rim = page.x(values["recess_z0_mm"]), page.x(values["length_mm"])
+    y_floor = 2 * _AXIS - page.up(values["recess_floor_dia_mm"] / 2)
+    y_rim = 2 * _AXIS - page.up(values["recess_dia_mm"] / 2)
+    end = max(x_floor, x_rim) + 50
+    groups["cutter"].append(
+        _el(
+            "path",
+            d=f"M{x_floor:.2f} {y_floor:.2f}L{x_floor + 6:.2f} {y_floor - 5:.2f}"
+            f"H{end:.2f}V{y_floor:.2f}Z",
+        )
+    )
+    dx, dy = x_rim - x_floor, y_rim - y_floor
+    start = end + 8
+    groups["arrow"].append(_line(start, y_floor, start + dx, y_floor + dy))
+    below.append(
+        (end - 10, y_floor, ["turning tool", "(schematic):", *_recess_lines()])
+    )
 
 
 def _band(key: str, places: int) -> str:
@@ -475,15 +527,24 @@ def _tailstock_tool(
         # The countersink's cone to scale: its diameter at the hole's mouth
         # the plan's csk_dia_in, else the printed max, and its included
         # angle; the apex that far in from the mouth (the recess floor in a
-        # recess). The cutter's body (not on record) is drawn at that
-        # diameter.
+        # recess). The cutter's body is the plan's csk_body_dia_in (the
+        # tool's own size, its cone standing out of the mouth), else drawn
+        # at the mouth's diameter.
         name = _countersinks(values, out)[0]
         dia = values.get("csk_dia_mm", values[f"{name}_dia_max_mm"])
         angle = values[f"{name}_angle_deg"]
         mouth = 0.0
         if out == "far" and "recess" in values[f"{name}_ends"]:
             mouth = values["recess_depth_mm"]
-        return dia, mouth + dia / 2 / math.tan(math.radians(angle / 2)), angle
+        apex = mouth + dia / 2 / math.tan(math.radians(angle / 2))
+        if "csk_body_dia_in" in parameters:
+            body = _param(parameters, "csk_body_dia_in") * 25.4
+            if body < dia - 1e-6:
+                raise CadError(
+                    "process.csk_body_dia_in: under the Ø the countersink cuts"
+                )
+            return body, apex, angle
+        return dia, apex, angle
     return None
 
 
@@ -1205,8 +1266,9 @@ def _setup(
                 a, b = page.span(z0, z1)
                 lines = [*_knurl_lines(name), *_size(values, name)[:1]]
                 above.append(((a + b) / 2, page.up(radius), lines))
+        _knurl_wheel(groups, below, values, page, segments)
     if "recess" in work:
-        below.append((*_recess_anchor(page, values), _recess_lines()))
+        _recess_tool(groups, below, values, page)
     text = []
     if "face" in work:
         if hold == "regrip":
@@ -1374,6 +1436,28 @@ def _setup(
             # tailstock centre: the wrench turns with the tap.
             xw = x_tail + _STICK - 6
             groups["cutter"].append(_rect(xw - 3, _AXIS - 40, 6, 80))
+            # The tailstock's dead centre guiding it, its 60° point in the
+            # wrench's top centre hole (a work holder, broken off: its size
+            # is not on record).
+            # The point meets the shank's end, just past the tap's break.
+            tip = x_tail + _STICK + 4
+            base = tip + 8 / math.tan(math.radians(30))
+            end = base + 50
+            groups["clamp"].append(
+                _el(
+                    "path",
+                    d=f"M{tip:.2f} {_AXIS:.2f}L{base:.2f} {_AXIS - 8:.2f}"
+                    f"H{end:.2f}{_break(end, _AXIS - 8, _AXIS + 8)}"
+                    f"L{base:.2f} {_AXIS + 8:.2f}Z",
+                )
+            )
+            below.append(
+                (
+                    (base + end) / 2,
+                    _AXIS + 8,
+                    ["dead centre in the", "wrench's centre hole"],
+                )
+            )
             head = "T-handle tap wrench,\nshank on the tailstock centre:"
         above.append((*anchor, [*head.split("\n"), *(lines[t] for t in hole_work)]))
     if "chamfer" in work and chamfers:

@@ -1185,8 +1185,7 @@ def test_a_knurled_knob_binds_its_steps_shoulders_recess_tap_and_countersinks():
     for text in ("recess Ø.58–.60", "to Ø.34–.36 floor,", "countersink"):
         assert text in regrip
     inspect = render_cad_svg(_svg(hold="inspect", datum="seat face"), cad, params)
-    for svg in (regrip, inspect.decode()):
-        assert _recess_leader_lands_on_its_cone(svg)
+    assert _recess_leader_lands_on_its_cone(inspect.decode())
     for text in (
         "Ø.800–.820 over",
         "straight knurl",
@@ -1583,3 +1582,59 @@ def test_the_turning_tool_is_called_out_as_a_schematic():
     svg = render_cad_svg(_svg(hold="bar", out="datum", work="face turn"), plug, BAR)
     assert b"turning tool" in svg and b"(schematic):" in svg
     assert b"cross-slide in" in svg
+
+
+def _cutters(svg: str, role: str = "cutter") -> str:
+    return re.search(rf'class="{role}"[^>]*>(.*?)</g>', svg, re.DOTALL)[1]
+
+
+def test_the_knurl_dish_countersink_and_wrench_draw_their_tools():
+    params = KNOB_BAR | {"regrip_allowance_in": 0.02, "regrip_grip_in": 0.2}
+    cad = load_turned_bush(KNOB, params, "turned-knob")
+    values = cad.values
+    # The knurl: its wheel on the knurled head, the holder behind it, fed
+    # toward the chuck.
+    knurl = render_cad_svg(
+        _svg(hold="bar", out="datum", work="knurl", done="face turn"), cad, params
+    ).decode()
+    assert "knurl wheel and holder" in knurl
+    assert _cutters(knurl).count("<rect") == 2
+    assert "<line" in _cutters(knurl, "arrow")
+    # The dish: a turning tool, its nose at the floor's corner, fed out along
+    # the flank (down and toward the tailstock on the operator's side).
+    regrip = {"hold": "regrip", "out": "far", "z0": "out", "seat": "none"}
+    dish = render_cad_svg(_svg(**regrip, work="recess"), cad, params).decode()
+    assert "turning tool" in dish and "recess Ø.58–.60" in dish
+    x1, y1, x2, y2 = map(
+        float,
+        re.search(
+            r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)"',
+            _cutters(dish, "arrow"),
+        ).groups(),
+    )
+    flank = math.atan2(y2 - y1, x2 - x1)
+    rise = (values["recess_dia_mm"] - values["recess_floor_dia_mm"]) / 2
+    assert flank == pytest.approx(math.atan2(rise, values["recess_depth_mm"]), abs=0.02)
+    # The countersink drawn at its own body, the cone standing out of the mouth.
+    csk = _svg(**regrip, work="countersink", holes="recess tap")
+
+    plain = render_cad_svg(csk, cad, params).decode()
+    body = params | {"csk_body_dia_in": 0.375}
+    wide = render_cad_svg(csk, cad, body).decode()
+    assert plain != wide
+    with pytest.raises(CadError, match="csk_body_dia_in: under the"):
+        render_cad_svg(csk, cad, params | {"csk_body_dia_in": 0.1})
+    # The wrench: the dead centre's point in its centre hole.
+    tap = render_cad_svg(
+        _svg(
+            hold="bar",
+            out="datum",
+            holes="tap",
+            work="tap",
+            tap="wrench",
+            done="face turn drill",
+        ),
+        cad,
+        params,
+    ).decode()
+    assert "dead centre in the" in tap and "<path" in _cutters(tap, "clamp")
