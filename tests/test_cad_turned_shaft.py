@@ -1249,7 +1249,8 @@ def test_a_plan_names_the_face_cut_and_the_vise_holds_ends():
 def test_the_turning_tool_is_called_out_as_a_schematic_fed_by_the_cross_slide():
     cad = load_turned_shaft(SHAFT, BLANK, "demo-turned-shaft")
     svg = render_cad_svg(_svg(hold="blank", work="face"), cad, BLANK).decode()
-    assert "(schematic):" in svg and "cross-slide in" in svg
+    assert "turning tool" in svg and "(schematic):" in svg
+    assert "cross-slide in" in svg
     # Turning alone: the tool named, no facing feed; no tool, no callout.
     svg = render_cad_svg(_svg(hold="blank", work="turn"), cad, BLANK).decode()
     assert "turning tool" in svg and "cross-slide in" not in svg

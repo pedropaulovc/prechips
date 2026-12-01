@@ -829,6 +829,7 @@ def _lathe(
         stub=stub,
         face_label=face_label,
         tool_at=(x + 9, bottom + 30) if work & turning else None,
+        turning=turning,
     )
     if work & turning:
         # The turning tool beside the out end, past the stick-out's witness
@@ -936,20 +937,21 @@ def _lathe(
         radius = values[f"{values['thread_on']}_dia_mm"] / 2
         lines = ["{{cad.thread_designation}}", f"{_band('thread_length', 3)} long"]
         if values["thread_process"] == "single_point":
-            # A 60° threading bit on the thread's top, from the cross slide.
+            # A 60° threading bit from the cross slide, on the operator's
+            # side (below the axis, seen from above).
             a = view.x(z_of(values["thread_z0_mm"]))
             b = view.x(z_of(values["thread_z1_mm"]))
-            x, y = (a + b) / 2, view.up(radius)
+            x, y = (a + b) / 2, view.down(radius)
             groups["cutter"].append(
                 _el(
                     "path",
-                    d=f"M{_pt(x, y)}L{_pt(x + 7, y - 12)}V{y - 40:.2f}"
-                    f"H{x - 7:.2f}V{y - 12:.2f}Z",
+                    d=f"M{_pt(x, y)}L{_pt(x + 7, y + 12)}V{y + 40:.2f}"
+                    f"H{x - 7:.2f}V{y + 12:.2f}Z",
                 )
             )
             # Fed along the thread toward the chuck.
-            groups["arrow"].append(_line(x + 34, y - 26, x + 12, y - 26))
-            above.append((x, y - 40, ["single-point threading bit:", *lines]))
+            groups["arrow"].append(_line(x + 34, y + 26, x + 12, y + 26))
+            below.append((x, y + 40, ["single-point threading bit:", *lines]))
         else:
             x = view.x(face) + 40
             # The die (no size on record, schematic) and its holder from the
@@ -1072,6 +1074,7 @@ def _labels(
     stub: float = 0.0,
     face_label: str | None = None,
     tool_at: tuple[float, float] | None = None,
+    turning: set | None = None,
 ) -> None:
     """The cuts' callouts; ``tool_at`` where the schematic turning tool's
     callout lands, when the picture draws it: the facing text goes there,
@@ -1095,13 +1098,14 @@ def _labels(
             # size the drawing does not give (read per part).
             text = [line.strip() for line in face_label.split("|")]
         # Facing always draws the turning tool: the text goes on it.
+        assert tool_at is not None
         below.append(
             (*tool_at, [_TOOL_HEAD[0], f"{_TOOL_HEAD[1]}:", *text, "cross-slide in"])
         )
     elif tool_at is not None:
         # A groove alone is plunged with the same symbol, its tool a
         # grooving one.
-        name = "grooving tool" if work & set(_TURNING) == {"groove"} else _TOOL_HEAD[0]
+        name = "grooving tool" if work & turning == {"groove"} else _TOOL_HEAD[0]
         below.append((*tool_at, [name, _TOOL_HEAD[1]]))
     if "turn" in work:
         for name in _diameters(values):

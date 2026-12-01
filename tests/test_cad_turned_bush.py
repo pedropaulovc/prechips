@@ -1563,4 +1563,5 @@ def test_data_turn_names_what_was_turned_or_is_still_to_turn():
 def test_the_turning_tool_is_called_out_as_a_schematic():
     plug = load_turned_bush(PLUG, BAR, "turned-plug")
     svg = render_cad_svg(_svg(hold="bar", out="datum", work="face turn"), plug, BAR)
-    assert b"(schematic):" in svg and b"cross-slide in" in svg
+    assert b"turning tool" in svg and b"(schematic):" in svg
+    assert b"cross-slide in" in svg
