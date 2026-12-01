@@ -855,7 +855,7 @@ def test_a_blank_hold_may_name_its_piece_a_trial_offcut():
     offcut = render_cad_svg(
         _svg(hold="blank", work="face", wrap="shim", piece="offcut"), cad, BLANK
     )
-    assert b"Trial offcut in the chuck, seen from the operator's side" in offcut
+    assert b"Trial offcut in the chuck, seen from above" in offcut
     assert b"jaws over a shim wrap on the offcut" in offcut
     assert b"blank" not in offcut.split(b"<text", 1)[-1]
     blank = render_cad_svg(_svg(hold="blank", work="face", wrap="shim"), cad, BLANK)

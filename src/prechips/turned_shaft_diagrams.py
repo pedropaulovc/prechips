@@ -61,7 +61,8 @@ with ``data-work="dome"`` shows that one tool. The vise draws its end mill
 at one moment in both views: on the first flat from above, its pass
 arrowed, and over the flat in the end view, whose parallel is broken off.
 
-Lathe holds are side elevations, chuck at the left, ``data-out`` (``datum``
+Lathe holds are seen from above (the operator at the bottom, so the
+cross-slide feeds in up the page), chuck at the left, ``data-out`` (``datum``
 or ``far``) the part's end toward the tailstock. ``data-work`` lists what the
 setup does: ``face``, ``turn``, ``dome`` (the out end's), ``dome-chamfer``
 (the domed out end's corner roughed off at 45°, ``process.dome_chamfer_in``
@@ -139,9 +140,9 @@ _WORK = (
 _DONE = ("turn", "groove", "thread", "dome-datum", "dome-far", "face-datum", "face-far")
 _TITLES = {
     "saw": "Sawing the blank, seen from the side",
-    "bar": "Bar in the chuck, seen from the operator's side",
-    "blank": "Sawn blank in the chuck, seen from the operator's side",
-    "regrip": "Part turned round in the chuck, seen from the operator's side",
+    "bar": "Bar in the chuck, seen from above",
+    "blank": "Sawn blank in the chuck, seen from above",
+    "regrip": "Part turned round in the chuck, seen from above",
     "vise": "In the vise, flats up, seen from above",
     "inspect": "Finished part, seen from the side",
 }
@@ -485,14 +486,10 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         )
     title = _TITLES[hold]
     if piece == "offcut":
-        title = "Trial offcut in the chuck, seen from the operator's side"
+        title = "Trial offcut in the chuck, seen from above"
     if hold == "blank" and done and piece != "offcut":
         named = end_label or f"{out} end"
-        title = f"Turned round, the {named} out, seen from the operator's side"
-    if "dome" in work and tool == "ball-turner":
-        # The turner swings level about its pivot: the picture is from
-        # above, the turned part's outline the same from either side.
-        title = title.replace("the operator's side", "above")
+        title = f"Turned round, the {named} out, seen from above"
     _title(groups, 20, 24, title)
     made = done | (work & {"turn", "groove", "thread"})
     if "dome" in work:

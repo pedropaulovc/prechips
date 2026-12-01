@@ -1,7 +1,8 @@
 """Turned-part lathe pictures for the ``turned-bush`` template.
 
-One side elevation per setup, spindle axis across the page, chuck at the
-left, tailstock at the right, operator side at the bottom. ``data-hold``
+One view from above per setup, spindle axis across the page, chuck at the
+left, tailstock at the right, operator side at the bottom (the cross-slide
+feeds in up the page). ``data-hold``
 names how the work is held:
 
 - ``bar``: round bar in the chuck, ``process.parts_per_pull`` parts (one by
@@ -134,10 +135,10 @@ _DONE = (
 )
 _CHUCKS = ("3-jaw", "4-jaw")
 _TITLES = {
-    "bar": "Bar in the chuck, seen from the operator's side",
-    "block": "Squared blank in the 4-jaw, seen from the operator's side",
-    "regrip": "Part turned round in the chuck, seen from the operator's side",
-    "mandrel": "Blank on the bolt mandrel, seen from the operator's side",
+    "bar": "Bar in the chuck, seen from above",
+    "block": "Squared blank in the 4-jaw, seen from above",
+    "regrip": "Part turned round in the chuck, seen from above",
+    "mandrel": "Blank on the bolt mandrel, seen from above",
     "inspect": "Finished part, seen from the side",
 }
 _LEFT = 70.0  # chuck face of the body, page px
