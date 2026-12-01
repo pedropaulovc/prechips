@@ -30,7 +30,10 @@ by default on the bar or blank, required in a regrip; a knurled diameter is
 turned to its knurl blank): on the bar or blank another diameter stands at
 the largest turned
 here where those passes run over it, else as it arrived, for a later setup;
-in a regrip the others are finished already; ``data-chamfers`` names the
+with ``turn`` in ``data-done`` it names what the earlier operation turned,
+the same way; in a regrip the others are finished already, and on a regrip
+that faces before it turns (no ``turn`` in ``data-work``) it names the
+diameters still to turn, drawn as they arrived; ``data-chamfers`` names the
 chamfers a setup with ``chamfer`` cuts (all by default); ``data-chuck``
 (``3-jaw`` or ``4-jaw``) names the chuck;
 On a bar or block a part not turned (``turn`` in neither ``data-work`` nor
@@ -692,8 +695,13 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         raise CadError("turned-bush: the bore is reamed at assembly, not on the part")
     if hold == "mandrel" and "bore_dia_mm" not in values:
         raise CadError("turned-bush: a mandrel hold needs the part's bore")
-    if turn is not None and "turn" not in work:
-        raise CadError("turned-bush: data-turn needs turn in data-work")
+    if turn is not None and not (
+        "turn" in work | done or (hold == "regrip" and "face" in work)
+    ):
+        raise CadError(
+            "turned-bush: data-turn needs turn in data-work or data-done, or a"
+            " regrip facing before its turn"
+        )
     if hold == "regrip" and "turn" in work and turn is None:
         raise CadError(
             "turned-bush: a regrip that turns names its diameters in data-turn"
@@ -819,7 +827,22 @@ def _setup(
         stock = _param(parameters, stock_key) * 12.7
     else:
         stock = largest
-    if "turn" in work and hold != "regrip" and turned != {s[0] for s in segments}:
+    if hold == "regrip" and "turn" not in work and turned != {s[0] for s in segments}:
+        # A regrip facing before it turns: the diameters data-turn names (its
+        # turn still to come) stand as they arrived, at the largest finished
+        # diameter where the earlier passes ran over them, else as bought.
+        left = max(seg[3] for seg in segments if seg[0] not in turned)
+        segments = [
+            seg
+            if seg[0] not in turned
+            else (*seg[:3], left if seg[3] < left else stock)
+            for seg in segments
+        ]
+    elif (
+        "turn" in work | done
+        and hold != "regrip"
+        and turned != {s[0] for s in segments}
+    ):
         # On the bar or blank a diameter another (later) setup turns stands
         # at the smallest this setup's passes over it leave, the largest
         # diameter turned here, or as arrived when larger than that. In a

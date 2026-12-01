@@ -847,6 +847,7 @@ A picture template (`data-cad-template`) draws the part from the CAD values and 
   pocket_plunge_dia_in = 0.25
   ```
 - `data-work="dome-chamfer"` (turned-shaft lathe holds): the domed out end's corner roughed off at 45° by `process.dome_chamfer_in`, the turning tool on the compound at 45°.
+- `data-turn` (turned-bush) with `turn` in `data-done` names the diameters the earlier operation turned; the others stand as they arrived. On a regrip that faces before it turns (`data-work="face"`), it names the diameters still to turn, drawn as they arrived.
 - `data-end-label=""` on a turned-shaft inspection leaves the x0 end unmarked. On a vise hold, `data-end-label` names the X0 end and `data-dome-name="crown"` names the dome ("from the crown's root").
 - `data-face-label="face to the body|+ 2 × the trial crown"` (turned-shaft lathe holds) replaces the face callout with the plan's words, lines split at `|`.
 - hex-block: bottom end up, `process.upright_top_max_mm` stands the blank at its faced height.

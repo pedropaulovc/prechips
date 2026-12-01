@@ -1526,3 +1526,35 @@ def test_further_tools_draw_alone_from_the_plans_numbers():
         _svg(hold="regrip", out="far", grip="outer", work="plunge"), plug, BAR
     ).decode()
     assert "sharp-nose tool, flank on the shoulder:" in svg
+
+
+def test_data_turn_names_what_was_turned_or_is_still_to_turn():
+    params = BAR | {"regrip_allowance_in": 0.02}
+    plug = load_turned_bush(PLUG, params, "turned-plug")
+    sizes = {}
+    for key, attrs in (
+        ("all", {"hold": "regrip", "out": "far", "grip": "outer", "work": "face"}),
+        (
+            "pending",
+            {
+                "hold": "regrip",
+                "out": "far",
+                "grip": "outer",
+                "work": "face",
+                "turn": "step",
+            },
+        ),
+    ):
+        svg = render_cad_svg(_svg(**attrs), plug, params).decode()
+        sizes[key] = svg
+    # The step still to turn stands as it arrived: the profile differs.
+    assert sizes["all"] != sizes["pending"]
+    render_cad_svg(
+        _svg(hold="bar", out="datum", work="drill", done="face turn", turn="outer"),
+        plug,
+        params,
+    )
+    with pytest.raises(CadError, match="data-turn needs turn"):
+        render_cad_svg(
+            _svg(hold="bar", out="datum", work="drill", turn="outer"), plug, BAR
+        )
