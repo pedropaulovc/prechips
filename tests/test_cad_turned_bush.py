@@ -562,7 +562,10 @@ def test_an_unseated_regrip_sets_z0_on_its_out_end_and_inspect_names_its_datum()
     assert b"nothing behind the part" not in seated
     assert datum_x(floating) > datum_x(seated)
     inspect = render_cad_svg(_svg(hold="inspect", datum="head-end face"), cad, params)
-    assert b"head-end face" in inspect and b"Z0 datum end" not in inspect
+    assert b"head-end face" in inspect and b">datum end<" not in inspect
+    # A bench check sets no Z0: the default label names the end alone.
+    bench = render_cad_svg(_svg(hold="inspect"), cad, params)
+    assert b">datum end<" in bench and b"Z0" not in bench
     for hold in ("bar", "inspect"):
         with pytest.raises(CadError, match="data-seat is for a regrip"):
             render_cad_svg(_svg(hold=hold, work="face", seat="chuck"), cad, params)
