@@ -182,6 +182,26 @@ def test_a_cutter_below_table_11_is_bounded_at_its_first_row():
     assert "bounded" not in sixteenth[milling._SPINDLE][1]
 
 
+def test_gray_iron_cuts_at_its_unit_power_and_drills_on_the_cast_iron_row():
+    # Table 3a: gray iron 220-240 HB Kp .91 against medium brass .50; Table 8:
+    # cast iron and most brasses share Kd 14,000.
+    config = load_config(None)
+    iron = ("gray_iron", config["materials"]["gray_iron"])
+    brass = ("brass", config["materials"]["brass"])
+    cutter = (6.35, 2, 0.0508)
+    side = {"axial_doc_mm": 2.54, "radial_woc_mm": 0.635}
+    across = [
+        milling._forces(side, "side", m, config, cutter, None, "c")["across"][0]
+        for m in (iron, brass)
+    ]
+    assert across[0] / across[1] == pytest.approx(0.91 / 0.50)
+    thrust = [
+        milling._forces({}, "drill", m, config, cutter, None, "c")[milling._SPINDLE][0]
+        for m in (iron, brass)
+    ]
+    assert thrust[0] == pytest.approx(thrust[1])
+
+
 # The vise-fix squaring cut on its own, for declaration edge cases.
 SETUP = {
     "title": "Square both ends",

@@ -115,6 +115,15 @@ elastic_modulus_gpa = 190.3
 # handbook bases on a limited number of tests.
 drill_kd = 35000.0
 
+[materials.gray_iron]
+# Table 3a PDF1405/p1084: gray cast iron 220-240 HB, the top gray-iron row
+# (ASTM A48 class 40 runs to about 235 HB). Not alloy, malleable or ductile iron.
+unit_power_hp_min_per_in3 = 0.91
+# PDF0741/p420 Typical Elastic Properties: iron, grey cast, 14.5 million psi.
+elastic_modulus_gpa = 100.0
+# Table 8 PDF1411/p1090: cast iron, its only row (150 Bhn; none harder).
+drill_kd = 14000.0
+
 # Beam formulas: PDF0586/p265 cases11-12 (chuck cantilever), PDF0582/p261
 # cases2-3 (pinned supports at actual load position). Round I=pi*D^4/64:
 # PDF0576/p255. Follower uses chuck/pad point supports only AFTER land engagement.

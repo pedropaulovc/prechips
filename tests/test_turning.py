@@ -1,6 +1,7 @@
 """Small analytic oracles for the declared longitudinal-turning screen."""
 
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -233,6 +234,22 @@ def test_partial_config_and_new_material(tmp_path):
     plan = _plan()
     plan.data["turning_material"] = "custom"
     check_turning_deflection(plan, load_config(path))
+
+
+def test_gray_iron_bends_by_its_unit_power_over_its_modulus():
+    # Same cut, same support: bending scales with Kp / E, gray iron
+    # (.91, 100 GPa) against 1018 (.78, 207 GPa).
+    bending = {}
+    for name in ("gray_iron", "steel_1018"):
+        plan = _plan(_cut(max_deflection_mm=1e-9))
+        plan.data["turning_material"] = name
+        with pytest.raises(TurningError) as caught:
+            check_turning_deflection(plan, load_config(None))
+        found = re.search(r"estimated radial bending ([\d.e+-]+) mm", str(caught.value))
+        bending[name] = float(found.group(1))
+    assert bending["gray_iron"] / bending["steel_1018"] == pytest.approx(
+        (0.91 / 100.0) / (0.78 / 207.0), rel=1e-5
+    )
 
 
 @pytest.mark.parametrize(
