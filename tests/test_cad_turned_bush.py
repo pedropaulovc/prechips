@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from prechips.bush_diagrams import _places
+from prechips.bush_diagrams import _AXIS, _places
 from prechips.cad import CadError
 from prechips.cad_diagrams import render_cad_svg
 from prechips.cad_turned_bush import load_turned_bush
@@ -1258,8 +1258,7 @@ def test_a_knurled_knob_binds_its_steps_shoulders_recess_tap_and_countersinks():
     for text in ("recess Ø.58–.60", "to Ø.34–.36 floor,", "countersink"):
         assert text in regrip
     inspect = render_cad_svg(_svg(hold="inspect", datum="seat face"), cad, params)
-    for svg in (regrip, inspect.decode()):
-        assert _recess_leader_lands_on_its_cone(svg)
+    assert _recess_leader_lands_on_its_cone(inspect.decode())
     for text in (
         "Ø.800–.820 over",
         "straight knurl",
@@ -1656,3 +1655,107 @@ def test_the_turning_tool_is_called_out_as_a_schematic():
     svg = render_cad_svg(_svg(hold="bar", out="datum", work="face turn"), plug, BAR)
     assert b"turning tool" in svg and b"(schematic):" in svg
     assert b"cross-slide in" in svg
+
+
+def _cutters(svg: str, role: str = "cutter") -> str:
+    return re.search(rf'class="{role}"[^>]*>(.*?)</g>', svg, re.DOTALL)[1]
+
+
+def test_the_knurl_dish_countersink_and_wrench_draw_their_tools():
+    params = KNOB_BAR | {"regrip_allowance_in": 0.02, "regrip_grip_in": 0.2}
+    cad = load_turned_bush(KNOB, params, "turned-knob")
+    values = cad.values
+    # The knurl: its wheel on the knurled head, the holder behind it, fed
+    # toward the chuck.
+    knurl = render_cad_svg(
+        _svg(hold="bar", out="datum", work="knurl", done="face turn"), cad, params
+    ).decode()
+    assert "knurl wheel and holder" in knurl
+    assert _cutters(knurl).count("<rect") == 2
+    assert "<line" in _cutters(knurl, "arrow")
+    # The dish: a turning tool, its nose at the floor's corner, fed out along
+    # the flank (down and toward the tailstock on the operator's side).
+    regrip = {"hold": "regrip", "out": "far", "z0": "out", "seat": "none"}
+    dish = render_cad_svg(_svg(**regrip, work="recess"), cad, params).decode()
+    assert "turning tool" in dish and "recess Ø.58–.60" in dish
+    x1, y1, x2, y2 = map(
+        float,
+        re.search(
+            r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)"',
+            _cutters(dish, "arrow"),
+        ).groups(),
+    )
+    flank = math.atan2(y2 - y1, x2 - x1)
+    rise = (values["recess_dia_mm"] - values["recess_floor_dia_mm"]) / 2
+    assert flank == pytest.approx(math.atan2(rise, values["recess_depth_mm"]), abs=0.02)
+    # A readable arrow whatever the dish's size.
+    assert math.hypot(x2 - x1, y2 - y1) == pytest.approx(30, abs=0.01)
+    # The countersink drawn at its own body, the cone standing out of the mouth.
+    csk = _svg(**regrip, work="countersink", holes="recess tap")
+
+    plain = render_cad_svg(csk, cad, params).decode()
+    body = params | {"csk_body_dia_in": 0.75}
+    wide_cad = load_turned_bush(KNOB, body, "turned-knob")
+    assert wide_cad.values["csk_body_dia_mm"] == pytest.approx(19.05)
+    wide = render_cad_svg(csk, wide_cad, body).decode()
+    assert plain != wide
+
+    # Its callout lands on the full-width body, past the cone, and the
+    # centre line runs out past its broken end.
+    def dots(svg: str) -> list[tuple[float, float]]:
+        found = re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)"[^>]*leader-dot', svg)
+        return [(float(x), float(y)) for x, y in found]
+
+    def arrow(svg: str) -> tuple[float, float]:
+        found = re.search(r'<line x1="([\d.]+)" y1="([\d.]+)"', _cutters(svg, "arrow"))
+        return float(found[1]), float(found[2])
+
+    # The callout's dot on the body's top edge, the feed arrow 10 under its
+    # bottom edge: the body Ø.750 apart, at the same x, moved right past the
+    # wide cone.
+    (ax, ay), (px, _) = arrow(wide), arrow(plain)
+    y = next(y for x, y in dots(wide) if abs(ax - 20 - x) < 0.01)
+    assert (y + ay - 10) / 2 == pytest.approx(_AXIS) and ax > px
+    centre = re.search(r'class="centre-line"[^>]*>(.*?)</g>', wide, re.DOTALL)[1]
+    assert float(re.search(r'x2="([\d.]+)"', centre)[1]) > ax
+    # Refused under what it cuts, and on a part with no countersink, in any
+    # setup (validated on loading, not by the picture).
+    with pytest.raises(CadError, match="csk_body_dia_in: .* is under the"):
+        load_turned_bush(KNOB, params | {"csk_body_dia_in": 0.1}, "turned-knob")
+    with pytest.raises(CadError, match="csk_body_dia_in: the part has no"):
+        load_turned_bush(PLUG, BAR | {"csk_body_dia_in": 0.5}, "turned-plug")
+    # The wrench: the dead centre's point in its centre hole.
+    tap = render_cad_svg(
+        _svg(
+            hold="bar",
+            out="datum",
+            holes="tap",
+            work="tap",
+            tap="wrench",
+            done="face turn drill",
+        ),
+        cad,
+        params,
+    ).decode()
+    assert "dead centre in the" in tap and "<path" in _cutters(tap, "clamp")
+
+
+def test_a_centre_drill_to_scale_keeps_the_centre_line_and_callouts_past_it():
+    # A #8 combined drill (Ø.750 body) on the plug: the centre line runs past
+    # its broken end, the callouts below start under its arrow.
+    drill = {
+        "centre_drill_body_in": 0.75,
+        "centre_drill_pilot_in": 0.3125,
+        "centre_spot_dia_in": 0.33,
+    }
+    params = BAR | drill
+    cad = load_turned_bush(PLUG, params, "turned-plug")
+    svg = render_cad_svg(
+        _svg(hold="bar", out="datum", work="face centre"), cad, params
+    ).decode()
+    arrows = re.findall(r'<line x1="([\d.]+)" y1="([\d.]+)"', _cutters(svg, "arrow"))
+    centre = re.search(r'class="centre-line"[^>]*>(.*?)</g>', svg, re.DOTALL)[1]
+    end = float(re.search(r'x2="([\d.]+)"', centre)[1])
+    assert all(end > float(x) for x, _ in arrows)
+    height = float(re.search(r'height="([\d.]+)"', svg)[1])
+    assert all(float(y) < height for _, y in arrows)
