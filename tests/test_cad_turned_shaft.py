@@ -1352,3 +1352,65 @@ def test_a_thread_apex_length_is_refused_off_the_dome_height(tmp_path):
     )
     with pytest.raises(CadError, match="binds only on a thread run to a domed end"):
         load_turned_shaft(square, BAR, "demo-turned-pin")
+
+
+def test_a_form_radius_band_sets_the_dome_heights_and_faced_length():
+    # The leaf check passes R.090-.110 about the set R.100: the cap runs from
+    # R.110 on the least Ø (2.79908) to R.090 on the largest (the #4 major).
+    form = BAR | {
+        "dome_form_radius_in": 0.1,
+        "dome_form_radius_min_in": 0.09,
+        "dome_form_radius_max_in": 0.11,
+    }
+    cad = load_turned_shaft(PIN, form, "demo-turned-pin")
+    values = cad.values
+
+    def cap(radius_in: float, root_mm: float) -> float:
+        radius = radius_in * 25.4
+        return radius - math.sqrt(radius**2 - root_mm**2)
+
+    shallow, tall = cap(0.11, 2.79908 / 2), cap(0.09, 0.112 * 25.4 / 2)
+    assert values["dome_datum_form_height_min_mm"] == pytest.approx(shallow)
+    assert values["dome_datum_form_height_max_mm"] == pytest.approx(tall)
+    assert values["dome_datum_form_radius_min_in"] == pytest.approx(0.09)
+    # Without the band the one R.100 cap on the nominal Ø.
+    plain = load_turned_shaft(
+        PIN, BAR | {"dome_form_radius_in": 0.1}, "demo-turned-pin"
+    ).values
+    assert "dome_datum_form_height_min_mm" not in plain
+    # The widest sweep is the smallest R's.
+    assert values["dome_datum_form_sweep_deg"] > plain["dome_datum_form_sweep_deg"]
+    text = render_cad_svg(
+        _svg(hold="regrip", out="datum", work="face dome"), cad, form
+    ).decode()
+    assert "over R.090–.110" in text and "by the turned Ø" not in text
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (
+            {"dome_form_radius_min_in": 0.105, "dome_form_radius_max_in": 0.11},
+            "must hold the set R0.1000",
+        ),
+        (
+            {"dome_form_radius_min_in": 0.07, "dome_form_radius_max_in": 0.11},
+            "inside the drawing's radius band",
+        ),
+        ({"dome_form_radius_min_in": 0.09}, "the form radius band"),
+        (
+            {
+                "dome_datum_form_radius_min_in": 0.09,
+                "dome_datum_form_radius_max_in": 0.11,
+            },
+            "binds only with dome_datum_form_radius_in",
+        ),
+    ],
+)
+def test_a_form_radius_band_is_refused_off_the_set_radius_or_drawing(extra, message):
+    form = BAR | {"dome_form_radius_in": 0.1} | extra
+    with pytest.raises(CadError, match=message):
+        load_turned_shaft(PIN, form, "demo-turned-pin")
+    if len(extra) == 2 and "dome_form_radius_min_in" in extra:
+        with pytest.raises(CadError, match="bind only with dome_form_radius_in"):
+            load_turned_shaft(PIN, BAR | extra, "demo-turned-pin")

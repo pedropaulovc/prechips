@@ -1198,14 +1198,21 @@ def _form_height(values: dict, prefix: str) -> list[str] | None:
     diameter when the plan forms it per part); None for a full hemisphere or
     a dome with no form radius."""
     if f"{prefix}_form_height_min_in" in values:
-        # Formed per part: no one height (nor a hemisphere on every part).
+        # Formed per part, or to any R the leaf check passes: no one height
+        # (nor a hemisphere on every part).
+        by = (
+            f"over R{{{{cad.{prefix}_form_radius_min_in:.3dot}}}}–"
+            f"{{{{cad.{prefix}_form_radius_max_in:.3dot}}}}"
+            if f"{prefix}_form_radius_min_in" in values
+            else "by the turned Ø"
+        )
         return [
             (
                 f"{{{{cad.{prefix}_form_height_min_in:.4dot}}}}–"
                 f"{{{{cad.{prefix}_form_height_max_in:.4dot}}}} high"
             ),
             "at the root,",
-            "by the turned Ø",
+            by,
         ]
     if f"{prefix}_form_radius_in" not in values or (
         abs(values[f"{prefix}_form_radius_mm"] - values[f"{prefix}_root_dia_mm"] / 2)
