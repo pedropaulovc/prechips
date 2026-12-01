@@ -111,6 +111,7 @@ _DONE = (
     "step-drill",
     "ream",
     "pocket",
+    "bore-holder",
     "tap",
     "recess",
 )
@@ -363,8 +364,10 @@ def _chuck(
         ]
 
 
-def _bore_chamfer(values: dict) -> str | None:
-    """The chamfer on the bore's edge, if the part has one."""
+def _bore_chamfer(values: dict, out: str) -> str | None:
+    """The chamfer on the bore's edge reached from the ``out`` end: at that
+    end's face, or at the pocket's floor when the pocket opens there."""
+    ends = {f"{out}_end"} | ({"pocket"} if out == "datum" else set())
     return next(
         (
             key.removesuffix("_edge_of")
@@ -372,6 +375,7 @@ def _bore_chamfer(values: dict) -> str | None:
             if key.startswith("chamfer_")
             and key.endswith("_edge_of")
             and hole == "bore"
+            and values.get(f"{key.removesuffix('_edge_of')}_at_end") in ends
         ),
         None,
     )
@@ -416,8 +420,11 @@ def _tailstock_tool(
         # part has a pocket, else at the faced end: its apex the bore's
         # radius plus the leg past the edge.
         dia = _param(parameters, "hole_chamfer_dia_in") * 25.4
-        floor = values.get("pocket_depth_mm", 0.0)
-        leg = values[f"{_bore_chamfer(values)}_leg_mm"]
+        name = _bore_chamfer(values, out)
+        floor = (
+            values["pocket_depth_mm"] if values[f"{name}_at_end"] == "pocket" else 0.0
+        )
+        leg = values[f"{name}_leg_mm"]
         return dia, floor + values["bore_dia_mm"] / 2 + leg, 90.0
     if token == "ream":
         # The reamer makes the bore's printed size, through as the drill ran.
@@ -483,7 +490,7 @@ def _centre_drill(
     shoulder = cone + (body - pilot) / slope * s
     tip_x = cone - length * s
     point = tip_x - pilot / math.tan(math.radians(59)) * s
-    end = x_tail + _STICK
+    end = max(x_tail + _STICK, shoulder + 20)
     top = [
         (point, _AXIS),
         (tip_x, _AXIS - pilot * s),
@@ -491,18 +498,18 @@ def _centre_drill(
         (shoulder, _AXIS - body * s),
         (end, _AXIS - body * s),
     ]
-    teeth = [
-        (end + (4 if i % 2 else -4), _AXIS - body * s + 2 * body * s * (i + 0.5) / 4)
-        for i in range(4)
-    ]
     bottom = [(x, 2 * _AXIS - y) for x, y in reversed(top[1:])]
-    points = [*top, *teeth, *bottom]
-    groups["cutter"].append(
-        _el("path", d="M" + "L".join(f"{x:.2f} {y:.2f}" for x, y in points) + "Z")
+    d = (
+        "M"
+        + "L".join(f"{x:.2f} {y:.2f}" for x, y in top)
+        + _break(end, _AXIS - body * s, _AXIS + body * s)
+        + "".join(f"L{x:.2f} {y:.2f}" for x, y in bottom[1:])
+        + "Z"
     )
+    groups["cutter"].append(_el("path", d=d))
     y = _AXIS + body * s + 10
-    groups["arrow"].append(_line(x_tail + 50, y, x_tail + 20, y))
-    return x_tail + 30, _AXIS - body * s
+    groups["arrow"].append(_line(end - 10, y, end - 40, y))
+    return (shoulder + end) / 2, _AXIS - body * s
 
 
 def _tailstock(
@@ -595,7 +602,15 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
             f"turned-bush: data-done names what is made before, from"
             f" {', '.join(_DONE)}, none in data-work, on a bar or block hold"
         )
-    others = {"centre", "drill", "ream", "pocket", "countersink"}
+    others = {
+        "centre",
+        "drill",
+        "step-drill",
+        "ream",
+        "pocket",
+        "hole-chamfer",
+        "countersink",
+    }
     if tap_hold not in ("tailstock", "wrench") or (
         tap_hold == "wrench" and ("tap" not in work or work & others)
     ):
@@ -624,10 +639,28 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         missing = [key for key in keys if key not in parameters]
         if token in made and missing:
             raise CadError(f"turned-bush: {token} needs process.{missing[0]}")
-    if "hole-chamfer" in made and not _bore_chamfer(values):
-        raise CadError("turned-bush: hole-chamfer needs a chamfer on the bore's edge")
+    if "hole-chamfer" in made and not _bore_chamfer(values, out):
+        raise CadError(
+            "turned-bush: hole-chamfer needs a chamfer on the bore's edge at"
+            " the out end (its pocket's floor)"
+        )
     if "bore-holder" in made and "pocket_dia_mm" not in values:
         raise CadError("turned-bush: bore-holder bores the part's pocket")
+    if (
+        "bore-holder" in work
+        and _param(parameters, "bore_tool_dia_in") * 25.4 >= values["pocket_dia_mm"]
+    ):
+        raise CadError("process.bore_tool_dia_in: not smaller than the pocket")
+    if "hole-chamfer" in made:
+        leg = values[f"{_bore_chamfer(values, out)}_leg_mm"]
+        mouth = values["bore_dia_mm"] + 2 * leg
+        if _param(parameters, "hole_chamfer_dia_in") * 25.4 <= mouth:
+            raise CadError(
+                "process.hole_chamfer_dia_in: the chamfer mill must be wider"
+                " than the chamfer's mouth"
+            )
+    if "plunge" in work and not ("turn" in made or hold == "regrip"):
+        raise CadError("turned-bush: plunge cuts a turned shoulder's root")
     if "plunge" in made and "shoulder_mm" not in values:
         raise CadError("turned-bush: plunge cuts the root of the part's shoulder")
     if "tap" in made and "tap_thread" not in values:
@@ -688,6 +721,8 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     if "ream" in made:
         holes.add("bore")
     holes |= made & {"pocket", "tap", "recess"}
+    if "bore-holder" in made:
+        holes.add("pocket")
     names = [seg[0] for seg in _segments(values, outer)]
     turned = set(names)
     if turn is not None:
@@ -753,7 +788,11 @@ def _setup(
 ) -> Layout:
     length = _cad(values, "length_mm")
     segments = _segments(values, outer)
-    if "pocket_plunge_dia_in" in parameters and not {"bore-holder"} & (work | done):
+    if (
+        "pocket_plunge_dia_in" in parameters
+        and "pocket_dia_mm" in values
+        and not {"bore-holder"} & (work | done)
+    ):
         # Plunged under size (process.pocket_plunge_dia_in, to
         # pocket_plunge_depth_in or the pocket's floor) and not yet bored
         # out: the pocket stands at the plunge's size.
@@ -830,6 +869,15 @@ def _setup(
         reach = (
             (count - 1) * pitch + length + regrip + max(kerf, parted) + face + clear
         ) + held
+        if (
+            hold == "bar"
+            and count == 1
+            and "run_end_z_mm" in values
+            and "turn" in work | done
+        ):
+            # A body turned on past the parting line: the jaws stand the
+            # clearance beyond its end.
+            reach = max(reach, -values["run_end_z_mm"] + clear + face + held)
     scale = min(14.0, 420.0 / reach, 150.0 / (2 * stock))
     if hold == "regrip":
         page = _Page(_LEFT + 20 + length * scale, scale, length, out)
@@ -901,6 +949,9 @@ def _setup(
                 raise CadError(f"turned-bush: the regrip turns {name} in its jaws")
             if inside and "knurl" in work and f"{name}_knurl_tpi" in values:
                 raise CadError(f"turned-bush: the regrip knurls {name} in its jaws")
+        # The jaws may reach the shoulder face; the root is beside it.
+        if "plunge" in work and z0 + 1e-6 < values["shoulder_mm"] < z1 - 1e-6:
+            raise CadError("turned-bush: the regrip plunges a shoulder in its jaws")
         behind = 0.0
         if seat == "none":
             # Nothing behind the part: the grip must reach its chuck-side end,
@@ -1001,6 +1052,16 @@ def _setup(
                 _rect(a, page.up(radius), b - a, page.size(radius))
             )
         _holes(groups, values, page, shift, holes)
+        if "step-drill" in work | done:
+            # The step drill's hole, hidden, to its full-diameter depth.
+            dia = _param(parameters, "step_drill_dia_in") * 25.4
+            deep = _param(parameters, "step_drill_depth_in") * 25.4
+            a, b = page.span(
+                *((0.0, deep) if out == "datum" else (length - deep, length)), shift
+            )
+            groups["hidden"].append(
+                _rect(a, page.up(dia / 2), b - a, page.size(dia / 2))
+            )
         through = (
             "bore"
             if "bore" in holes and "bore_dia_mm" in values
@@ -1143,14 +1204,6 @@ def _setup(
                 ["parting blade:", "part off"],
             )
         )
-    if "step-drill" in work | done:
-        # The step drill's hole, hidden, to its full-diameter depth.
-        dia = _param(parameters, "step_drill_dia_in") * 25.4
-        deep = _param(parameters, "step_drill_depth_in") * 25.4
-        a, b = (
-            page.span(0.0, deep) if out == "datum" else page.span(length - deep, length)
-        )
-        groups["hidden"].append(_rect(a, page.up(dia / 2), b - a, page.size(dia / 2)))
     if "bore-holder" in work:
         # The end mill in the boring holder from the cross-slide, against
         # the pocket's wall (the operator's side) to its floor, parallel to
@@ -1164,11 +1217,8 @@ def _setup(
             _el(
                 "path",
                 d=f"M{floor:.2f} {y0:.2f}H{end:.2f}"
-                + "".join(
-                    f"L{end + (4 if i % 2 else -4):.2f} {y0 + (y1 - y0) * (i + 0.5) / 4:.2f}"
-                    for i in range(4)
-                )
-                + f"L{end:.2f} {y1:.2f}H{floor:.2f}Z",
+                + _break(end, y0, y1)
+                + f"H{floor:.2f}Z",
             )
         )
         groups["arrow"].append(_line(x_tail + 40, y1 + 10, x_tail + 10, y1 + 10))
@@ -1201,7 +1251,7 @@ def _setup(
         )
         toward = 1 if page.x((larger[1] + larger[2]) / 2) < x else -1
         y = 2 * _AXIS - page.up(root)
-        body = y + 2 * _AXIS - page.up(largest) - y + 40
+        body = 2 * _AXIS - page.up(largest) + 40
         groups["cutter"].append(
             _el(
                 "path",

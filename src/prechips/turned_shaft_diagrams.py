@@ -506,6 +506,7 @@ def _ball_turner(
     view: _View,
     prefix: str,
     below: list[tuple[float, float, list[str]]],
+    largest: float,
 ) -> None:
     """A radius (ball) turner seen from above: its pivot on the axis one
     radius behind the apex (Z0), the bit from the pivot to its tip where it
@@ -555,7 +556,14 @@ def _ball_turner(
         # Schematic: the turntable about the pivot and its handle, swung
         # away from the bit.
         ux, uy = -dx / norm, -dy / norm
-        hx, hy = pivot[0] + ux * 70, pivot[1] + uy * 70
+        # Clipped to stay inside the window and under the part's top, clear
+        # of the chuck and the callouts above.
+        reach = 70.0
+        if ux < 0:
+            reach = min(reach, (pivot[0] - view.x0) / -ux)
+        if uy < 0:
+            reach = min(reach, (pivot[1] - (view.up(largest) - 10)) / -uy)
+        hx, hy = pivot[0] + ux * reach, pivot[1] + uy * reach
         groups["cutter"] += [
             _el(
                 "path",
@@ -867,7 +875,7 @@ def _lathe(
         )
     prefix = f"dome_{out}"
     if "dome" in work and tool == "ball-turner":
-        _ball_turner(groups, values, view, prefix, below)
+        _ball_turner(groups, values, view, prefix, below, largest)
     elif "dome" in work and f"{prefix}_form_radius_mm" in values:
         # The form tool, its concave face standing off the dome it cuts.
         apex = 0.0 if out == "datum" else length

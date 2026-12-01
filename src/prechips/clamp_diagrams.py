@@ -635,7 +635,7 @@ def _plan(
     wide = _cad(values, "width_mm") * s
     x0 = column + (26 + _PLAN_JAW_TEXT if mirror else _PLAN_ROD)
     deep = across * s
-    y0 = low + 100
+    y0 = low + 128
     # The near side's x on the page, and the page x of a station from it.
     near = x0 + wide if mirror else x0
     step = -s if mirror else s
@@ -648,10 +648,10 @@ def _plan(
         _rect(x0 - 20, y0 + deep, wide + 40, 18),
     ]
     groups["part-kept"].append(_rect(x0, y0, wide, deep))
-    # Over the rod's side of the near line; mirrored, the rod runs to the
-    # column's edge, so the label reads leftward over the part.
-    _datum_label(groups, near - 6, y0 - 26, "X0: near side", "end")
-    groups["datum"].append(_line(near, y0 - 22, near, y0 + deep + 22))
+    # At the top of the near line, above the stations' dimensions, reading
+    # into the column over the part.
+    _datum_label(groups, near, y0 - 78, "X0: near side", "end" if mirror else "start")
+    groups["datum"].append(_line(near, y0 - 72, near, y0 + deep + 22))
     bottom = y0 + deep + 40
     if stop is not None:
         rod = _param(parameters, "stop_rod_dia_mm") * s
@@ -679,11 +679,12 @@ def _plan(
     # The jaw label goes at the end away from the near side.
     other = x0 if mirror else x0 + wide
     if up in ("mating", "outside"):
+        # Above the ears' height dimension beside that end.
         for index, line in enumerate(("fixed jaw:", "BOTTOM face")):
             _label(
                 groups,
                 other + (-26 if mirror else 26),
-                y0 - 18 + 16 * index,
+                y0 - 36 + 16 * index,
                 line,
                 "end" if mirror else "start",
             )
@@ -738,8 +739,8 @@ def _inspect(groups: Groups, values: dict, bored: bool) -> Layout:
     face, where the ears' drill exits are. Side by side, to a scale that
     fits the two in the page width, so the picture stays short enough to
     print legibly."""
-    s = min(7.0, 160.0 / _cad(values, "width_mm"))
-    x0, y0 = 100.0, 100.0
+    s = min(7.0, 150.0 / _cad(values, "width_mm"))
+    x0, y0 = 110.0, 100.0
     wide = _cad(values, "width_mm") * s
     depth = "depth" if bored else "bore_axis_depth"
     deep = _cad(values, f"{depth}_mm") * s
@@ -826,7 +827,7 @@ def _inspect(groups: Groups, values: dict, bored: bool) -> Layout:
         )
     # At the outside face, or before the bore at the mating face (up): the
     # height and the ears' height, in the right column.
-    dx = 350.0
+    dx = 340.0
     x0, bore, top = x0 + dx, bore + dx, y0
     tall = _cad(values, "height_mm") * s
     groups["part-kept"].append(_rect(x0, top, wide, tall))
