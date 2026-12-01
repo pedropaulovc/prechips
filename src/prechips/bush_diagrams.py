@@ -19,8 +19,9 @@ names how the work is held:
   diameters stand behind it, inside the jaws' bore;
 - ``mandrel``: the squared blank on a bolt through its bore, the bolt in the
   chuck, a washer and nut on each face;
-- ``inspect``: the finished part alone with its printed sizes, its datum end
-  labelled ``data-datum`` (default "Z0 datum end").
+- ``inspect``: the finished part alone on the bench with its printed sizes,
+  its datum end labelled ``data-datum`` (default "datum end": a bench check
+  sets no Z0).
 
 ``data-out`` (``datum`` or ``far``) names the part's end toward the
 tailstock; ``data-work`` lists what the setup does, from ``face``,
@@ -734,7 +735,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     groups = _groups(root)
     _title(groups, 20, 24, _TITLES[hold])
     if hold == "inspect":
-        return _inspect(groups, values, outer, datum_label or "Z0 datum end")
+        return _inspect(groups, values, outer, datum_label or "datum end")
     if "drill" in made:
         holes.add("bore" if "bore_dia_mm" in values else "tap")
     if "ream" in made:
