@@ -645,6 +645,14 @@ def test_an_unseated_regrip_sets_z0_on_its_out_end_and_inspect_names_its_datum()
     assert b"face to</text>" in seated
     assert b"nothing behind the part" not in seated
     assert datum_x(floating) > datum_x(seated)
+    # Z0 on the end in the jaws: its label past the lower jaw, not on it.
+    label = float(
+        re.search(rb'<text x="([\d.]+)"[^>]*class="datum-label">Z0', seated)[1]
+    )
+    jaws = re.findall(
+        rb'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', group(seated, "clamp")
+    )
+    assert label > max(float(x) + float(w) for x, w in jaws)
     inspect = render_cad_svg(_svg(hold="inspect", datum="head-end face"), cad, params)
     assert b"head-end face" in inspect and b">datum end<" not in inspect
     # A bench check sets no Z0: the default label names the end alone.
@@ -1678,14 +1686,32 @@ def test_the_knurl_dish_countersink_and_wrench_draw_their_tools():
     beside = render_cad_svg(
         _svg(hold="bar", out="far", work="turn knurl", done="face"), cad, params
     ).decode()
-    holder = float(re.search(r'<rect x="([\d.]+)"[^>]*width="14"', _cutters(beside))[1])
-    x1, x2 = map(
+    holder, top = map(
         float,
         re.search(
-            r'<line x1="([\d.]+)" y1="[\d.]+" x2="([\d.]+)"', _cutters(beside, "arrow")
+            r'<rect x="([\d.]+)" y="([\d.]+)" width="22"', _cutters(beside)
         ).groups(),
     )
+    # The knurl's arrow: the one level with the holder (top + 16).
+    arrows = re.findall(
+        r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)"', _cutters(beside, "arrow")
+    )
+    ((x1, x2),) = [
+        (float(a), float(b))
+        for a, y, b in arrows
+        if float(y) == pytest.approx(top + 16)
+    ]
     assert x2 < x1 < holder
+    # No room on the chuck side either: refused, not drawn across the blade
+    # (Ø1.25 bar, parted in the same picture) or the jaws (Ø1.5 bar).
+    for stock, work in ((1.25, "face turn knurl part"), (1.5, "face turn knurl")):
+        wide = params | {"stock_dia_in": stock}
+        with pytest.raises(CadError, match="no room for outer's knurl feed arrow"):
+            render_cad_svg(
+                _svg(hold="bar", out="far", work=work),
+                load_turned_bush(KNOB, wide, "turned-knob"),
+                wide,
+            )
     # The dish: a turning tool, its nose at the floor's corner, fed out along
     # the flank (down and toward the tailstock on the operator's side).
     regrip = {"hold": "regrip", "out": "far", "z0": "out", "seat": "none"}
@@ -1822,6 +1848,26 @@ def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):
     datum = float(re.search(r'x1="([\d.]+)"', _cutters(part, "datum"))[1])
     arrow = float(re.search(r'<line x1="([\d.]+)"', _cutters(part, "arrow"))[1])
     assert arrow < datum < label_at(part)
+    # A .5 mm shim on Ø1.25 bar: the blade's arrow lands past the datum line
+    # and the label stands clear past it.
+    shim = tmp_path / "shim.toml"
+    shim.write_text(
+        thin.read_text(encoding="utf-8")
+        .replace('"value" = 1.5 }', '"value" = 0.5 }')
+        .replace('"length" = [1.45, 1.55]', '"length" = [0.45, 0.55]')
+        .replace('"length_nominal" = 1.5', '"length_nominal" = 0.5')
+        .replace('"span" = [0.0, 1.5]', '"span" = [0.0, 0.5]'),
+        encoding="utf-8",
+    )
+    wide = params | {"stock_dia_in": 1.25}
+    part = render_cad_svg(
+        _svg(hold="bar", out="datum", work="part", done="face turn"),
+        load_turned_bush(shim, wide, "turned-spacer"),
+        wide,
+    ).decode()
+    datum = float(re.search(r'x1="([\d.]+)"', _cutters(part, "datum"))[1])
+    arrow = float(re.search(r'<line x1="([\d.]+)"', _cutters(part, "arrow"))[1])
+    assert datum < arrow and arrow + 8 <= label_at(part)
     # Turned and parted in one picture: past the turning tool's feed arrow,
     # run along to 50 past the out end.
     turned = render_cad_svg(

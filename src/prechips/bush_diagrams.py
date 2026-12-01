@@ -1006,18 +1006,18 @@ def _setup(
         clear = 0.0
         if hold == "bar" and "jaw_clearance_in" in parameters:
             clear = _param(parameters, "jaw_clearance_in") * 25.4
-        reach = (
-            (count - 1) * pitch + length + regrip + max(kerf, parted) + face + clear
-        ) + held
-    # The out end (faced when this picture faces it) from the jaws' fronts.
-    out_at = reach - held - face
-    if hold == "bar" and "stickout_mm" in values:
-        # The bar out of the jaws as the plan pulls it (cad.stickout_mm, to
-        # the arriving end), less the facing allowance once faced: every
-        # picture of the setup stands it the same, at the same scale (the
-        # arriving end's reach, faced or not).
-        out_at = max(out_at, values["stickout_mm"] - values["face_allowance_mm"])
-        reach = held + out_at + values["face_allowance_mm"]
+        # The out end (faced when this picture faces it) from the jaws'
+        # fronts, the facing allowance standing past it while it faces.
+        out_at = (count - 1) * pitch + length + regrip + max(kerf, parted) + clear
+        ahead = face
+        if hold == "bar" and "stickout_mm" in values:
+            # The bar out of the jaws as the plan pulls it (cad.stickout_mm,
+            # to the arriving end), less the facing allowance once faced:
+            # every picture of the setup stands it the same, at one scale
+            # (the arriving end's reach, faced or not).
+            ahead = values["face_allowance_mm"]
+            out_at = max(out_at, values["stickout_mm"] - ahead)
+        reach = held + out_at + ahead
     scale = min(14.0, 420.0 / reach, 150.0 / (2 * stock))
     if hold == "regrip":
         page = _Page(_LEFT + 20 + length * scale, scale, length, out)
@@ -1026,6 +1026,10 @@ def _setup(
     else:
         x_jaw = _LEFT + held * scale
         page = _Page(x_jaw + out_at * scale, scale, length, out)
+    # The chuck's side of the part: the jaws' fronts on the bar or blank,
+    # the mandrel's washer up to the part's chuck end (the regrip's jaws,
+    # set later).
+    jaw_end = x_jaw if hold in ("bar", "block") else page.x_out - length * scale
     x_tail = page.x_out + face * scale
     # The centre line runs out past every tailstock tool drawn, and the
     # callouts below start under the lowest (both set below).
@@ -1271,16 +1275,18 @@ def _setup(
         blade_in_way = "part" in work and page.x(beyond) + 10 > datum_x - 4 - 3 * CHAR
         if hold == "regrip" and jaw_end > datum_x - 4 - 3 * CHAR or blade_in_way:
             # Jaws or the blade reaching under the label's place: it goes on
-            # the tailstock side of the line, past the turning tool's feed
-            # arrow if drawn (up at +28 when facing, else along to +50) and
-            # past the blade's on a part thinner than the label's gap.
+            # the tailstock side of the line, past a regrip's jaws, the
+            # blade's feed arrow on a part thinner than the label's gap, and
+            # the turning tool and its feed arrow when it would sit on them
+            # (up at +28 when facing, else along to +50).
             x = datum_x + 6
-            if "face" in work:
-                x = datum_x + 36
-            elif work & {"turn", "chamfer"}:
-                x = datum_x + 56
+            if hold == "regrip":
+                x = max(x, jaw_end + 4)
             if "part" in work:
                 x = max(x, page.x(beyond) + 14)
+            tool = 30 if "face" in work else 50 if work & {"turn", "chamfer"} else 0
+            if tool and x + 3 * CHAR > page.x_out - 2 and x < page.x_out + tool + 6:
+                x = page.x_out + tool + 6
             _datum_label(groups, x, low + 24, "Z0", "start")
         else:
             _datum_label(groups, datum_x - 4, low + 24, "Z0", "end")
@@ -1318,7 +1324,7 @@ def _setup(
                 lines = [*_knurl_lines(name), *_size(values, name)[:1]]
                 above.append(((a + b) / 2, page.up(radius), lines))
         tool_x = page.x_out if work & {"turn", "face", "chamfer"} else math.inf
-        chuck_x = jaw_end if hold == "regrip" else -math.inf
+        chuck_x = jaw_end
         if "part" in work:
             # The blade's tailstock-side face is on the parting line, its
             # feed arrow 6 past, the arrowhead's half-width beyond.
