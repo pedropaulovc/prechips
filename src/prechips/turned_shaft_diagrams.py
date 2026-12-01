@@ -1200,12 +1200,12 @@ def _form_height(values: dict, prefix: str) -> list[str] | None:
     if f"{prefix}_form_height_min_in" in values:
         # Formed per part, or to any R the leaf check passes: no one height
         # (nor a hemisphere on every part).
-        by = (
-            f"over R{{{{cad.{prefix}_form_radius_min_in:.3dot}}}}–"
-            f"{{{{cad.{prefix}_form_radius_max_in:.3dot}}}}"
-            if f"{prefix}_form_radius_min_in" in values
-            else "by the turned Ø"
-        )
+        by = "by the turned Ø"
+        if f"{prefix}_form_radius_min_in" in values:
+            # .001 in, unless a radius (a gauge leaf's fraction) needs .0001.
+            ends = (values[f"{prefix}_form_radius_{e}_in"] for e in ("min", "max"))
+            fine = any(abs(r * 1000 - round(r * 1000)) > 1e-6 for r in ends)
+            by = f"over R{_band(f'{prefix}_form_radius', 4 if fine else 3)}"
         return [
             (
                 f"{{{{cad.{prefix}_form_height_min_in:.4dot}}}}–"

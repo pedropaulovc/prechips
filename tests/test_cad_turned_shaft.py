@@ -1384,6 +1384,17 @@ def test_a_form_radius_band_sets_the_dome_heights_and_faced_length():
         _svg(hold="regrip", out="datum", work="face dome"), cad, form
     ).decode()
     assert "over R.090–.110" in text and "by the turned Ø" not in text
+    # The drawing prints no height: the drawing's own radius band passes
+    # (its derived heights are the nominal Ø's), and a gauge leaf's fraction
+    # prints to .0001.
+    whole = form | {"dome_form_radius_min_in": 0.08, "dome_form_radius_max_in": 0.12}
+    load_turned_shaft(PIN, whole, "demo-turned-pin")
+    leaf = form | {"dome_form_radius_min_in": 0.09375}
+    cad = load_turned_shaft(PIN, leaf, "demo-turned-pin")
+    text = render_cad_svg(
+        _svg(hold="regrip", out="datum", work="face dome"), cad, leaf
+    ).decode()
+    assert "over R.0938–.1100" in text
 
 
 @pytest.mark.parametrize(
@@ -1398,6 +1409,10 @@ def test_a_form_radius_band_sets_the_dome_heights_and_faced_length():
             "inside the drawing's radius band",
         ),
         ({"dome_form_radius_min_in": 0.09}, "the form radius band"),
+        (
+            {"dome_form_radius_min_in": 0.1, "dome_form_radius_max_in": 0.1},
+            "expected min under max",
+        ),
         (
             {
                 "dome_datum_form_radius_min_in": 0.09,
@@ -1414,3 +1429,18 @@ def test_a_form_radius_band_is_refused_off_the_set_radius_or_drawing(extra, mess
     if len(extra) == 2 and "dome_form_radius_min_in" in extra:
         with pytest.raises(CadError, match="bind only with dome_form_radius_in"):
             load_turned_shaft(PIN, BAR | extra, "demo-turned-pin")
+
+
+def test_a_shared_form_radius_band_needs_a_dome_this_traveler_forms(tmp_path):
+    # The pin's dome made at assembly: the band would bind nothing.
+    source = _edited(
+        tmp_path,
+        PIN,
+        '"precision" = { "radius" = 3 }',
+        '"precision" = { "radius" = 3 }\n"made_at" = "assembly"',
+    )
+    band = {"dome_form_radius_min_in": 0.09, "dome_form_radius_max_in": 0.11}
+    with pytest.raises(CadError, match="on a dome this traveler forms"):
+        load_turned_shaft(
+            source, BAR | {"dome_form_radius_in": 0.1} | band, "demo-turned-pin"
+        )

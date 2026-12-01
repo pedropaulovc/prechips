@@ -246,6 +246,9 @@ def _dome(
         and end == "far_end"
         and "length_band_mm" not in values
     )
+    # A height band the drawing does not print (the radius band's caps on the
+    # nominal diameter): a form radius band is held to the radius band.
+    values[f"{prefix}_height_from_radius"] = caps
     if caps:
         _inward_limits(
             values,
@@ -332,6 +335,8 @@ def _form_radii(
     if not _all_or_none(parameters, keys, "the form radius band"):
         return radius, radius
     low, high = (_positive(parameters[k], f"process.{k}") * 25.4 for k in keys)
+    if low >= high:
+        raise CadError(f"process.{keys[0]}/_max_in: expected min under max")
     if not low - _TOLERANCE <= radius <= high + _TOLERANCE:
         raise CadError(
             f"process.{keys[0]}/_max_in: R{low / 25.4:.4f}–R{high / 25.4:.4f} "
@@ -400,8 +405,9 @@ def _form(
         # Over a radius band, the cap also goes by the diameter's range.
         sizes = roots if radii[0] < radii[1] else (root, root)
     if radii[0] < sizes[1] - _TOLERANCE:
+        least_key = key if radii[0] == radius else f"{key.removesuffix('_in')}_min_in"
         raise CadError(
-            f"process.{key}: R{radii[0] / 25.4:.4f} is under the "
+            f"process.{least_key}: R{radii[0] / 25.4:.4f} is under the "
             f"Ø{2 * sizes[1] / 25.4:.4f} it domes"
         )
     # The nominal's cap lies between the band ends' (a cap grows with Ø and
@@ -410,6 +416,8 @@ def _form(
     height = _cap(radius, min(root, radius))
     caps = [_cap(r, min(s, r)) for r, s in zip(reversed(radii), sizes, strict=True)]
     low, high = values[f"{prefix}_height_band_mm"]
+    if radii[0] < radii[1] and values[f"{prefix}_height_from_radius"]:
+        low = high
     for cap in caps:
         if low < high and not low - _STATION <= cap <= high + _STATION:
             raise CadError(
@@ -1197,13 +1205,17 @@ def load_turned_shaft(path: Path, parameters: dict, part: str) -> CadData:
             "process.dome_form_dia_min_in/_max_in: bind only with "
             "dome_form_radius_in on a dome this traveler forms"
         )
+    # The shared radius band binds only where an end this traveler forms
+    # with the shared radius reads it.
     shared = ("dome_form_radius_min_in", "dome_form_radius_max_in")
-    if any(key in parameters for key in shared) and "dome_form_radius_in" not in (
-        parameters
+    if any(key in parameters for key in shared) and not any(
+        f"{prefix}_form_radius_min_mm" in values
+        and _form_keys(parameters, prefix)[0] == "dome_form_radius_in"
+        for prefix in _DOMES.values()
     ):
         raise CadError(
             "process.dome_form_radius_min_in/_max_in: bind only with "
-            "dome_form_radius_in"
+            "dome_form_radius_in on a dome this traveler forms"
         )
     for prefix in _DOMES.values():
         own = [k for k in parameters if k.startswith(f"{prefix}_form_")]
