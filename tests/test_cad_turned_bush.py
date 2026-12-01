@@ -1759,3 +1759,41 @@ def test_a_centre_drill_to_scale_keeps_the_centre_line_and_callouts_past_it():
     assert all(end > float(x) for x, _ in arrows)
     height = float(re.search(r'height="([\d.]+)"', svg)[1])
     assert all(float(y) < height for _, y in arrows)
+
+
+def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):
+    # The pull's stickout set: the facing picture stands the arriving end
+    # at it, every later picture the faced end the facing allowance short.
+    params = BAR | {"parts_per_pull": 1, "jaw_clearance_in": 0.1}
+    cad = load_turned_bush(PLUG, params, "turned-plug")
+
+    def out_end(svg: str) -> float:
+        kept = re.search(r'class="part-kept"[^>]*>(.*?)</g>', svg, re.DOTALL)[1]
+        return max(float(x) for x in re.findall(r"([\d.]+) [\d.]+", kept))
+
+    face = render_cad_svg(_svg(hold="bar", out="datum", work="face"), cad, params)
+    turn = render_cad_svg(
+        _svg(hold="bar", out="datum", work="turn", done="face"), cad, params
+    )
+    assert out_end(face.decode()) == pytest.approx(out_end(turn.decode()))
+    # Parting a 1.5 mm washer (the spacer made thin): Z0 on the tailstock
+    # side of the datum line, clear of the blade and its arrow.
+    text = SPACER.read_text(encoding="utf-8")
+    for old, new in (
+        ('"value" = 5.0 }', '"value" = 1.5 }'),
+        ('"length" = [4.953, 5.0546]', '"length" = [1.45, 1.55]'),
+        ('"length_nominal" = 5.0', '"length_nominal" = 1.5'),
+        ('"span" = [0.0, 5.0]', '"span" = [0.0, 1.5]'),
+    ):
+        assert old in text
+        text = text.replace(old, new)
+    thin = tmp_path / "cad.toml"
+    thin.write_text(text, encoding="utf-8")
+    cup = load_turned_bush(thin, params, "turned-spacer")
+    part = render_cad_svg(
+        _svg(hold="bar", out="datum", work="part", done="face turn"), cup, params
+    ).decode()
+    label = float(re.search(r'<text x="([\d.]+)"[^>]*class="datum-label">Z0', part)[1])
+    datum = float(re.search(r'class="datum"[^>]*>\s*<line x1="([\d.]+)"', part)[1])
+    arrow = float(re.search(r'<line x1="([\d.]+)"', _cutters(part, "arrow"))[1])
+    assert arrow < datum < label

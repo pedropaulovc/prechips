@@ -1002,6 +1002,14 @@ def _setup(
             # A body turned on past the parting line: the jaws stand the
             # clearance beyond its end.
             reach = max(reach, -values["run_end_z_mm"] + clear + face + held)
+    if hold == "bar" and "stickout_mm" in values:
+        # The bar out of the jaws as the plan pulls it (cad.stickout_mm, to
+        # the arriving end), less the facing allowance once faced: every
+        # picture of the setup stands it the same.
+        reach = max(
+            reach,
+            held + values["stickout_mm"] - values["face_allowance_mm"] + face,
+        )
     scale = min(14.0, 420.0 / reach, 150.0 / (2 * stock))
     if hold == "regrip":
         page = _Page(_LEFT + 20 + length * scale, scale, length, out)
@@ -1250,10 +1258,14 @@ def _setup(
             datum_x = page.x_out
         low = 2 * _AXIS - page.up(largest)
         groups["datum"].append(_line(datum_x, page.up(largest) - 10, datum_x, low + 10))
-        if hold == "regrip" and jaw_end > datum_x - 4 - 3 * CHAR:
-            # Jaws reaching under the label's place: it goes past the facing
-            # tool, on the tailstock side of the line.
-            _datum_label(groups, datum_x + 36, low + 24, "Z0", "start")
+        # The parting blade and its feed arrow (6 past the blade's
+        # tailstock-side face, on the parting line) under the label's place.
+        blade_in_way = "part" in work and page.x(beyond) + 10 > datum_x - 4 - 3 * CHAR
+        if hold == "regrip" and jaw_end > datum_x - 4 - 3 * CHAR or blade_in_way:
+            # Jaws or the blade reaching under the label's place: it goes on
+            # the tailstock side of the line, past the turning tool if drawn.
+            past = 36 if work & {"turn", "face", "chamfer"} else 6
+            _datum_label(groups, datum_x + past, low + 24, "Z0", "start")
         else:
             _datum_label(groups, datum_x - 4, low + 24, "Z0", "end")
     if "turn" in work:
