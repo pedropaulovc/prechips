@@ -1093,6 +1093,16 @@ def _setup(
             # (the arriving end's reach, faced or not).
             ahead = values["face_allowance_mm"]
             out_at = max(out_at, values["stickout_mm"] - ahead)
+        if "tap_drill_thru_depth_mm" in values and values.get("tap_kind") == "thru":
+            # A through tap drilled on past the part: the bar stands out far
+            # enough for the drill's point (the adapter keeps a pulled bar's
+            # jaws clear of it).
+            point = (
+                values["tap_drill_dia_mm"]
+                / 2
+                / math.tan(math.radians(_DRILL_POINT_DEG / 2))
+            )
+            out_at = max(out_at, values["tap_drill_thru_depth_mm"] + point + 1.0)
         reach = held + out_at + ahead
     scale = min(14.0, 420.0 / reach, 150.0 / (2 * stock))
     if hold == "regrip":
@@ -1330,6 +1340,11 @@ def _setup(
             and "tap_drill_thru_depth_mm" in values
             and hold in ("bar", "block")
         )
+        if deep and out == "datum" and dished:
+            raise CadError(
+                "turned-bush: process.tap_drill_depth_mm on a part dished at its"
+                " far end before it is drilled"
+            )
         if through == "tap" and out == "datum" and dished:
             x_hole = page.x(values["recess_z0_mm"], shift)
         elif parted or deep:

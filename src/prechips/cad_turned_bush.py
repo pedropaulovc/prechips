@@ -1000,8 +1000,9 @@ def _tap_mark(parameters: dict, values: dict) -> None:
 def _tap_drill_depth(parameters: dict, values: dict) -> None:
     """The plan's through tap's hole drilled on past the part (room for the
     tap's point), its full diameter ``process.tap_drill_depth_mm`` from the
-    faced end of a pull of one: past the longest part's far end, short of the
-    jaws, and as deep as the tap's mark reaches. Binds
+    faced end of a pull of one: past the longest part's far end, its point
+    short of the jaws (and inside a squared blank), and as deep as the tap's
+    mark reaches. Binds
     ``tap_drill_thru_depth_mm``."""
     key = "process.tap_drill_depth_mm"
     if values.get("tap_kind") != "thru":
@@ -1014,10 +1015,17 @@ def _tap_drill_depth(parameters: dict, values: dict) -> None:
         raise CadError(
             f"{key}: {depth:.3f} mm does not pass the longest part's {longest:.3f} mm"
         )
-    if "jaw_z_mm" in values and depth >= -values["jaw_z_mm"] - _TOLERANCE:
+    # The drill's point runs on past its full diameter.
+    tip = depth + _DRILL_POINT * values["tap_drill_dia_band_mm"][1]
+    if "jaw_z_mm" in values and tip >= -values["jaw_z_mm"] - _TOLERANCE:
         raise CadError(
-            f"{key}: {depth:.3f} mm reaches the jaws {-values['jaw_z_mm']:.3f} mm"
-            " from the faced end"
+            f"{key}: the drill's point {tip:.3f} mm in reaches the jaws"
+            f" {-values['jaw_z_mm']:.3f} mm from the faced end"
+        )
+    if "blank_axial_mm" in values and tip >= values["blank_axial_mm"] - _TOLERANCE:
+        raise CadError(
+            f"{key}: the drill's point {tip:.3f} mm in runs out of the"
+            f" {values['blank_axial_mm']:.3f} mm blank"
         )
     if values.get("tap_mark_mm", 0.0) > depth + _TOLERANCE:
         raise CadError(f"{key}: the tap's mark runs past the drilled hole")
