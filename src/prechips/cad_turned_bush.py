@@ -780,8 +780,6 @@ def _as_supplied(parameters: dict, sizes: dict, values: dict) -> list[str]:
             raise CadError(f"process.{key}: {name!r} is not a banded diameter")
         if parameters[key] and f"{name}_knurl_tpi" in values:
             raise CadError(f"process.{key}: {name} is knurled, so turned to its blank")
-        if parameters[key] and name in values.get("formed", []):
-            raise CadError(f"process.{key}: {name} is formed, so turned to its blank")
         if parameters[key]:
             supplied.append(name)
             values[f"{name}_as_supplied"] = True
@@ -800,12 +798,10 @@ def _rough_sizes(
     )
     for name in turned:
         if f"{name}_turn_min_mm" in values and name not in supplied:
-            # Roughed to this, a side's allowance over its smallest size (a
-            # formed diameter's, its blank: the form tool cuts the rest).
-            least = values[f"{name}_turn_min_mm"]
-            if f"{name}_seat_dia_band_mm" in values:
-                least = values[f"{name}_seat_dia_band_mm"][0]
-            values[f"{name}_rough_dia_mm"] = least + 2 * allowance * 25.4
+            # Roughed to this, a side's allowance over its smallest size.
+            values[f"{name}_rough_dia_mm"] = (
+                values[f"{name}_turn_min_mm"] + 2 * allowance * 25.4
+            )
             # The bar must also reach the rough size it is roughed to.
             sizes[name] = max(sizes[name], values[f"{name}_rough_dia_mm"])
 
@@ -1039,14 +1035,26 @@ def load_turned_bush(path: Path, parameters: dict, part: str) -> CadData:
     ]
     for name in values["formed"]:
         _form(features[name], name, frame, values)
-        # The bar reaches the blank, the arc's ends.
+        # The bar reaches the blank, the arc's ends; turning leaves the
+        # blank (its least, the turning screen's and the rough size's), the
+        # form tool the rest.
         sizes[name] = max(sizes[name], values[f"{name}_seat_dia_band_mm"][1])
+        values[f"{name}_turn_min_mm"] = values[f"{name}_seat_dia_band_mm"][0]
+        if name == "outer" and {"seat", "form"} & {
+            n.removeprefix("outer_") for n in turned if n.startswith("outer_")
+        }:
+            raise CadError("outer: a member named seat or form meets its keys")
     _tiles(values, body)
     values["step_diameters"] = [name for name in body if name.startswith("step_")]
     for name in turned:
         if name.startswith("outer_"):
             _tiles(values, [name, *(n for n in body if n != "outer")])
     supplied = _as_supplied(parameters, sizes, values)
+    if set(supplied) & set(values["formed"]):
+        raise CadError(
+            f"process.as_supplied_{min(set(supplied) & set(values['formed']))}:"
+            " a formed diameter is turned to its blank"
+        )
     members_found, members_outer = [], []
     for name in turned:
         configuration = features[name].get("configuration")

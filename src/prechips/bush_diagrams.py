@@ -400,6 +400,17 @@ def _forms(values: dict) -> dict[str, tuple[float, float]]:
     }
 
 
+def _arc_radius(values: dict, name: str, station: float) -> float:
+    """A formed diameter's radius at ``station``: its concave arc through
+    the drawn waist."""
+    waist, arc = values[f"{name}_waist_z_mm"], values[f"{name}_form_radius_mm"]
+    return (
+        values[f"{name}_dia_mm"] / 2
+        + arc
+        - math.sqrt(max(0.0, arc * arc - (station - waist) ** 2))
+    )
+
+
 def _profile(
     page: _Page, segments: list, shift: float, forms: dict | None = None
 ) -> Element:
@@ -890,7 +901,7 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
                 f" ({', '.join(names)})"
             )
     formed = set(values.get("formed", [])) & set(names)
-    if "form" in done and not (formed and "turn" in done and formed <= turned):
+    if "form" in done and not ("turn" in done and formed & turned):
         raise CadError(
             "turned-bush: form in data-done needs a formed diameter, turned"
             " (turn in data-done, data-turn naming it)"
@@ -968,7 +979,16 @@ def _setup(
         for seg in segments
     ]
     forms = {name: arc for name, arc in forms.items() if name not in blank}
-    tops = {name: values[f"{name}_seat_dia_mm"] / 2 for name in forms}
+
+    def size(seg: tuple, station: float | None = None) -> float:
+        """A diameter's radius as drawn at ``station``, else its outermost
+        (a formed one's arc at its ends)."""
+        if seg[0] not in forms:
+            return seg[3]
+        if station is None:
+            return max(_arc_radius(values, seg[0], z) for z in seg[1:3])
+        return _arc_radius(values, seg[0], station)
+
     if (
         "pocket_plunge_dia_in" in parameters
         and "pocket_dia_mm" in values
@@ -984,7 +1004,7 @@ def _setup(
             else values["pocket_depth_mm"],
         }
     stock_key = values.get(f"{outer}_stock_key", "stock_dia_in")
-    largest = max(tops.get(seg[0], seg[3]) for seg in segments)
+    largest = max(size(seg) for seg in segments)
     count = 1
     if hold == "bar" and "parts_per_pull" in parameters:
         count = int(_param(parameters, "parts_per_pull"))
@@ -994,7 +1014,7 @@ def _setup(
     elif hold in ("block", "mandrel"):
         stock = _param(parameters, "blank_side_in") * 12.7
     elif "turn" in work and any(
-        seg[3] >= largest - 1e-6 for seg in segments if seg[0] in turned
+        size(seg) >= largest - 1e-6 for seg in segments if seg[0] in turned
     ):
         # A regrip turning the largest diameter turns it from the bar.
         stock = _param(parameters, stock_key) * 12.7
@@ -1004,11 +1024,11 @@ def _setup(
         # A regrip facing before it turns: the diameters data-turn names (its
         # turn still to come) stand as they arrived, at the largest finished
         # diameter where the earlier passes ran over them, else as bought.
-        left = max(seg[3] for seg in segments if seg[0] not in turned)
+        left = max(size(seg) for seg in segments if seg[0] not in turned)
         segments = [
             seg
             if seg[0] not in turned
-            else (*seg[:3], left if seg[3] < left else stock)
+            else (*seg[:3], left if size(seg) < left else stock)
             for seg in segments
         ]
     elif (
@@ -1020,9 +1040,9 @@ def _setup(
         # at the smallest this setup's passes over it leave, the largest
         # diameter turned here, or as arrived when larger than that. In a
         # regrip the others are finished already and drawn so.
-        left = max(seg[3] for seg in segments if seg[0] in turned)
+        left = max(size(seg) for seg in segments if seg[0] in turned)
         segments = [
-            seg if seg[0] in turned else (*seg[:3], left if seg[3] < left else stock)
+            seg if seg[0] in turned else (*seg[:3], left if size(seg) < left else stock)
             for seg in segments
         ]
     if hold in ("bar", "block") and "turn" not in work | done:
@@ -1032,12 +1052,6 @@ def _setup(
     # left as it arrived (bar or an earlier pass's size) straight.
     waists = {seg[0] for seg in segments if seg[3] == values[f"{seg[0]}_dia_mm"] / 2}
     forms = {name: arc for name, arc in forms.items() if name in waists}
-    tops = {name: top for name, top in tops.items() if name in forms}
-
-    def size(seg: tuple) -> float:
-        """A diameter's outermost radius as drawn (a formed one's seat)."""
-        return tops.get(seg[0], seg[3])
-
     # The part as drawn: the datum line and leaders reach its largest size.
     largest = max(size(seg) for seg in segments)
     face = 0.0
@@ -1121,11 +1135,17 @@ def _setup(
         ):
             end_station = length if out == "datum" else 0.0
             r_end = next(
-                size(seg) for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
+                size(seg, end_station)
+                for seg in segments
+                if seg[1] <= end_station <= seg[2] + 1e-6
             )
             x_run = min(end, page.x_out + values["run_end_z_mm"] * scale)
-            if page.x_out + values["run_end_z_mm"] * scale <= end + 1e-6:
-                # Turned back through the whole kerf.
+            if (
+                "turn" in done
+                and page.x_out + values["run_end_z_mm"] * scale <= end + 1e-6
+            ):
+                # Turned back through the whole kerf earlier: the blade parts
+                # the turned Ø (turned here, the kerf's hatch is the bar's).
                 r_kerf = r_end
         y_end, low_end = page.up(r_end), 2 * _AXIS - page.up(r_end)
         groups["part-rest"].append(
@@ -1252,7 +1272,7 @@ def _setup(
             radius = stock
             if "turn" in work | done:
                 radius = next(
-                    size(seg)
+                    size(seg, end_station)
                     for seg in segments
                     if seg[1] <= end_station <= seg[2] + 1e-6
                 )
@@ -1271,7 +1291,9 @@ def _setup(
             # Left on the parted end for the regrip to face off.
             end_station = length if out == "datum" else 0.0
             radius = next(
-                size(seg) for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
+                size(seg, end_station)
+                for seg in segments
+                if seg[1] <= end_station <= seg[2] + 1e-6
             )
             a, b = sorted((page.x(beyond, shift), page.x(end_station, shift)))
             groups["part-kept"].append(
@@ -1328,7 +1350,9 @@ def _setup(
         if hold == "regrip":
             end_station = 0.0 if out == "datum" else length
             radius = next(
-                size(seg) for seg in segments if seg[1] <= end_station <= seg[2] + 1e-6
+                size(seg, end_station)
+                for seg in segments
+                if seg[1] <= end_station <= seg[2] + 1e-6
             )
             groups["part-arriving"].append(
                 _rect(page.x_out, page.up(radius), face * scale, page.size(radius))
@@ -1389,7 +1413,7 @@ def _setup(
                 continue
             a, b = page.span(z0, z1)
             lines = _size(values, name)
-            if name in values.get("formed", []) and "form" not in done:
+            if name in blank:
                 # Turned to its blank; the form tool cuts the arc later.
                 seat = _band(f"{name}_seat_dia", _places(values, f"{name}_seat_dia"))
                 lines = [f"Ø{seat} blank"]
@@ -1510,7 +1534,9 @@ def _setup(
         # its nose at the root (the smaller diameter), plunged in X.
         station = values["shoulder_mm"]
         sizes = [
-            size(seg) for seg in segments if seg[1] - 1e-6 <= station <= seg[2] + 1e-6
+            size(seg, station)
+            for seg in segments
+            if seg[1] - 1e-6 <= station <= seg[2] + 1e-6
         ]
         root = min(sizes)
         x = page.x(station)
@@ -1519,7 +1545,8 @@ def _setup(
         larger = next(
             seg
             for seg in segments
-            if seg[1] - 1e-6 <= station <= seg[2] + 1e-6 and size(seg) == max(sizes)
+            if seg[1] - 1e-6 <= station <= seg[2] + 1e-6
+            and size(seg, station) == max(sizes)
         )
         toward = 1 if page.x((larger[1] + larger[2]) / 2) < x else -1
         if toward < 0:
@@ -1650,7 +1677,9 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     segments = _segments(values, outer)
     forms = _forms(values)
     largest = max(
-        values[f"{seg[0]}_seat_dia_mm"] / 2 if seg[0] in forms else seg[3]
+        max(_arc_radius(values, seg[0], z) for z in seg[1:3])
+        if seg[0] in forms
+        else seg[3]
         for seg in segments
     )
     scale = min(14.0, 360.0 / length, 170.0 / (2 * largest))

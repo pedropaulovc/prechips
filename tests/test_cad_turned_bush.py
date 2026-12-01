@@ -1913,6 +1913,10 @@ def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):
         _svg(hold="bar", out="datum", work="turn part", done="face"), washer, params
     ).decode()
     assert label_at(turned) >= datum + 56
+    # Turned in the same picture: the blade parts what the bar brought, the
+    # kerf hatched at its full Ø.
+    heights = re.findall(r'height="([\d.]+)"', _cutters(turned, "part-removed"))
+    assert max(map(float, heights)) == pytest.approx(0.625 * 25.4 * 9.4488, abs=0.5)
 
 
 _WAIST = '"requirements" = ["dia"]\n"axis" = [0.0, 1.0, 0.0]\n"at" = [0.0, 0.0, 0.0]\n"span" = [5.08, 7.366]\n'
@@ -1971,7 +1975,7 @@ def test_a_concave_neck_binds_its_arc_and_draws_it_once_formed(tmp_path):
             KNOB_BAR,
         )
     # Bought at its waist band, it would never be formed.
-    with pytest.raises(CadError, match="step_waist is formed"):
+    with pytest.raises(CadError, match="a formed diameter is turned to its blank"):
         load_turned_bush(neck, KNOB_BAR | {"as_supplied_step_waist": 1}, "turned-knob")
     # A waist off the middle: the arc misses the seat band at the far end.
     wrong = _edited(
