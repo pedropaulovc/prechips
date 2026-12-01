@@ -1986,3 +1986,26 @@ def test_a_concave_neck_binds_its_arc_and_draws_it_once_formed(tmp_path):
     )
     with pytest.raises(CadError, match="outside seat_dia"):
         load_turned_bush(wrong, KNOB_BAR, "turned-knob")
+
+
+def test_a_through_tap_drilled_deeper_than_the_part_draws_its_depth():
+    # process.tap_drill_depth_mm: the hole's hidden edges (and the drill's
+    # full diameter) run that far from the faced end, past the part.
+    cad = load_turned_bush(KNOB, KNOB_BAR, "turned-knob")
+    picture = _svg(hold="bar", out="far", work="drill", done="face turn")
+
+    def hole(params: dict) -> tuple[float, float]:
+        svg = render_cad_svg(picture, cad, params).decode()
+        rects = re.findall(
+            r'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', _cutters(svg, "hidden")
+        )
+        return min(float(x) for x, _ in rects), max(
+            float(x) + float(w) for x, w in rects
+        )
+
+    left, right = hole(KNOB_BAR | {"tap_drill_depth_mm": 20.32})
+    scale = 150.0 / (2 * KNOB_BAR["stock_dia_in"] * 12.7)
+    assert right - left == pytest.approx(20.32 * scale, abs=0.05)
+    assert left < hole(KNOB_BAR)[0]
+    with pytest.raises(CadError, match="short of the through tap's far end"):
+        render_cad_svg(picture, cad, KNOB_BAR | {"tap_drill_depth_mm": 5.0})

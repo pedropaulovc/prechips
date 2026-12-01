@@ -65,6 +65,8 @@ for ``data-work``;
 ``centre_spot_dia_in`` draw the centre drill to scale;
 ``process.pocket_plunge_dia_in`` (and ``pocket_plunge_depth_in``) a pocket
 plunged under size until ``bore-holder`` bores it out;
+``process.tap_drill_depth_mm`` a through tap's hole drilled on past the part
+to that full-diameter depth from the faced end;
 ``data-tap="wrench"`` draws the tap turned in a T-handle wrench (the
 tool's colour) guided by the tailstock's dead centre, its point in the
 wrench's centre hole (a work holder's colour), not driven from the
@@ -1335,6 +1337,30 @@ def _setup(
             a, b = sorted((x_end, x_cut))
             groups["hidden"].append(_rect(a, page.up(radius), b - a, page.size(radius)))
             x_hole = a
+        if (
+            through == "tap"
+            and hold in ("bar", "block")
+            and "tap_drill_depth_mm" in parameters
+            and not (out == "datum" and dished)
+        ):
+            # The plan drills the through tap's hole deeper, to its full
+            # diameter process.tap_drill_depth_mm from the faced end (room for
+            # the tap's point past the part): its hidden edges run on there.
+            if count > 1:
+                raise CadError("process.tap_drill_depth_mm: a pull of one part")
+            depth = _param(parameters, "tap_drill_depth_mm")
+            x_deep = page.x_out - depth * scale
+            if x_deep > x_end + 1e-6:
+                raise CadError(
+                    "process.tap_drill_depth_mm: short of the through tap's far end"
+                )
+            if x_deep < x_hole:
+                radius = values["tap_drill_dia_mm"] / 2
+                a, b = sorted((x_deep, x_hole))
+                groups["hidden"].append(
+                    _rect(a, page.up(radius), b - a, page.size(radius))
+                )
+                x_hole = x_deep
         # How deep from the faced end the through hole runs: through every
         # part out of the jaws.
         run = (page.x_out - x_hole) / scale
