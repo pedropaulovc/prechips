@@ -1489,3 +1489,40 @@ def test_a_control_datum_must_exist_and_be_turned(tmp_path):
     )
     with pytest.raises(CadError, match="datum_end.datum: expected the part's bore"):
         load_turned_bush(edited, {}, "turned-plug")
+
+
+def test_further_tools_draw_alone_from_the_plans_numbers():
+    params = BAR | {
+        "stock_dia_in": 0.5,
+        "step_drill_dia_in": 0.228,
+        "step_drill_depth_in": 0.18,
+        "hole_chamfer_dia_in": 0.25,
+        "bore_tool_dia_in": 0.1875,
+    }
+    cup = load_turned_bush(CUP, params, "turned-cup")
+    for work, done, text in (
+        ("step-drill", "face turn drill", "drill Ø.2280, full Ø .180 deep"),
+        ("hole-chamfer", "face turn drill pocket", "90° chamfer mill"),
+        ("bore-holder", "face turn drill pocket", "boring holder, cross-slide:"),
+    ):
+        svg = render_cad_svg(
+            _svg(hold="bar", out="datum", work=work, done=done), cup, params
+        ).decode()
+        assert text in svg
+        # One tool: no turning bit or parting blade beside it.
+        assert "parting blade" not in svg and "face the end" not in svg
+    # A pocket plunged under size: the plunge's tool and label.
+    plunged = params | {"pocket_plunge_dia_in": 0.25}
+    svg = render_cad_svg(
+        _svg(hold="bar", out="datum", work="pocket", done="face turn drill"),
+        cup,
+        plunged,
+    ).decode()
+    assert "plunge Ø.2500, under the bore-out" in svg
+    with pytest.raises(CadError, match="step-drill needs process.step_drill_dia_in"):
+        render_cad_svg(_svg(hold="bar", out="datum", work="step-drill"), cup, BAR)
+    plug = load_turned_bush(PLUG, BAR, "turned-plug")
+    svg = render_cad_svg(
+        _svg(hold="regrip", out="far", grip="outer", work="plunge"), plug, BAR
+    ).decode()
+    assert "sharp-nose tool, flank on the shoulder:" in svg

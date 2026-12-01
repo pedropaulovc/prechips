@@ -942,7 +942,16 @@ def test_a_form_cut_dome_is_labelled_on_its_tool_and_ends_by_their_names():
     ).decode()
     assert "Turned round, the thread end out" in turned
     for svg, message in (
-        (_svg(hold="inspect", **{"end-label": " "}), "non-blank"),
+        (
+            _svg(
+                hold="blank",
+                out="far",
+                work="face",
+                done="face-datum",
+                **{"end-label": " "},
+            ),
+            "non-blank",
+        ),
         (_svg(hold="regrip", work="face", **label), "on inspect"),
         (_svg(hold="blank", work="face", **label), "turned-round blank"),
         (_svg(hold="inspect", **{"end-label": "the head end, A"}), "runs off"),
@@ -1122,7 +1131,9 @@ def test_a_dome_picture_may_draw_the_ball_turner_in_place_of_the_form_tool():
         cad,
         HEADED_BAR,
     )
-    assert b"ball turner, from above:" in swept
+    assert b"ball turner (schematic):" in swept
+    # One view direction: the turner swings level, the picture from above.
+    assert b"seen from above" in swept and b"operator's side" not in swept
     assert b"R.070 about a pivot on the axis," in swept
     assert "swept 0–63° from the apex".encode() in swept
     # The form tool's label is not drawn.
@@ -1185,3 +1196,12 @@ def test_the_saw_picture_draws_its_vise_bed_and_blade_on_the_waste_side():
         saw = render_cad_svg(_svg(hold="saw"), cad, parameters).decode()
         assert "saw vise, schematic," in saw and "saw bed" in saw
         assert "feeding down" in saw
+
+
+def test_an_inspection_may_leave_its_x0_end_unmarked():
+    cad = load_turned_shaft(SHAFT, BLANK, "demo-turned-shaft")
+    marked = render_cad_svg(_svg(hold="inspect"), cad, BLANK).decode()
+    bare = render_cad_svg(_svg(hold="inspect", **{"end-label": ""}), cad, BLANK)
+    assert "datum end" in marked and "datum end" not in bare.decode()
+    with pytest.raises(CadError, match="data-end-label"):
+        render_cad_svg(_svg(hold="blank", work="face", **{"end-label": ""}), cad, BLANK)

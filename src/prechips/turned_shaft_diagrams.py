@@ -38,7 +38,8 @@ One picture per setup, drawn from the ``turned_shaft`` adapter's values.
   end (``datum`` or ``far``: the end its lengths are read from) at the left,
   marked "<end> end" or ``data-end-label`` (the plan's own name for it).
 
-``data-end-label`` names the one end a picture names, in the plan's words:
+``data-end-label`` names the one end a picture names, in the plan's words
+(empty on an inspection: the x0 end left unmarked):
 the inspection's x0 end, or a turned-round blank's out end in its caption.
 ``data-piece="offcut"`` on a ``blank`` hold not turned round (its
 ``data-done`` may only list ``face-<out>``, its out end faced; no
@@ -331,14 +332,17 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
             "turned-shaft: data-x0 is datum or far, on a vise or inspect hold"
         )
     end_label = root.attrib.pop("data-end-label", None)
+    # On an inspection an empty label leaves the x0 end unmarked.
+    blank_label = end_label is not None and not end_label.strip()
     if end_label is not None and (
-        not end_label.strip() or not (hold == "inspect" or (hold == "blank" and done))
+        (blank_label and hold != "inspect")
+        or not (hold == "inspect" or (hold == "blank" and done))
     ):
         raise CadError(
             "turned-shaft: data-end-label is a non-blank label, on inspect"
             " or a turned-round blank"
         )
-    x0_label = end_label or f"{x0} end"
+    x0_label = None if blank_label else end_label or f"{x0} end"
     wrap = root.attrib.pop("data-wrap", "none")
     if wrap not in ("none", "shim") or (
         wrap == "shim" and hold not in ("bar", "blank")
@@ -433,6 +437,10 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     if hold == "blank" and done and piece != "offcut":
         named = end_label or f"{out} end"
         title = f"Turned round, the {named} out, seen from the operator's side"
+    if "dome" in work and tool == "ball-turner":
+        # The turner swings level about its pivot: the picture is from
+        # above, the turned part's outline the same from either side.
+        title = title.replace("the operator's side", "above")
     _title(groups, 20, 24, title)
     made = done | (work & {"turn", "groove", "thread"})
     if "dome" in work:
@@ -493,6 +501,21 @@ def _ball_turner(
         (tip[0] - nx, tip[1] - ny),
         (start[0] - nx, start[1] - ny),
     ]
+    if start == pivot:
+        # Schematic: the turntable about the pivot and its handle, swung
+        # away from the bit.
+        ux, uy = -dx / norm, -dy / norm
+        hx, hy = pivot[0] + ux * 70, pivot[1] + uy * 70
+        groups["cutter"] += [
+            _el(
+                "path",
+                d=f"M{pivot[0] - uy * 4:.2f} {pivot[1] + ux * 4:.2f}"
+                f"L{hx - uy * 4:.2f} {hy + ux * 4:.2f}"
+                f"L{hx + uy * 4:.2f} {hy - ux * 4:.2f}"
+                f"L{pivot[0] + uy * 4:.2f} {pivot[1] - ux * 4:.2f}Z",
+            ),
+            _el("circle", cx=f"{pivot[0]:.2f}", cy=_AXIS, r=16),
+        ]
     groups["cutter"].append(_el("path", d="M" + "L".join(_pt(*p) for p in bit) + "Z"))
     if start == pivot:
         groups["cutter"].append(_el("circle", cx=f"{pivot[0]:.2f}", cy=_AXIS, r=3.5))
@@ -502,7 +525,7 @@ def _ball_turner(
             tip[0],
             tip[1],
             [
-                "ball turner, from above:",
+                "ball turner (schematic):",
                 f"R{{{{cad.{prefix}_form_radius_in:.3dot}}}} about a pivot on the axis,",
                 *height,
                 f"swept 0–{{{{cad.{prefix}_form_sweep_deg:.0f}}}}° from the apex",
@@ -921,13 +944,14 @@ def _labels(
         text = (
             ["face the bar end", "for the stub"] if stub else ["face the end", "to Z0"]
         )
-        if to_length:
-            band = (
-                _band("faced_length")
-                if "faced_length_min_in" in values
-                else _length_text(values)
-            )
-            text = ["face to length", band]
+        if to_length and "faced_length_min_in" in values:
+            text = ["face to length", _band("faced_length")]
+        elif to_length and "length_min_in" in values:
+            text = ["face to length", _band("length")]
+        elif to_length:
+            # The drawing gives the length only as a REF: no size to face
+            # to, so none printed; the operation states what it faces to.
+            text = ["face the end", "square"]
         below.append(
             (view.x(stub) + 1, view.down(values.get("stock_dia_mm", 0) / 2 or 1), text)
         )
@@ -1078,7 +1102,7 @@ def _inspect(
     made: set,
     as_left: bool,
     x0: str,
-    x0_label: str,
+    x0_label: str | None,
     names: dict | None = None,
 ) -> Layout:
     """The part as it leaves, its ``data-x0`` end (the end lengths are read
@@ -1100,10 +1124,11 @@ def _inspect(
     groups["centre-line"].append(_line(left - 30, _AXIS, right + 30, _AXIS))
     largest = max(r for _, r in top_profile)
     top, bottom = view.up(largest), view.down(largest)
-    groups["datum"].append(_line(left, top - 10, left, bottom + 10))
-    if len(_bound(x0_label)) * CHAR > left - 6:
-        raise CadError("turned-shaft: data-end-label runs off the picture")
-    _datum_label(groups, left - 6, bottom + 24, x0_label, "end")
+    if x0_label is not None:
+        groups["datum"].append(_line(left, top - 10, left, bottom + 10))
+        if len(_bound(x0_label)) * CHAR > left - 6:
+            raise CadError("turned-shaft: data-end-label runs off the picture")
+        _datum_label(groups, left - 6, bottom + 24, x0_label, "end")
     # Seen across the flats' normal (drawn up): a hole along the line of
     # sight is a circle.
     flats = _names(values, "flat_", "_across_mm")

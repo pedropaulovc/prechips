@@ -789,6 +789,66 @@ Instruction and step text, and every other text the sheet prints from the plan o
 
 A setup has at most one `diagram`, printed under its heading. An operation's `diagram` prints just before that operation's row, grouped with it so a page break cannot separate them, for a later stage of the same clamping (a hole layout after facing, say). Operation pictures print wherever setup pictures do (`setup_diagrams` in `features`) and add their roles to the picture key; a profile's required-diagram rule (`setup_diagrams` in `enforce`) asks for the setup's picture only, which an operation picture cannot replace.
 
+### Generated pictures: one tool per picture
+
+A picture template (`data-cad-template`) draws the part from the CAD values and the tools from the plan's numbers. Each picture shows one moment, and every tool it draws has its feed arrowed. A setup's picture shows its first cutting operation; each later tool gets its own operation `diagram` drawn from the same template, with what came before marked done. The module docstrings (`bush_diagrams.py`, `turned_shaft_diagrams.py`, `clamp_diagrams.py`) list every attribute. These are the ones a plan uses to split a setup into per-operation pictures:
+
+- `data-done` (turned-bush, bar or block hold): work done earlier, drawn finished with no tool and no callout, from `face turn centre drill step-drill ream pocket tap recess`. `data-work` then names only this operation's tool. A part with `turn` in neither attribute stands at the bar's size.
+
+  ```xml
+  <svg xmlns="http://www.w3.org/2000/svg" data-cad-template="turned-bush"
+       data-hold="bar" data-out="datum" data-work="drill" data-done="face turn centre"/>
+  ```
+
+- `data-done` (turned-shaft) lists what earlier setups made (`turn groove thread dome-datum dome-far face-datum face-far`). On a trial offcut (`data-piece="offcut"`) it may only list its out end faced (`face-datum` or `face-far`, matching `data-out`). `data-dome-tool="ball-turner"` with `data-work="dome"` draws the ball turner alone.
+
+  ```xml
+  <svg xmlns="http://www.w3.org/2000/svg" data-cad-template="turned-shaft"
+       data-hold="blank" data-piece="offcut" data-out="datum" data-wrap="shim"
+       data-work="dome" data-dome-tool="ball-turner" data-done="face-datum"/>
+  ```
+
+- `process.blade_width_in` (both lathe templates): the parting blade is drawn at the blade's own width, its tailstock-side face on the parting line; `part_kerf_in` (blade plus allowance) stays the kerf. A blade wider than the kerf is refused. When a setup parts the bar (`part_kerf_in` given), every picture of it that drills, reams or through-taps runs the hole and tool past the parting line.
+
+  ```toml
+  [parameters]
+  part_kerf_in = 0.075
+  blade_width_in = 0.0625
+  ```
+
+- `process.trial_face_in` (turned-shaft): what a trial offcut's facing takes off, in place of the blank's face stock.
+
+  ```toml
+  [parameters]
+  trial_face_in = 0.02
+  ```
+
+- `data-tap="wrench"` (turned-bush, `tap` the only tailstock token in `data-work`): the tap turned by hand in a T-handle wrench, its shank on the tailstock centre, the wrench in the tool's colour.
+
+  ```xml
+  <svg xmlns="http://www.w3.org/2000/svg" data-cad-template="turned-bush"
+       data-hold="bar" data-out="datum" data-work="tap" data-tap="wrench"
+       data-done="face turn centre drill"/>
+  ```
+
+- Further turned-bush tool tokens for `data-work`, each drawn to the plan's size:
+  - `step-drill`: a second drill (`step_drill_dia_in`) to its full diameter at `step_drill_depth_in`.
+  - `hole-chamfer`: a 90° chamfer mill (`hole_chamfer_dia_in`) breaking the bore's edge by its chamfer, on the pocket floor if the part has one.
+  - `bore-holder`: an end mill (`bore_tool_dia_in`) in a boring holder from the cross-slide, on the pocket wall to its floor.
+  - `plunge`: a sharp-nose tool, flank on the shoulder face, plunged at the root.
+- `centre` draws the combined centre drill to scale when the plan gives `centre_drill_body_in`, `centre_drill_pilot_in` and `centre_spot_dia_in` (optional `centre_drill_pilot_len_in`). Without them it stays a schematic point.
+- `pocket_plunge_dia_in` (optional `pocket_plunge_depth_in`): the pocket is plunged under size and bored out later (`bore-holder`). Until then, pictures draw the plunge's tool and hole.
+
+  ```toml
+  [parameters]
+  centre_drill_body_in = 0.25
+  centre_drill_pilot_in = 0.109
+  centre_spot_dia_in = 0.18
+  pocket_plunge_dia_in = 0.25
+  ```
+- `data-end-label=""` on a turned-shaft inspection leaves the x0 end unmarked.
+- Shims, soft jaws and straps in an authored picture are `class="clamp"`, keyed "vise jaw, work holder". The sheet's one picture key lists every role its pictures draw.
+
 ## Development
 
 ```sh

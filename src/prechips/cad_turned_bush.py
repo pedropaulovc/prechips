@@ -689,6 +689,7 @@ def _chamfer(item: dict, name: str, features: dict, values: dict) -> None:
     for key in ("edge_of", "at_end"):
         if item.get(key) not in features:
             raise CadError(f"{name}.{key}: expected a feature of this part")
+    values[f"{name}_edge_of"] = item["edge_of"]
 
 
 def _bar_size(values: dict, name: str, bar_mm: float, key: str) -> None:

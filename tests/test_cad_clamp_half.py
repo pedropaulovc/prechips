@@ -8,7 +8,7 @@ import pytest
 from prechips.cad import CadError
 from prechips.cad_clamp_half import load_clamp_half
 from prechips.cad_diagrams import SVG_NS, render_cad_svg
-from prechips.clamp_diagrams import _shown_pass
+from prechips.clamp_diagrams import _SPLIT, _plan_scale, _shown_pass
 from prechips.shaft_diagrams import CHAR
 
 SVG = f"{{{SVG_NS}}}"
@@ -288,7 +288,7 @@ def _datum_x(svg: str) -> float:
 def test_lying_holds_put_the_near_side_where_the_hold_does():
     front = load_clamp_half(FRONT, PICTURES, "clamp-front")
     back = load_clamp_half(BACK, PICTURES | PAIR, "clamp-back")
-    width = back.values["width_mm"] * 6
+    width = back.values["width_mm"] * _plan_scale(back.values["width_mm"])
 
     def hold(cad, up, work):
         return _picture(cad, PICTURES, step="half", up=up, work=work)
@@ -301,11 +301,11 @@ def test_lying_holds_put_the_near_side_where_the_hold_does():
     ):
         plain, mirror = hold(cad, *left), hold(cad, *right)
         assert _datum_x(mirror) >= _datum_x(plain) + width - 0.01
-        assert _text_x(mirror, "X0: near side") > _datum_x(mirror)
-        # The jaw label, now ending left of the part, stays on the page at
-        # the pictures' conservative glyph width.
-        label = "fixed jaw: BOTTOM face"
-        assert _text_x(mirror, label) > len(label) * CHAR
+        # The plan in the right column: its labels stay in it, the jaw
+        # label ending left of the part when mirrored.
+        assert _text_x(mirror, "X0: near side") < _datum_x(mirror)
+        label = "BOTTOM face"
+        assert _text_x(mirror, label) - len(label) * CHAR > _SPLIT
     assert _datum_x(hold(back, "mating", "face-off")) == _datum_x(
         hold(back, "mating", "face")
     )
@@ -377,7 +377,11 @@ def test_tools_are_drawn_to_scale():
         return _group(_picture(cad, parameters, step="half", **attrs), "cutter")
 
     # The end mill along the jaws, 1/2 in wide at the picture's px per mm
-    # (6 lying, 4 upright) and its stick-out tall; from above a 1/2 in circle.
+    # (6 lying, 4 upright) and its stick-out tall; from above a 1/2 in circle
+    # at the plan column's own scale.
+    def plan(cad):
+        return _plan_scale(cad.values["width_mm"])
+
     side, above = cutters(front, up="bottom", work="face")
     assert _span(side, 0) == pytest.approx(12.7 * 6, abs=0.2)
     assert _span(side, 1) == pytest.approx(28.45 * 6, abs=0.2)
@@ -385,7 +389,7 @@ def test_tools_are_drawn_to_scale():
     # 12 % of the diameter deep, its apex the tool's true end.
     rise = float(re.search(r"A\s*[-\d.]+\s+([-\d.]+)", side.get("d"))[1])
     assert rise == pytest.approx(0.12 * 12.7 * 6, abs=0.1)
-    assert float(above.get("r")) == pytest.approx(12.7 * 3, abs=0.01)
+    assert float(above.get("r")) == pytest.approx(12.7 / 2 * plan(front), abs=0.01)
     upright = cutters(front, up="end", work="face", end="first")[0]
     assert _span(upright, 0) == pytest.approx(12.7 * 4, abs=0.2)
     # One moment per picture: facing the outside face draws the end mill in
@@ -393,15 +397,15 @@ def test_tools_are_drawn_to_scale():
     # (the front's #9, the back's #29) in both, and no end mill.
     side, above = cutters(front, up="outside", work="face")
     assert _span(side, 0) == pytest.approx(12.7 * 6, abs=0.2)
-    assert float(above.get("r")) == pytest.approx(12.7 * 3, abs=0.01)
+    assert float(above.get("r")) == pytest.approx(12.7 / 2 * plan(front), abs=0.01)
     for cad in (front, back):
         drill, hole = cutters(cad, up="outside", work="drill")
-        width = cad.values["ear_dia_in"] * 25.4 * 6
-        assert _span(drill, 0) == pytest.approx(width, abs=0.2)
-        assert float(hole.get("r")) == pytest.approx(width / 2, abs=0.01)
+        width = cad.values["ear_dia_in"] * 25.4
+        assert _span(drill, 0) == pytest.approx(width * 6, abs=0.2)
+        assert float(hole.get("r")) == pytest.approx(width / 2 * plan(cad), abs=0.01)
     # The tap at its thread's major diameter, the guide at its own sizes; the
     # wrench turns with the tap, so it is drawn as the tool too.
-    tap, wrench, point, guide, plan = cutters(back, up="outside", work="tap")
+    tap, wrench, point, guide, above_tap = cutters(back, up="outside", work="tap")
     assert wrench.tag.endswith("rect")
     assert _span(tap, 0) == pytest.approx(
         back.values["ear_thread_major_mm"] * 6, abs=0.2
@@ -411,12 +415,12 @@ def test_tools_are_drawn_to_scale():
     cone = 4.7625 * 3 / math.tan(math.radians(30))
     assert _span(point, 1) == pytest.approx(cone, abs=0.2)
     assert _span(guide, 0) == pytest.approx(12.7 * 6, abs=0.2)
-    assert float(plan.get("r")) == pytest.approx(
-        back.values["ear_thread_major_mm"] * 3, abs=0.01
+    assert float(above_tap.get("r")) == pytest.approx(
+        back.values["ear_thread_major_mm"] / 2 * plan(back), abs=0.01
     )
-    # The pair's end mill on the bore's wall.
+    # The pair's end mill on the bore's wall, at the pair's 4.5 px per mm.
     pair = _group(_picture(back, PICTURES | PAIR, step="pair"), "cutter")[0]
-    assert float(pair.get("r")) == pytest.approx(12.7 * 3, abs=0.01)
+    assert float(pair.get("r")) == pytest.approx(12.7 / 2 * 4.5, abs=0.01)
 
 
 def test_the_work_stop_is_drawn_where_the_template_fits_it():
@@ -434,7 +438,8 @@ def test_the_work_stop_is_drawn_where_the_template_fits_it():
     # shown.
     svg, (bar,) = rods(front, **hold, stop="rod")
     ys = [y for _, y in _points(bar)]
-    assert max(ys) - min(ys) == pytest.approx(9.525 * 6, abs=0.2)
+    plan = _plan_scale(front.values["width_mm"])
+    assert max(ys) - min(ys) == pytest.approx(9.525 * plan, abs=0.2)
     assert "work stop rod not shown (see from above)" in svg
     assert "work stop:" not in svg
     assert "work stop rod not shown" not in _picture(
@@ -448,7 +453,7 @@ def test_the_work_stop_is_drawn_where_the_template_fits_it():
         tip = _datum_x(svg)
         assert all((x - tip) * outward >= -0.1 for x in xs)
         # Its break line's teeth stand off its far end, away from the blank.
-        assert max((x - tip) * outward for x in xs) == pytest.approx(133, abs=0.2)
+        assert max((x - tip) * outward for x in xs) == pytest.approx(63, abs=0.2)
     # Named once, upright, with when it is set.
     svg, _ = rods(front, up="end", work="face", end="first", stop="rod-labelled")
     assert "work stop: Ø.375 rod from its post" in svg
@@ -497,8 +502,8 @@ def test_one_picture_draws_both_halves_bound_to_each():
                 max(ys) - min(ys) for ys in ([y for _, y in _points(r)] for r in rods)
             ]
             assert widths == [
-                pytest.approx(9.525 * 6, abs=0.2),
-                pytest.approx(76.2, abs=0.2),
+                pytest.approx(9.525 * _plan_scale(front.values["width_mm"]), abs=0.2),
+                pytest.approx(12.7 * _plan_scale(back.values["width_mm"]), abs=0.2),
             ]
             # The rod named once, from the front's own parameters
             # ({{process.KEY}} bound to the front whichever part draws it).
