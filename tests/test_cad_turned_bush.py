@@ -1894,3 +1894,54 @@ def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):
         _svg(hold="bar", out="datum", work="turn part", done="face"), washer, params
     ).decode()
     assert label_at(turned) >= datum + 56
+
+
+_WAIST = '"requirements" = ["dia"]\n"axis" = [0.0, 1.0, 0.0]\n"at" = [0.0, 0.0, 0.0]\n"span" = [5.08, 7.366]\n'
+_NECK = (
+    '"requirements" = ["dia", "radius", "seat_dia"]\n"axis" = [0.0, 1.0, 0.0]\n'
+    '"at" = [0.0, 0.0, 0.0]\n"span" = [5.08, 7.366]\n"profile" = "concave_arc"\n'
+    '"dia_at" = 6.223\n"radius" = [1.9, 2.1]\n"radius_nominal" = 2.0\n'
+    '"seat_dia" = [{seat}]\n"seat_dia_nominal" = 11.64\n'
+)
+
+
+def test_a_concave_neck_binds_its_arc_and_draws_it_once_formed(tmp_path):
+    # The knob's waist formed to an R2 arc through its Ø10.922 middle: the
+    # arc meets both ends at Ø11.64, the seat band round it.
+    neck = _edited(KNOB, tmp_path, _WAIST, _NECK.format(seat="11.5, 11.8"))
+    cad = load_turned_bush(neck, KNOB_BAR, "turned-knob")
+    values = cad.values
+    assert values["formed"] == ["step_waist"]
+    assert values["step_waist_form_radius_mm"] == 2.0
+    assert values["step_waist_seat_dia_mm"] == 11.64
+    assert values["step_waist_waist_z_mm"] == pytest.approx(6.223)
+
+    def outline(svg: str) -> int:
+        return _cutters(svg, "part-kept").count("L")
+
+    # On the bar: straight at the blank, turned to it, until form is done.
+    blank = render_cad_svg(
+        _svg(hold="bar", out="far", work="drill", done="face turn"), cad, KNOB_BAR
+    ).decode()
+    formed = render_cad_svg(
+        _svg(hold="bar", out="far", work="drill", done="face turn form"), cad, KNOB_BAR
+    ).decode()
+    assert outline(formed) >= outline(blank) + 2 * 23
+    turning = render_cad_svg(
+        _svg(hold="bar", out="far", work="turn", turn="step_waist", done="face"),
+        cad,
+        KNOB_BAR,
+    ).decode()
+    assert "Ø.453–.465 blank" in turning
+    # The bench: its radius and waist at the waist.
+    inspect = render_cad_svg(_svg(hold="inspect"), cad, KNOB_BAR).decode()
+    assert ">R.08,<" in inspect and ">waist<" in inspect and ">Ø.420–.440<" in inspect
+    # A waist off the middle: the arc misses the seat band at the far end.
+    wrong = _edited(
+        KNOB,
+        tmp_path,
+        _WAIST,
+        _NECK.format(seat="11.5, 11.8").replace('dia_at" = 6.223', 'dia_at" = 5.6'),
+    )
+    with pytest.raises(CadError, match="outside seat_dia"):
+        load_turned_bush(wrong, KNOB_BAR, "turned-knob")

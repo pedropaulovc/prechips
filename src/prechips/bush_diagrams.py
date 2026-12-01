@@ -45,7 +45,8 @@ operation made, drawn made with no tool and no callout, from ``face`` (Z0
 marked), ``turn`` (the part stands turned, no arriving bar over it),
 ``centre`` (nothing to draw), ``drill``, ``step-drill``, ``ream``,
 ``pocket``, ``bore-holder`` (the pocket at its bored size), ``tap`` and
-``recess`` (their holes drawn),
+``recess`` (their holes drawn) and ``form`` (a concave neck formed: its arc
+drawn, else its blank at the seat Ø, turned as such),
 so one operation's picture shows only its own tool; the turning tool is a
 symbol, called out "turning tool (schematic)" with the facing text and
 "cross-slide in" when it faces; every tool drawn has
@@ -135,6 +136,7 @@ _DONE = (
     "bore-holder",
     "tap",
     "recess",
+    "form",
 )
 _CHUCKS = ("3-jaw", "4-jaw")
 _TITLES = {
@@ -389,12 +391,36 @@ class _Page:
         return 2 * radius * self.scale
 
 
-def _profile(page: _Page, segments: list, shift: float) -> Element:
-    """Solid stepped outline of one part, ``shift`` mm from the out end."""
+def _forms(values: dict) -> dict[str, tuple[float, float]]:
+    """``{name: (waist station, arc radius)}`` of the diameters formed to a
+    concave arc, mm."""
+    return {
+        name: (values[f"{name}_waist_z_mm"], values[f"{name}_form_radius_mm"])
+        for name in values.get("formed", [])
+    }
+
+
+def _profile(
+    page: _Page, segments: list, shift: float, forms: dict | None = None
+) -> Element:
+    """Solid stepped outline of one part, ``shift`` mm from the out end; a
+    diameter in ``forms`` drawn as its concave arc out from the waist (its
+    radius) to both ends."""
     points = []
-    for _, z0, z1, radius in sorted(segments, key=lambda seg: page.x(seg[1], shift)):
-        x0, x1 = page.span(z0, z1, shift)
-        points += [(x0, page.up(radius)), (x1, page.up(radius))]
+    for name, z0, z1, radius in sorted(segments, key=lambda seg: page.x(seg[1], shift)):
+        if name not in (forms or {}):
+            x0, x1 = page.span(z0, z1, shift)
+            points += [(x0, page.up(radius)), (x1, page.up(radius))]
+            continue
+        waist, arc = forms[name]
+        run = [
+            (
+                page.x(z, shift),
+                page.up(radius + arc - math.sqrt(arc * arc - (z - waist) ** 2)),
+            )
+            for z in (z0 + (z1 - z0) * k / 24 for k in range(25))
+        ]
+        points += sorted(run)
     top = "L".join(f"{x:.2f} {y:.2f}" for x, y in points)
     bottom = "L".join(f"{x:.2f} {2 * _AXIS - y:.2f}" for x, y in reversed(points))
     return _el("path", d=f"M{top}L{bottom}Z")
@@ -913,6 +939,15 @@ def _setup(
 ) -> Layout:
     length = _cad(values, "length_mm")
     segments = _segments(values, outer)
+    # A diameter formed to a concave arc: on the bar or blank until ``form``
+    # is done it stands at its blank (the seat Ø), straight; formed after.
+    forms = _forms(values)
+    if hold in ("bar", "block") and "form" not in done:
+        segments = [
+            (*seg[:3], values[f"{seg[0]}_seat_dia_mm"] / 2) if seg[0] in forms else seg
+            for seg in segments
+        ]
+        forms = {}
     if (
         "pocket_plunge_dia_in" in parameters
         and "pocket_dia_mm" in values
@@ -1154,7 +1189,7 @@ def _setup(
     run = None
     for index in range(count):
         shift = index * pitch
-        groups["part-kept"].append(_profile(page, segments, shift))
+        groups["part-kept"].append(_profile(page, segments, shift, forms))
         if "turn" in work:
             for name, z0, z1, radius in segments:
                 # In a regrip only the named diameters are cut here.
@@ -1309,6 +1344,9 @@ def _setup(
                 continue
             a, b = page.span(z0, z1)
             lines = _size(values, name)
+            if name in values.get("formed", []) and "form" not in done:
+                # Turned to its blank; the form tool cuts the arc later.
+                lines = [f"Ø{_band(f'{name}_seat_dia', 3)} blank"]
             if f"{name}_knurl_tpi" in values:
                 # Turned to its knurl blank; the knurl raises it into its band.
                 lines = [f"Ø{{{{cad.{name}_knurl_blank_in:.3dot}}}} blank"]
@@ -1613,7 +1651,7 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     if outer_y - (9 if placings[-1] else 19) < 34:
         raise CadError("turned-bush: the shoulder dimensions run off the top")
     page = _Page(datum + length * scale, scale, length, "far")
-    groups["part-kept"].append(_profile(page, segments, 0.0))
+    groups["part-kept"].append(_profile(page, segments, 0.0, _forms(values)))
     _holes(groups, values, page, 0.0, set(_HOLES))
     groups["centre-line"].append(_line(datum - 40, _AXIS, page.x_out + 40, _AXIS))
     low = 2 * _AXIS - page.up(largest)
@@ -1628,6 +1666,13 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     items = []
     for name, z0, z1, radius in segments:
         a, b = page.span(z0, z1)
+        if name in values.get("formed", []):
+            # Formed: its arc's radius and the waist, labelled at the waist.
+            first, *rest = _size(values, name)
+            lines = [f"R{{{{cad.{name}_form_radius_in:.2dot}}}},", "waist", first]
+            x = page.x(values[f"{name}_waist_z_mm"])
+            items.append((x, 2 * _AXIS - page.up(radius), lines + rest))
+            continue
         items.append(((a + b) / 2, 2 * _AXIS - page.up(radius), _size(values, name)))
     if "recess_dia_mm" in values:
         items.append((*_recess_anchor(page, values), _recess_lines()))

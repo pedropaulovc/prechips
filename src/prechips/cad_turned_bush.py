@@ -329,6 +329,41 @@ def _diameter(
     return least_bar
 
 
+def _form(item: dict, name: str, frame: tuple, values: dict) -> None:
+    """A diameter formed to a concave arc (``profile = "concave_arc"``): its
+    ``dia`` band the waist, at the station ``dia_at``, a ``radius`` band
+    (the form tool's), and a ``seat_dia`` band, the blank turned before
+    forming, where the arc meets both ends of the span. Binds
+    ``<name>_form_radius_*``, ``<name>_seat_dia_*`` and
+    ``<name>_waist_z_mm``; refused unless the arc through the waist at its
+    nominal radius reaches the seat band at both ends."""
+    if item.get("profile") != "concave_arc":
+        raise CadError(f"{name}.profile: expected concave_arc")
+    requirements = set(item.get("requirements", []))
+    if not {"dia", "radius", "seat_dia"} <= requirements:
+        raise CadError(f"{name}: a concave_arc needs dia, radius and seat_dia")
+    radius = _limits(item, "radius", name, f"{name}_form_radius", values)
+    r = _nominal(item, "radius_nominal", radius, name)
+    values[f"{name}_form_radius_mm"], values[f"{name}_form_radius_in"] = r, r / 25.4
+    seat = _limits(item, "seat_dia", name, f"{name}_seat_dia", values)
+    values[f"{name}_seat_dia_mm"] = _nominal(item, "seat_dia_nominal", seat, name)
+    z0, z1 = values[f"{name}_z0_mm"], values[f"{name}_z1_mm"]
+    waist_z = _station(frame, _number(item.get("dia_at"), f"{name}.dia_at"))
+    if not z0 < waist_z < z1:
+        raise CadError(f"{name}.dia_at: expected a station inside its span")
+    values[f"{name}_waist_z_mm"] = waist_z
+    waist = values[f"{name}_nominal_mm"] / 2
+    for end in (z0, z1):
+        if abs(end - waist_z) >= r:
+            raise CadError(f"{name}: the arc's radius does not reach its span's ends")
+        rise = r - math.sqrt(r * r - (end - waist_z) ** 2)
+        if not seat[0] - _TOLERANCE <= 2 * (waist + rise) <= seat[1] + _TOLERANCE:
+            raise CadError(
+                f"{name}: the arc through the waist meets the end at"
+                f" Ø{2 * (waist + rise):.3f} mm, outside seat_dia"
+            )
+
+
 def _knurl(item: dict, name: str, values: dict) -> None:
     """A knurled diameter: its band is over the knurl. The blank is turned
     to the tracking diameter at or under the band's middle (a whole number of
@@ -988,6 +1023,9 @@ def load_turned_bush(path: Path, parameters: dict, part: str) -> CadData:
     for name in turned:
         if "knurl" in features[name].get("requirements", []):
             _knurl(features[name], name, values)
+    values["formed"] = [name for name in turned if "profile" in features[name]]
+    for name in values["formed"]:
+        _form(features[name], name, frame, values)
     _tiles(values, body)
     values["step_diameters"] = [name for name in body if name.startswith("step_")]
     for name in turned:
