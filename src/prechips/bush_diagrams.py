@@ -151,6 +151,8 @@ _AXIS = 270.0  # spindle axis, page px
 # The tailstock tool drawn out past the arriving end before its break line,
 # px: its stick-out from the chuck or wrench is not on record.
 _STICK = 60.0
+# The pictures' width, px.
+_WIDTH = 720.0
 
 
 def _segments(values: dict, outer: str) -> list[tuple[str, float, float, float]]:
@@ -235,7 +237,8 @@ def _places(values: dict, key: str) -> int:
         for end in ("min", "max")
         if f"{key}_{end}_in" in values
     ]
-    if len(ends) == 2 and ends[1] - ends[0] < 0.002:
+    # Both tests read the inch limits (mm / 25.4) to well inside .0001.
+    if len(ends) == 2 and ends[1] - ends[0] < 0.002 - 1e-9:
         return 4
     return 4 if any(abs(x * 1000 - round(x * 1000)) > 1e-6 for x in ends) else 3
 
@@ -615,9 +618,6 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
     chamfer_names = root.attrib.pop("data-chamfers", None)
     seat = root.attrib.pop("data-seat", None)
     z0 = root.attrib.pop("data-z0", None)
-    # data-z0="out": the DRO preset from a measured length, so the face is cut
-    # to Z0, not read to a length.
-    preset = z0 == "out"
     datum_label = root.attrib.pop("data-datum", None)
     outer = "outer"
     if member is not None:
@@ -751,7 +751,9 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         raise CadError("turned-bush: a regrip that turns marks Z0 on its out end")
     # Where the regrip marks Z0: its out end when it turns (the regrip_jaw_z
     # bindings' frame) or when told, else the datum end.
-    z0 = "out" if z0 == "out" or "turn" in work else "datum"
+    # "preset" when told (data-z0="out": the DRO preset from a measured
+    # length, so the face is cut to Z0, not read to a length).
+    z0 = "preset" if z0 == "out" else "out" if "turn" in work else "datum"
     if datum_label is not None and (hold != "inspect" or not datum_label.strip()):
         raise CadError("turned-bush: data-datum labels the inspect picture's datum end")
     groups = _groups(root)
@@ -807,7 +809,6 @@ def _layout(values: dict, parameters: dict, root: ElementTree.Element) -> Layout
         z0,
         done,
         tap_hold,
-        preset=preset,
     )
 
 
@@ -828,8 +829,6 @@ def _setup(
     z0_at: str,
     done: set,
     tap_hold: str,
-    *,
-    preset: bool = False,
 ) -> Layout:
     length = _cad(values, "length_mm")
     segments = _segments(values, outer)
@@ -1177,7 +1176,7 @@ def _setup(
     faced = "face" in work | done
     if not (hold in ("bar", "block") and (out == "far" or not faced)):
         datum_x = page.x(0.0)
-        if hold == "regrip" and z0_at == "out":
+        if hold == "regrip" and z0_at in ("out", "preset"):
             # A regrip that turns, or one set by data-z0="out", sets its DRO
             # Z0 on the faced out end (the regrip_jaw_z bindings' frame), not
             # the end in the jaws.
@@ -1227,7 +1226,7 @@ def _setup(
         below.append((*_recess_anchor(page, values), _recess_lines()))
     text = []
     if "face" in work:
-        if hold == "regrip" and preset:
+        if hold == "regrip" and z0_at == "preset":
             text = ["face to Z0"]
         elif hold == "regrip":
             text = ["face to", _length_text(values, largest)]
@@ -1420,21 +1419,10 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
     segments = _segments(values, outer)
     largest = max(seg[3] for seg in segments)
     scale = min(14.0, 360.0 / length, 170.0 / (2 * largest))
-    page = _Page(200.0 + length * scale, scale, length, "far")
-    groups["part-kept"].append(_profile(page, segments, 0.0))
-    _holes(groups, values, page, 0.0, set(_HOLES))
-    groups["centre-line"].append(_line(160, _AXIS, page.x_out + 40, _AXIS))
-    datum = page.x(0.0)
-    low = 2 * _AXIS - page.up(largest)
-    groups["datum"].append(_line(datum, page.up(largest) - 10, datum, low + 10))
-    if len(_bound(datum_label)) * CHAR + 6 > datum:
-        raise CadError(f"turned-bush: data-datum {datum_label!r} runs off the page")
-    _datum_label(groups, datum - 6, low + 24, datum_label, "end")
-    top = page.up(largest)
-
+    top = _AXIS - largest * scale
     # One tier per dimension, the shortest span nearest the part and the
     # length outermost: each extension line rises past the nearer dimensions'
-    # far ends, clear of their lines.
+    # far ends, clear of their lines. Spans here run from the datum end.
     shoulders = sorted(
         values.get("shoulders", []),
         key=lambda name: values[f"{name}_mm"],
@@ -1447,33 +1435,52 @@ def _inspect(groups: Groups, values: dict, outer: str, datum_label: str) -> Layo
             if name == "shoulder"
             else f"to {name.removeprefix('shoulder_').replace('_', ' ')} face"
         )
-        tiers.append(
-            (
-                page.x(values[f"{name}_mm"]),
-                f"{word} {{{{cad.{name}_min_in:.3dot}}}}–{{{{cad.{name}_max_in:.3dot}}}}",
-            )
-        )
-    tiers.append((page.x(length), _length_text(values, largest)))
-    if top - 18 - 26 * (len(tiers) - 1) < 34:
-        raise CadError("turned-bush: the shoulder dimensions run off the top")
-    for index, (x1, text) in enumerate(tiers):
+        tiers.append((values[f"{name}_mm"] * scale, f"{word} {_band(name, 3)}"))
+    tiers.append((length * scale, _length_text(values, largest)))
+    # A label wider than its span would sit across the extension lines: past
+    # the span's far end when no farther dimension's extension line runs
+    # there and it stays on the page, else before the datum end, the part
+    # moved right to make room.
+    placings = []
+    datum = 200.0
+    for index, (span, text) in enumerate(tiers):
         width = len(_bound(text)) * CHAR
         placing = {}
-        # A label wider than its span would sit across the extension lines:
-        # past the span's far end when no farther dimension's extension line
-        # runs there, else before the datum end (CHAR is a conservative mean
-        # glyph width: a label it measures at the datum's own x still ends 6
-        # short of the line, on the page).
-        if width + 8 > x1 - datum:
-            if all(not x1 + 2 <= x <= x1 + 10 + width for x, _ in tiers[index + 1 :]):
+        if width + 8 > span:
+            farther = [x for x, _ in tiers[index + 1 :]]
+            if (
+                not any(span + 2 <= x <= span + 10 + width for x in farther)
+                and datum + span + 6 + width <= _WIDTH - 10
+            ):
                 placing = {"beside": True}
-            elif width <= datum:
-                placing = {"before": True}
             else:
-                raise CadError(
-                    f"turned-bush: no room for the dimension {_bound(text)!r}"
-                )
-        _dimension(groups, datum, x1, top - 18 - 26 * index, top - 2, text, **placing)
+                placing = {"before": True}
+                datum = max(datum, width + 6 + 4)
+        placings.append(placing)
+    for (span, text), placing in zip(tiers, placings, strict=True):
+        width = len(_bound(text)) * CHAR
+        if placing.get("beside") and datum + span + 6 + width > _WIDTH - 10:
+            raise CadError(f"turned-bush: no room for the dimension {_bound(text)!r}")
+    if datum + length * scale + 40 > _WIDTH:
+        raise CadError("turned-bush: the inspect dimensions run off the page")
+    # The outermost label's top: a centred label 19 above its line, one
+    # before or beside 9.
+    outer_y = top - 18 - 26 * (len(tiers) - 1)
+    if outer_y - (9 if placings[-1] else 19) < 34:
+        raise CadError("turned-bush: the shoulder dimensions run off the top")
+    page = _Page(datum + length * scale, scale, length, "far")
+    groups["part-kept"].append(_profile(page, segments, 0.0))
+    _holes(groups, values, page, 0.0, set(_HOLES))
+    groups["centre-line"].append(_line(datum - 40, _AXIS, page.x_out + 40, _AXIS))
+    low = 2 * _AXIS - page.up(largest)
+    groups["datum"].append(_line(datum, page.up(largest) - 10, datum, low + 10))
+    if len(_bound(datum_label)) * CHAR + 6 > datum:
+        raise CadError(f"turned-bush: data-datum {datum_label!r} runs off the page")
+    _datum_label(groups, datum - 6, low + 24, datum_label, "end")
+    for index, ((span, text), placing) in enumerate(zip(tiers, placings, strict=True)):
+        _dimension(
+            groups, datum, datum + span, top - 18 - 26 * index, top - 2, text, **placing
+        )
     items = []
     for name, z0, z1, radius in segments:
         a, b = page.span(z0, z1)

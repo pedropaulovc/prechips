@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from prechips.bush_diagrams import _places
 from prechips.cad import CadError
 from prechips.cad_diagrams import render_cad_svg
 from prechips.cad_turned_bush import load_turned_bush
@@ -527,8 +528,8 @@ def test_inspect_dimensions_take_a_tier_each_clear_of_extension_lines():
         if any(abs(float(label[1]) - y) <= 6 for _, _, y in rows)
     ]
     assert len(labels) == len(rows)
-    extensions = [x1 for _, x1, _ in rows]
-    for x, _, anchor, text in labels:
+    datum = rows[0][0]
+    for x, y, anchor, text in labels:
         width = len(text) * CHAR
         x = float(x)
         left, right = {
@@ -536,7 +537,12 @@ def test_inspect_dimensions_take_a_tier_each_clear_of_extension_lines():
             ' text-anchor="middle"': (x - width / 2, x + width / 2),
             "": (x, x + width),
         }[anchor]
-        assert not any(left < e < right for e in extensions), text
+        # The lines through this label's row: the datum's, and the far
+        # extension lines of every tier above it (they rise past this row).
+        row = float(y) + (5 if anchor == ' text-anchor="middle"' else -5)
+        crossing = [datum] + [x1 for _, x1, ty in rows if ty < row]
+        assert not any(left < e < right for e in crossing), text
+        assert 0 <= left and right <= 720, text
 
 
 def test_a_drilled_bore_off_the_thousandth_prints_four_places(tmp_path):
@@ -552,9 +558,13 @@ def test_a_drilled_bore_off_the_thousandth_prints_four_places(tmp_path):
     cad = load_turned_bush(source, {}, "turned-cup")
     picture = render_cad_svg(_svg(hold="inspect"), cad, {}).decode()
     assert "Ø.1285–.1325" in picture and "Ø.129–.133" not in picture
-    # A band whole at .001 keeps three places.
+    # A band whole at .001 keeps three places, a .002 wide one too, whatever
+    # the mm-to-inch rounding leaves on its spread.
     plain = load_turned_bush(CUP, {}, "turned-cup")
     assert "Ø.161–.165" in render_cad_svg(_svg(hold="inspect"), plain, {}).decode()
+    assert _places({"x_min_in": 4.0894 / 25.4, "x_max_in": 4.1402 / 25.4}, "x") == 3
+    assert _places({"x_min_in": 17.78 / 25.4, "x_max_in": 17.8308 / 25.4}, "x") == 3
+    assert _places({"x_min_in": 0.2495, "x_max_in": 0.2505}, "x") == 4
 
 
 def test_an_inspect_dimension_too_narrow_for_its_label_prints_it_beside():
