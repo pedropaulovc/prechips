@@ -395,6 +395,11 @@ class _Page:
         return 2 * radius * self.scale
 
 
+def _point(dia: float) -> float:
+    """The length of a drill's 118° point, ``dia`` across."""
+    return dia / 2 / math.tan(math.radians(_DRILL_POINT_DEG / 2))
+
+
 def _forms(values: dict) -> dict[str, tuple[float, float, float]]:
     """``{name: (waist station, arc radius, waist radius)}`` of the diameters
     formed to a concave arc, mm: the arc the adapter checked, through the
@@ -555,7 +560,7 @@ def _tailstock_tool(
             dia, shoulder = values["tap_drill_dia_mm"], through
         else:
             dia, shoulder = values["tap_drill_dia_mm"], values["tap_drill_depth_mm"]
-        point = dia / 2 / math.tan(math.radians(_DRILL_POINT_DEG / 2))
+        point = _point(dia)
         return dia, shoulder + point, _DRILL_POINT_DEG
     if token == "step-drill":
         # A second, larger drill (process.step_drill_dia_in) to its full
@@ -563,7 +568,7 @@ def _tailstock_tool(
         # plan's quill reading), its point running on past.
         dia = _param(parameters, "step_drill_dia_in") * 25.4
         shoulder = _param(parameters, "step_drill_depth_in") * 25.4
-        point = dia / 2 / math.tan(math.radians(_DRILL_POINT_DEG / 2))
+        point = _point(dia)
         return dia, shoulder + point, _DRILL_POINT_DEG
     if token == "hole-chamfer":
         # A 90° chamfer mill (process.hole_chamfer_dia_in) breaking the
@@ -1093,15 +1098,15 @@ def _setup(
             # (the arriving end's reach, faced or not).
             ahead = values["face_allowance_mm"]
             out_at = max(out_at, values["stickout_mm"] - ahead)
-        if "tap_drill_thru_depth_mm" in values and values.get("tap_kind") == "thru":
-            # A through tap drilled on past the part: the bar stands out far
-            # enough for the drill's point (the adapter keeps a pulled bar's
-            # jaws clear of it).
-            point = (
-                values["tap_drill_dia_mm"]
-                / 2
-                / math.tan(math.radians(_DRILL_POINT_DEG / 2))
-            )
+        if (
+            "tap_drill_thru_depth_mm" in values
+            and values.get("tap_kind") == "thru"
+            and "stickout_mm" not in values
+        ):
+            # A through tap drilled on past the part, no stickout on record
+            # (a pulled bar's the adapter keeps clear of the point): the bar
+            # or blank stands out past the drill's point.
+            point = _point(values["tap_drill_dia_mm"])
             out_at = max(out_at, values["tap_drill_thru_depth_mm"] + point + 1.0)
         reach = held + out_at + ahead
     scale = min(14.0, 420.0 / reach, 150.0 / (2 * stock))

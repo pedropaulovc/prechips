@@ -1022,11 +1022,17 @@ def _tap_drill_depth(parameters: dict, values: dict) -> None:
             f"{key}: the drill's point {tip:.3f} mm in reaches the jaws"
             f" {-values['jaw_z_mm']:.3f} mm from the faced end"
         )
-    if "blank_axial_mm" in values and tip >= values["blank_axial_mm"] - _TOLERANCE:
-        raise CadError(
-            f"{key}: the drill's point {tip:.3f} mm in runs out of the"
-            f" {values['blank_axial_mm']:.3f} mm blank"
-        )
+    if "blank_axial_mm" in values:
+        # The squared blank behind its faced end.
+        behind = values["blank_axial_mm"]
+        if "face_allowance_in" in parameters:
+            face = parameters["face_allowance_in"]
+            behind -= _positive(face, "process.face_allowance_in") * 25.4
+        if tip >= behind - _TOLERANCE:
+            raise CadError(
+                f"{key}: the drill's point {tip:.3f} mm in runs out of the"
+                f" {behind:.3f} mm of blank behind the faced end"
+            )
     if values.get("tap_mark_mm", 0.0) > depth + _TOLERANCE:
         raise CadError(f"{key}: the tap's mark runs past the drilled hole")
     values["tap_drill_thru_depth_mm"] = depth

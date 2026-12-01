@@ -2001,7 +2001,7 @@ def test_a_through_tap_drilled_deeper_than_the_part_draws_its_depth():
 
     def hole(svg: str) -> tuple[float, float]:
         rects = re.findall(
-            r'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', _cutters(svg, "hidden")
+            r'<rect x="([-\d.]+)" y="[-\d.]+" width="([\d.]+)"', _cutters(svg, "hidden")
         )
         return min(float(x) for x, _ in rects), max(
             float(x) + float(w) for x, w in rects
@@ -2060,9 +2060,29 @@ def test_a_through_tap_drilled_deeper_than_the_part_draws_its_depth():
             r'<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', _cutters(svg, "clamp")
         )
     )
-    assert hole(svg)[0] > jaw
-    with pytest.raises(CadError, match="no through tap"):
-        load_turned_bush(PLUG, BAR | {"tap_drill_depth_mm": 30.0}, "turned-plug")
+    point = 3.5556 / 2 / math.tan(math.radians(59)) * scale
+    assert hole(svg)[0] - point > jaw
+    # A squared blank: the point stays inside it behind the faced end, and a
+    # datum-out picture of a part dished first is refused.
+    block = {"blank_side_in": 1.0, "blank_axial_in": 0.75, "face_allowance_in": 0.05}
+    with pytest.raises(CadError, match="runs out of the .* behind the faced end"):
+        load_turned_bush(
+            KNOB,
+            block | {"part_kerf_in": 0.075, "tap_drill_depth_mm": 17.5},
+            "turned-knob",
+        )
+    dished = KNOB_BAR | {"tap_drill_depth_mm": 20.32}
+    with pytest.raises(CadError, match="dished at its far end before it is drilled"):
+        render_cad_svg(
+            _svg(
+                hold="bar", out="datum", holes="recess", work="drill", done="face turn"
+            ),
+            load_turned_bush(KNOB, dished, "turned-knob"),
+            dished,
+        )
+    for part, name in ((PLUG, "turned-plug"), (CUP, "turned-cup")):
+        with pytest.raises(CadError, match="no through tap"):
+            load_turned_bush(part, BAR | {"tap_drill_depth_mm": 30.0}, name)
     with pytest.raises(CadError, match="a pull of one part"):
         load_turned_bush(
             KNOB,
