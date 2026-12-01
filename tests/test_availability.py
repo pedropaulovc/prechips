@@ -377,6 +377,23 @@ def test_a_sheet_with_no_proven_cell_prints_the_all_unproven_note(tmp_path):
     assert "Feeds and speeds are starting values." not in html
 
 
+def test_an_empty_all_unproven_note_prints_nothing_without_a_proven_cell(tmp_path):
+    sheet = (SHEET[0], SHEET[1] + 'all_unproven_note = ""\n')
+    html = render_traveler(load_plan(_plug(tmp_path, shop_edit=sheet)))
+    assert "✓" not in html and 'class="text unproven"' not in html
+    # A proven cell still prints the note that explains it.
+    (tmp_path / "marked").mkdir()
+    plan = _plug(tmp_path / "marked", inventory=INVENTORY + MEASURED, shop_edit=sheet)
+    html = render_traveler(load_plan(plan))
+    assert html.count('<p class="text unproven">') == 1
+    assert "Feeds and speeds without ✓ are starting values." in html
+    # Whitespace is not empty: refused as before.
+    (tmp_path / "blank").mkdir()
+    blank = (SHEET[0], SHEET[1] + 'all_unproven_note = " "\n')
+    with pytest.raises(PlanError, match="all_unproven_note: expected a nonempty"):
+        load_plan(_plug(tmp_path / "blank", shop_edit=blank))
+
+
 @pytest.mark.parametrize(
     ("sheet", "message"),
     [

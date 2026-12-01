@@ -250,7 +250,9 @@ def _project(shop: dict) -> str:
         raise PlanError("shop.sheet: expected project, inventory or both")
     _text(sheet, "inventory", "shop.sheet", optional=True)
     _text(sheet, "unproven_note", "shop.sheet", optional=True)
-    _text(sheet, "all_unproven_note", "shop.sheet", optional=True)
+    # An empty all_unproven_note prints nothing on a sheet with no ✓.
+    if sheet.get("all_unproven_note") != "":
+        _text(sheet, "all_unproven_note", "shop.sheet", optional=True)
     # The notes' text is checked here, for every sheet and the standing page.
     if "unproven_note" in sheet and PROVEN_MARK not in sheet["unproven_note"]:
         raise PlanError(
@@ -1314,7 +1316,8 @@ def load_plan(path: Path) -> LoadedPlan:
         )
     _cell_labels(plan)
     # One footnote per sheet that prints a speed not proven on the machine:
-    # the shop's all_unproven_note, when it has one, on a sheet with no ✓.
+    # the shop's all_unproven_note, when it has one, on a sheet with no ✓
+    # (empty: nothing).
     operations = [
         operation for setup in plan["setups"] for operation in setup["operations"]
     ]
@@ -1328,7 +1331,9 @@ def load_plan(path: Path) -> LoadedPlan:
             for operation in operations
         )
         key = "unproven_note" if marked else "all_unproven_note"
-        plan["unproven_note"] = sheet.get(key, sheet["unproven_note"])
+        note = sheet.get(key, sheet["unproven_note"])
+        if note:
+            plan["unproven_note"] = note
     return LoadedPlan(
         plan,
         path.resolve(),
