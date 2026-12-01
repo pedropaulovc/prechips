@@ -1707,6 +1707,18 @@ def test_the_knurl_dish_countersink_and_wrench_draw_their_tools():
         if float(y) == pytest.approx(top + 16)
     ]
     assert x2 < x1 < holder
+    # Knurled in a regrip on the waist, the jaws up to the head: Z0 past the
+    # jaws clears the wheel's holder too.
+    regripped = render_cad_svg(
+        _svg(hold="regrip", out="far", grip="step_waist", work="knurl"), cad, params
+    ).decode()
+    holder = float(
+        re.search(r'<rect x="([\d.]+)" y="[\d.]+" width="22"', _cutters(regripped))[1]
+    )
+    label = float(
+        re.search(r'<text x="([\d.]+)"[^>]*class="datum-label">Z0', regripped)[1]
+    )
+    assert label >= holder + 22
     # No room on the chuck side either: refused, not drawn across the blade
     # (Ø1.25 bar, parted in the same picture) or the jaws (Ø1.5 bar).
     for stock, work in ((1.25, "face turn knurl part"), (1.5, "face turn knurl")):
@@ -1853,6 +1865,13 @@ def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):
     datum = float(re.search(r'x1="([\d.]+)"', _cutters(part, "datum"))[1])
     arrow = float(re.search(r'<line x1="([\d.]+)"', _cutters(part, "arrow"))[1])
     assert arrow < datum < label_at(part)
+    # Turned back past the parting line (cad.run_end_z_mm): the kerf runs
+    # through the turned Ø, not the bar's.
+    kerf = re.search(r'height="([\d.]+)"', _cutters(part, "part-removed"))[1]
+    kept = re.findall(r"[\d.]+ ([\d.]+)", _cutters(part, "part-kept"))
+    assert float(kerf) == pytest.approx(
+        max(map(float, kept)) - min(map(float, kept)), abs=0.02
+    )
     # A .5 mm shim on Ø1.25 bar: the blade's arrow lands past the datum line
     # and the label stands clear past it.
     shim = tmp_path / "shim.toml"
@@ -1894,3 +1913,76 @@ def test_the_bar_stands_its_stickout_and_z0_clears_the_parting_blade(tmp_path):
         _svg(hold="bar", out="datum", work="turn part", done="face"), washer, params
     ).decode()
     assert label_at(turned) >= datum + 56
+    # Turned in the same picture: the blade parts what the bar brought, the
+    # kerf hatched at its full Ø.
+    heights = re.findall(r'height="([\d.]+)"', _cutters(turned, "part-removed"))
+    assert max(map(float, heights)) == pytest.approx(0.625 * 25.4 * 9.4488, abs=0.5)
+
+
+_WAIST = '"requirements" = ["dia"]\n"axis" = [0.0, 1.0, 0.0]\n"at" = [0.0, 0.0, 0.0]\n"span" = [5.08, 7.366]\n'
+_NECK = (
+    '"requirements" = ["dia", "radius", "seat_dia"]\n"axis" = [0.0, 1.0, 0.0]\n'
+    '"at" = [0.0, 0.0, 0.0]\n"span" = [5.08, 7.366]\n"profile" = "concave_arc"\n'
+    '"dia_at" = 6.223\n"radius" = [1.9, 2.1]\n"radius_nominal" = 2.0\n'
+    '"seat_dia" = [{seat}]\n"seat_dia_nominal" = 11.64\n'
+)
+
+
+def test_a_concave_neck_binds_its_arc_and_draws_it_once_formed(tmp_path):
+    # The knob's waist formed to an R2 arc through its Ø10.922 middle: the
+    # arc meets both ends at Ø11.64, the seat band round it.
+    neck = _edited(KNOB, tmp_path, _WAIST, _NECK.format(seat="11.5, 11.8"))
+    cad = load_turned_bush(neck, KNOB_BAR, "turned-knob")
+    values = cad.values
+    assert values["formed"] == ["step_waist"]
+    assert values["step_waist_form_radius_mm"] == 2.0
+    assert values["step_waist_seat_dia_mm"] == 11.64
+    assert values["step_waist_waist_z_mm"] == pytest.approx(6.223)
+
+    def outline(svg: str) -> int:
+        return _cutters(svg, "part-kept").count("L")
+
+    # On the bar: straight at the blank, turned to it, until form is done.
+    blank = render_cad_svg(
+        _svg(hold="bar", out="far", work="drill", done="face turn"), cad, KNOB_BAR
+    ).decode()
+    formed = render_cad_svg(
+        _svg(hold="bar", out="far", work="drill", done="face turn form"), cad, KNOB_BAR
+    ).decode()
+    assert outline(formed) >= outline(blank) + 2 * 23
+    turning = render_cad_svg(
+        _svg(hold="bar", out="far", work="turn", turn="step_waist", done="face"),
+        cad,
+        KNOB_BAR,
+    ).decode()
+    assert "Ø.4528–.4646 blank" in turning
+    # The bench: its radius and waist at the waist.
+    inspect = render_cad_svg(_svg(hold="inspect"), cad, KNOB_BAR).decode()
+    assert (
+        ">R.075–.083,<" in inspect
+        and ">waist<" in inspect
+        and ">Ø.420–.440<" in inspect
+    )
+    # Formed only once turned, never gripped.
+    with pytest.raises(CadError, match="form in data-done needs a formed diameter"):
+        render_cad_svg(
+            _svg(hold="bar", out="far", work="drill", done="face form"), cad, KNOB_BAR
+        )
+    with pytest.raises(CadError, match="grips a straight diameter"):
+        render_cad_svg(
+            _svg(hold="regrip", out="far", grip="step_waist", work="face"),
+            cad,
+            KNOB_BAR,
+        )
+    # Bought at its waist band, it would never be formed.
+    with pytest.raises(CadError, match="a formed diameter is turned to its blank"):
+        load_turned_bush(neck, KNOB_BAR | {"as_supplied_step_waist": 1}, "turned-knob")
+    # A waist off the middle: the arc misses the seat band at the far end.
+    wrong = _edited(
+        KNOB,
+        tmp_path,
+        _WAIST,
+        _NECK.format(seat="11.5, 11.8").replace('dia_at" = 6.223', 'dia_at" = 5.6'),
+    )
+    with pytest.raises(CadError, match="outside seat_dia"):
+        load_turned_bush(wrong, KNOB_BAR, "turned-knob")
