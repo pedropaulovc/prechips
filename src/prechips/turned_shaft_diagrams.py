@@ -202,6 +202,14 @@ def _band(key: str, places: int = 3) -> str:
     )
 
 
+def _thread_length(values: dict) -> str:
+    """The thread's printed length: to its dome's apex when the drawing
+    dimensions it so (``thread_apex_length``), else its own band."""
+    if "thread_apex_length_band_mm" in values:
+        return f"{_band('thread_apex_length')} to the apex"
+    return f"{_band('thread_length')} long"
+
+
 def _groove_dia(values: dict, groove: str) -> str:
     """A groove's printed Ø: its band, or its single MAX limit."""
     if f"{groove}_dia_max_mm" in values:
@@ -935,7 +943,7 @@ def _lathe(
         )
     if "thread" in work and "thread_z0_mm" in values:
         radius = values[f"{values['thread_on']}_dia_mm"] / 2
-        lines = ["{{cad.thread_designation}}", f"{_band('thread_length', 3)} long"]
+        lines = ["{{cad.thread_designation}}", _thread_length(values)]
         if values["thread_process"] == "single_point":
             # A 60° threading bit from the cross slide, on the operator's
             # side (below the axis, seen from above).
@@ -1378,7 +1386,7 @@ def _inspect(
             (
                 (a + b) / 2,
                 view.up(radius),
-                ["{{cad.thread_designation}}", f"{_band('thread_length')} long"],
+                ["{{cad.thread_designation}}", _thread_length(values)],
             )
         )
     _dimension(
