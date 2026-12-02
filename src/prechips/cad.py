@@ -212,9 +212,11 @@ _GROUP_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
 def _not_a_length(field: str) -> bool:
-    stem = field
-    for suffix in ("_nominal", "_ref", "_min", "_max"):
-        stem = stem.removesuffix(suffix)
+    stem, last = field, None
+    while stem != last:
+        last = stem
+        for suffix in ("_nominal", "_ref", "_min", "_max"):
+            stem = stem.removesuffix(suffix)
     return stem in _NOT_LENGTHS or stem.endswith(("_deg", "_angle", "_turns", "_count"))
 
 

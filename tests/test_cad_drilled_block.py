@@ -1245,6 +1245,15 @@ def test_near_axis_directions_and_rounded_frames_are_model_axes(tmp_path):
             ),
             "tilt_bore.into: runs on an oblique axis",
         ),
+        (
+            (
+                '"requirements" = ["dia", "thru", "separation"]',
+                '"requirements" = ["dia", "separation"]',
+                '"thru" = true\n"process" = "ream"\n"separation"',
+                '"into" = ["tilt_bore"]\n"process" = "ream"\n"separation"',
+            ),
+            "cross_bore.into: expected a hole's name",
+        ),
     ],
 )
 def test_an_oblique_hole_is_refused_outside_the_part_or_run_into(
@@ -1277,6 +1286,7 @@ def test_blank_group_sizes_read_unlisted_bands_and_bind_the_declared_bar(tmp_pat
         ('"angle" = 12.0', "angle", "pad.angle is not a length"),
         ('"taper_angle_nominal" = 3.0', "taper_angle_nominal", "is not a length"),
         ('"angle_max" = 3.0', "angle_max", "is not a length"),
+        ('"angle_ref_min" = 3.0', "angle_ref_min", "is not a length"),
         ('"socket" = [-1.0, 17.5]', "socket", "pad.socket: expected a positive number"),
     ],
 )
@@ -1432,9 +1442,31 @@ def test_rounding_in_a_frame_and_its_feature_compounds_to_a_model_axis(tmp_path)
     path = _inclined_post(
         tmp_path,
         '"x" = [1.0, 0.0, 0.0]\n"y" = [0.0, 0.0, -1.0]\n"z" = [0.0, 1.0, 0.0]',
-        '"x" = [1.0, 0.0, 9e-7]\n"y" = [0.0, 0.0, -1.0]\n"z" = [0.0, 1.0, 0.0]',
+        '"x" = [1.0, -9e-7, 0.0]\n"y" = [0.0, 0.0, -1.0]\n"z" = [9e-7, 1.0, 0.0]',
         '"at" = [0.0, 0.0, 68.072]\n"axis" = [0.0, 0.0, 1.0]',
+        # Turned: x = 1.8e-6, past the frame tolerance, within rounding.
         '"at" = [0.0, 0.0, 68.072]\n"axis" = [9e-7, 0.0, 0.9999995]',
     )
     values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
     assert values["mount_wall_to_head_worst_mm"] > 0
+
+
+def test_a_named_frame_feature_turns_only_the_directions_its_kind_reads(tmp_path):
+    # A pocket's corner is a corner radius band, not a direction.
+    path = _inclined_post(
+        tmp_path,
+        '["features"."tilt_face"]',
+        '["features"."relief"]\n"kind" = "pocket"\n"frame" = "tilt_axis"\n'
+        '"requirements" = ["corner"]\n"corner" = [0.2, 0.5]\n'
+        '"at" = [0.0, 0.0, -21.0055]\n\n["features"."tilt_face"]',
+    )
+    values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
+    assert values["relief_corner_band_mm"] == [0.2, 0.5]
+    assert values["relief_y_mm"] == pytest.approx(38.1)
+
+
+def test_unchecked_oblique_holes_listed_twice_are_refused(tmp_path):
+    path = _inclined_post(tmp_path)
+    parameters = {"unchecked_oblique_holes": ["tilt_bore", "tilt_bore"]}
+    with pytest.raises(CadError, match="expected a list of unique names"):
+        load_drilled_block(path, parameters, "inclined-post")

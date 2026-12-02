@@ -54,9 +54,10 @@ envelope's end.
 A feature may be exported in a named frame: its ``frame`` names one of the
 manifest's ``[frames.<name>]`` (``origin`` and unit ``x``, ``y``, ``z``
 in model coordinates, orthonormal and right-handed). Its points (``at``,
-``center``, ``corners``) and directions (``axis``, ``apex``, ``corner``,
-``normal``) are moved into the model frame before anything reads them, and
-a ``plane`` moves by its own ``frame``. A frame-relative span
+``center``, ``corners``) and the directions its kind reads (``axis``, an
+arc's ``apex``, a hex prism's ``corner``) are moved into the model frame
+before anything reads them, and a ``plane`` moves by its own ``frame``. A
+frame-relative span
 (``x_mm``/``y_mm``/``z_mm``) is refused: it has no place without its line.
 
 An outside cylinder or a hole may lie on an oblique axis (along no
@@ -223,8 +224,10 @@ def _plane_in_model(name: str, plane: dict, frames: object) -> dict:
     else:
         # Snapped only once turned into the model frame.
         local = _point(plane["normal"], f"{name}.plane.normal")
-        if abs(math.hypot(*local) - 1) > _ROUNDING:
+        norm = math.hypot(*local)
+        if abs(norm - 1) > _ROUNDING:
             raise CadError(f"{name}.plane.normal: expected a unit vector")
+        local = [item / norm for item in local]
     normal, _index, _sign = _direction(_turn(axes, local), f"{name}.plane")
     moved = {
         key: item
@@ -238,12 +241,23 @@ def _plane_in_model(name: str, plane: dict, frames: object) -> dict:
     return moved
 
 
+# The directions each kind reads, turned with a named frame: any other
+# `axis`, `apex` or `corner` is an ordinary field (a corner radius band).
+_DIRECTIONS = {
+    "arc": ("axis", "apex"),
+    "outside_cylinder": ("axis",),
+    "outside_cone": ("axis",),
+    "hex_prism": ("axis", "corner"),
+    **{kind: ("axis",) for kind in _HOLES},
+}
+
+
 def _in_model(name: str, feature: dict, frames: object) -> dict:
     """The feature with every position the adapter reads in the model frame.
 
     A feature in a named frame (`frame` names one of the manifest's
     `[frames.<name>]`) has its points (`at`, `center`, `corners`) moved and
-    its directions (`axis`, `apex`, `corner`, `normal`) turned into the model
+    the directions its kind reads (`_DIRECTIONS`) turned into the model
     frame; a `plane` moves by its own `frame`. A model-frame feature is
     returned as it is."""
     frame = feature.get("frame")
@@ -261,7 +275,7 @@ def _in_model(name: str, feature: dict, frames: object) -> dict:
             if key in feature:
                 local = _point(feature[key], f"{name}.{key}")
                 moved[key] = [o + t for o, t in zip(origin, _turn(axes, local))]
-        for key in ("axis", "apex", "corner", "normal"):
+        for key in _DIRECTIONS.get(feature.get("kind"), ()):
             if key in feature:
                 local = _point(feature[key], f"{name}.{key}")
                 moved[key] = _turn(axes, local)
@@ -426,9 +440,11 @@ def _face(name: str, feature: dict, shape: _Shape, bounds: bool = True) -> None:
     frame's, turned) it has no position on any model axis and bounds nothing:
     its bands bind alone."""
     plane = feature.get("plane")
-    if isinstance(plane, dict) and "normal" in plane and "axis" in plane:
+    if not isinstance(plane, dict):
+        raise CadError(f"{name}.plane: expected a plane square to a model axis")
+    if "normal" in plane and "axis" in plane:
         raise CadError(f"{name}.plane: expected exactly one of axis and normal")
-    if isinstance(plane, dict) and "normal" in plane:
+    if "normal" in plane:
         _vector, index, sign = _direction(plane["normal"], f"{name}.plane.normal")
         value = _number(plane.get("value"), f"{name}.plane.value")
         if index is None:
@@ -437,7 +453,7 @@ def _face(name: str, feature: dict, shape: _Shape, bounds: bool = True) -> None:
         # + 0.0: a zero offset on a negative normal is 0, not -0.
         value = value * sign + 0.0
     else:
-        if not isinstance(plane, dict) or plane.get("axis") not in tuple(_AXES):
+        if plane.get("axis") not in tuple(_AXES):
             raise CadError(f"{name}.plane: expected a plane square to a model axis")
         index = _AXES.index(plane["axis"])
         value = _number(plane.get("value"), f"{name}.plane.value")
@@ -726,6 +742,8 @@ def _hole(name: str, feature: dict, values: dict, shape: _Shape, kind: str) -> N
     if "thru" in feature:
         run: object = "thru"
     elif "into" in feature:
+        if not isinstance(feature["into"], str):
+            raise CadError(f"{name}.into: expected a hole's name")
         run = ("into", feature["into"])
     else:
         run = ("depth", *_depth(feature, blind, name))
@@ -1002,10 +1020,14 @@ def _unchecked_oblique(parameters: dict, shape: _Shape) -> None:
     """Every hole on an oblique axis is listed in the plan's
     `unchecked_oblique_holes`, and every listed name is one."""
     listed = parameters.get("unchecked_oblique_holes", [])
-    if not isinstance(listed, list) or not all(
-        isinstance(item, str) for item in listed
+    if (
+        not isinstance(listed, list)
+        or not all(isinstance(item, str) for item in listed)
+        or len(set(listed)) != len(listed)
     ):
-        raise CadError("process.unchecked_oblique_holes: expected a list of names")
+        raise CadError(
+            "process.unchecked_oblique_holes: expected a list of unique names"
+        )
     for name, vector in shape.oblique.items():
         if name not in listed:
             axis = ", ".join(f"{item:.4g}" for item in vector)
