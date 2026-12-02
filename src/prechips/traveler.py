@@ -35,11 +35,12 @@ class PlanError(ValueError):
     """An authored plan has a missing or unusable field."""
 
 
-# The only parameters that are lists of names, not numbers: flat_bar's blank
-# groups and drilled_block's unchecked oblique holes. Every other parameter
-# stays a finite number.
+# The only parameters that are lists of names, not numbers: flat_bar's and
+# drilled_block's blank groups and drilled_block's unchecked oblique holes.
+# Every other parameter stays a finite number.
 _NAME_LISTS = re.compile(
-    r"blank_groups|unchecked_oblique_holes|[a-z][a-z0-9_]*_blank_(features|size_fields)"
+    r"blank_groups|unchecked_oblique_holes"
+    r"|[a-z][a-z0-9_]*_blank_(features|size_fields|dia_fields|length_fields)"
 )
 
 
@@ -710,8 +711,8 @@ def _parameters(parameters: object, where: str) -> None:
     for key, value in parameters.items():
         if key == "quantity" and (type(value) is not int or value < 1):
             raise PlanError(f"{where}.quantity: expected a positive integer")
-        # A list of names configures flat_bar's blank groups or names
-        # drilled_block's unchecked oblique holes.
+        # A list of names configures blank groups or names drilled_block's
+        # unchecked oblique holes.
         if _NAME_LISTS.fullmatch(key) and isinstance(value, list):
             if not value or not all(
                 isinstance(item, str) and item.strip() for item in value

@@ -1126,3 +1126,86 @@ def test_bad_frames_and_oblique_holes_are_refused(tmp_path, pairs, parameters, m
     path = _inclined_post(tmp_path, *pairs)
     with pytest.raises(CadError, match=message):
         load_drilled_block(path, parameters, "inclined-post")
+
+
+# The post built up: a sleeve and two pad plugs, as made, bonded into a body.
+_BUILT_UP = (
+    '"units" = "mm"\n',
+    '"units" = "mm"\n"construction" = "built_up_permitted"\n',
+    '["features"."tilt_face"]',
+    (
+        '["features"."sleeve"]\n"kind" = "piece"\n"frame" = "model"\n'
+        '"requirements" = ["length"]\n"dia_ref" = 21.844\n'
+        '"length" = [73.406, 73.914]\n"length_nominal" = 73.66\n\n'
+        '["features"."pad"]\n"kind" = "piece"\n"frame" = "model"\n'
+        '"requirements" = ["length"]\n"dia_ref" = 17.272\n"count" = 2\n'
+        '"length" = [10.922, 11.43]\n"length_nominal" = 11.176\n\n'
+        '["features"."tilt_face"]'
+    ),
+)
+_GROUPS = {
+    **_UNCHECKED,
+    "blank_groups": ["body", "small"],
+    "body_blank_dia_fields": ["head.dia"],
+    "body_blank_length_fields": ["body.height"],
+    "body_piece_allowance_in": 0.1,
+    "small_blank_dia_fields": ["sleeve.dia_ref", "pad.dia_ref"],
+    "small_blank_length_fields": ["sleeve.length", "pad.length", "pad.length"],
+    "small_piece_allowance_in": 0.1,
+}
+
+
+def test_a_built_up_part_is_cut_from_its_blank_groups(tmp_path):
+    path = _inclined_post(tmp_path, *_BUILT_UP)
+    cad = load_drilled_block(path, _GROUPS, "inclined-post")
+    # Each group is one round bar: its largest diameter, and its pieces end
+    # to end (band high ends) with one allowance each.
+    assert [(axis.name, axis.parameter) for axis in cad.stock_requirement.axes] == [
+        ("body dia", "body_blank_dia_in"),
+        ("body length", "body_blank_length_in"),
+        ("small dia", "small_blank_dia_in"),
+        ("small length", "small_blank_length_in"),
+    ]
+    required = [axis.required_mm for axis in cad.stock_requirement.axes]
+    assert required == pytest.approx(
+        [42.926, 94.996 + 2.54, 21.844, 73.914 + 2 * 11.43 + 3 * 2.54]
+    )
+    values = cad.values
+    assert values["small_envelope_length_in"] == pytest.approx(required[3] / 25.4)
+    # The pieces bind their bands only; the finished envelope still binds.
+    assert values["sleeve_length_max_in"] == pytest.approx(73.914 / 25.4)
+    assert values["pad_count"] == 2
+    assert values["envelope_y_mm"] == pytest.approx(94.742)
+
+
+@pytest.mark.parametrize(
+    ("pairs", "parameters", "message"),
+    [
+        (_BUILT_UP[2:], _GROUPS, "construction is not built_up_permitted"),
+        (_BUILT_UP, {**_GROUPS, "blank_y_in": 4.0}, "drop blank_y_in"),
+        (
+            _BUILT_UP,
+            {k: v for k, v in _GROUPS.items() if k != "small_piece_allowance_in"},
+            "process.small_piece_allowance_in: expected a finite number",
+        ),
+        (
+            _BUILT_UP,
+            {**_GROUPS, "small_blank_dia_fields": ["sleeve.width"]},
+            "'sleeve.width' names no declared feature's field",
+        ),
+        (
+            _BUILT_UP,
+            {**_GROUPS, "body_blank_dia_fields": ["foot.finish_ra"]},
+            "foot.finish_ra is not a length",
+        ),
+        (
+            _BUILT_UP,
+            {**_GROUPS, "blank_groups": ["body", "body"]},
+            "unique snake_case names",
+        ),
+    ],
+)
+def test_bad_blank_groups_are_refused(tmp_path, pairs, parameters, message):
+    path = _inclined_post(tmp_path, *pairs)
+    with pytest.raises(CadError, match=message):
+        load_drilled_block(path, parameters, "inclined-post")

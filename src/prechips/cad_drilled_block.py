@@ -67,9 +67,17 @@ and its angle to each model axis, and its entry point must lie in the
 envelope; the checks along its axis (``_ALONG_AXIS``) do not apply, so the
 plan must list it in ``unchecked_oblique_holes``. It may not run into
 another hole or be run into.
+
+A built-up part (``construction = "built_up_permitted"``) may be cut from
+several blanks: the plan's ``blank_groups``, each one round bar its pieces
+are cut from end to end, replace the envelope as the stock (``_groups``).
+Features describing a piece as made before joining (a sleeve, the bore it
+is bonded into) are exported under kinds this adapter does not model, so
+they bind their bands only and never stand for the finished solid.
 """
 
 import math
+import re
 from pathlib import Path
 
 from .cad import (
@@ -89,6 +97,7 @@ from .cad import (
 )
 
 _AXES = "xyz"
+_NAME = re.compile(r"[a-z][a-z0-9_]*")
 # Model agreement: positions and their nominal dimensions come from the same
 # CAD values, so they agree far finer than any drawing prints.
 _TOLERANCE = 1e-3
@@ -1034,9 +1043,87 @@ def _bound_corners(corners: list[tuple[str, list[float]]], shape: _Shape) -> Non
                 )
 
 
+def _size(features: dict, key: str, entry: object) -> float:
+    """The size in mm a `<feature>.<field>` names: a band's high end (the bar
+    must reach it to be turned down to it) or a positive number."""
+    name, dot, field = entry.partition(".") if isinstance(entry, str) else ("", "", "")
+    if not dot or name not in features or field not in features[name]:
+        raise CadError(f"process.{key}: {entry!r} names no declared feature's field")
+    if field == "finish_ra" or field.endswith(("_deg", "_angle")):
+        raise CadError(f"process.{key}: {entry} is not a length")
+    value = features[name][field]
+    if _is_band(value):
+        return _positive(_band(features[name], field, name)[1], f"{name}.{field}")
+    return _positive(value, f"{name}.{field}")
+
+
+def _groups(
+    raw: dict, values: dict, parameters: dict, features: dict
+) -> list[StockAxis] | None:
+    """A built-up part's blanks, from the plan's `blank_groups`: each one
+    round bar its pieces are cut from end to end. None for a part cut from one
+    blank, whose stock is the envelope."""
+    if "blank_groups" not in parameters:
+        return None
+    if raw.get("construction") != "built_up_permitted":
+        raise CadError(
+            "process.blank_groups: the manifest's construction is not "
+            "built_up_permitted; a one-piece part is cut from one blank"
+        )
+    groups = parameters["blank_groups"]
+    if (
+        not isinstance(groups, list)
+        or not groups
+        or not all(
+            isinstance(group, str) and _NAME.fullmatch(group) for group in groups
+        )
+        or len(set(groups)) != len(groups)
+    ):
+        raise CadError(
+            "process.blank_groups: expected a nonempty list of unique snake_case names"
+        )
+    stray = [f"blank_{axis}_in" for axis in _AXES if f"blank_{axis}_in" in parameters]
+    if stray:
+        raise CadError(
+            f"process.blank_groups: a built-up part's blanks are its groups; drop "
+            f"{', '.join(stray)}"
+        )
+    blanks = []
+    for group in groups:
+        sizes = {}
+        for role in ("dia", "length"):
+            key = f"{group}_blank_{role}_fields"
+            entries = parameters.get(key)
+            if not isinstance(entries, list) or not entries:
+                raise CadError(
+                    f"process.{key}: expected a nonempty list of <feature>.<field> "
+                    "names"
+                )
+            sizes[role] = [_size(features, key, entry) for entry in entries]
+        key = f"{group}_piece_allowance_in"
+        allowance = _number(parameters.get(key), f"process.{key}") * 25.4
+        if allowance < 0:
+            raise CadError(f"process.{key}: expected a length, 0 or more")
+        # One allowance (facing, the parting kerf) per piece cut off the bar.
+        required = {
+            "dia": max(sizes["dia"]),
+            "length": sum(sizes["length"]) + len(sizes["length"]) * allowance,
+        }
+        for role, size in required.items():
+            _bind_mm(values, f"{group}_envelope_{role}", size)
+            key = f"{group}_blank_{role}_in"
+            if key in parameters:
+                values[f"{group}_blank_{role}_mm"] = (
+                    _number(parameters[key], f"process.{key}") * 25.4
+                )
+            blanks.append(StockAxis(f"{group} {role}", key, size))
+    return blanks
+
+
 def load_drilled_block(path: Path, parameters: dict, part: str) -> CadData:
     """Bind every feature's bands and positions, the envelope and, from the
-    plan's `blank_<axis>_in`, the blank it is cut from."""
+    plan's `blank_<axis>_in` (or a built-up part's `blank_groups`), the
+    blanks it is cut from."""
     raw, values, features = _read_manifest(path, part, "drilled_block")
     _model_frame(raw)
     frames = raw.get("frames")
@@ -1122,6 +1209,9 @@ def load_drilled_block(path: Path, parameters: dict, part: str) -> CadData:
             _bind(values, f"{name}_{axis}_mm", coordinate)
             _bind_mm(values, f"{name}_{axis}_from_min", coordinate - shape.low[index])
             _bind_mm(values, f"{name}_{axis}_from_max", shape.high[index] - coordinate)
+    blanks = _groups(raw, values, parameters, features)
+    if blanks is not None:
+        return CadData(values, StockRequirement("in", tuple(blanks)), path.resolve())
     envelope = []
     for index, axis in enumerate(_AXES):
         key = f"blank_{axis}_in"
