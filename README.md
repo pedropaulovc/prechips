@@ -9,21 +9,21 @@ Plans, manifests, and shop files are typically authored by an AI agent, so built
 Prechips ships two built-in profiles:
 
 - `pro` (default) produces a compact shop sheet with tools, setups, speeds, feeds, coordinate tables, and inspection limits.
-- `hobby` embeds inline SVG setup diagrams drawn on one greyscale-safe palette (with a single legend per sheet) and uses optional detailed operation instructions in place of the compact text.
+- `hobby` embeds setup diagrams as non-executable base64 SVG data-URI images drawn on one greyscale-safe palette (with a single legend per sheet) and uses optional detailed operation instructions in place of the compact text.
 
-Both renders come from [`examples/demo-base-bar.toml`](examples/demo-base-bar.toml).
+Both renders come from [`examples/demo-base-bar.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-base-bar.toml).
 
 <details open>
 <summary>Pro traveler (header, tools, and Setups 1 to 3)</summary>
 
-![Pro traveler rendered from examples/demo-base-bar.toml](assets/base-bar-pro.png)
+![Pro traveler rendered from examples/demo-base-bar.toml](https://raw.githubusercontent.com/pedropaulovc/prechips/main/assets/base-bar-pro.png)
 
 </details>
 
 <details open>
-<summary>Hobby traveler (Setup 3 with inline SVG diagrams and detailed steps)</summary>
+<summary>Hobby traveler (Setup 3 with an embedded SVG setup diagram and detailed instructions)</summary>
 
-![Hobby traveler Setup 3 rendered from examples/demo-base-bar.toml](assets/base-bar-hobby.png)
+![Hobby traveler Setup 3 rendered from examples/demo-base-bar.toml](https://raw.githubusercontent.com/pedropaulovc/prechips/main/assets/base-bar-hobby.png)
 
 </details>
 
@@ -37,16 +37,16 @@ uv run prechips traveler examples/demo-base-bar.toml --profile pro --out out/bas
 uv run prechips traveler examples/demo-base-bar.toml --profile hobby --out out/base-bar-hobby.html
 ```
 
-Open either HTML file in a browser and print on Letter paper at 100% scale with browser headers and footers turned off. Every generated file is self-contained, with setup SVGs inlined, so it needs no web server, internet connection, or sibling asset files.
+Open either HTML file in a browser and print on Letter paper at 100% scale with browser headers and footers turned off. Every generated file is self-contained, with setup diagrams embedded as base64 SVG data-URI images, so it needs no web server, internet connection, or sibling asset files.
 
 ## How inputs fit together
 
 | Input | Role |
 | --- | --- |
 | Process plan (`PLAN.toml`) | Job metadata, `[parameters]`, `[[tools]]`, `[[setups]]`, `[[setups.operations]]`, optional coordinate tables, and `{{cad.*}}`, `{{process.*}}`, and `{{fluid.*}}` tokens. Single parts bind `[cad]`; multi-part families bind `[[parts]]`. |
-| CAD manifest (`.toml`, mm) | Drawing identity, general tolerances, and named model features read through an explicit adapter (`base_bar`, `flat_bar`, `drilled_block`, `turned_bush`, `turned_shaft`, `formed_blank`, `joined_hub`, plus demo-part adapters in [`src/prechips/`](src/prechips/)). No FreeCAD, STEP reader, or network access. |
+| CAD manifest (`.toml`, mm) | Drawing identity, general tolerances, and named model features read through an explicit adapter (`base_bar`, `flat_bar`, `drilled_block`, `turned_bush`, `turned_shaft`, `formed_blank`, `joined_hub`, plus demo-part adapters in [`src/prechips/`](https://github.com/pedropaulovc/prechips/tree/main/src/prechips)). No FreeCAD, STEP reader, or network access. |
 | Shop data (`shop.toml` or directory) | Shared machines, workholding, gauges, shop limits, tools, cutting settings, cutting fluids, stock records, reusable head notes, optional inventory overlay, and `[standing]` instructions. A directory path merges all non-dot `*.toml` files and refuses duplicate keys. |
-| Coefficient config ([`turning.toml`](src/prechips/turning.toml)) | Editable Machinery's Handbook cutting-force, drill-thrust, beam-deflection, and drill-pecking tables for `aluminum`, `aluminum_6061`, `brass`, `bronze`, `steel_1018`, `steel_o1`, `stainless_304`, and `gray_iron`. Override any leaf with `--turning-config`. |
+| Coefficient config ([`turning.toml`](https://github.com/pedropaulovc/prechips/blob/main/src/prechips/turning.toml)) | Editable Machinery's Handbook cutting-force, drill-thrust, beam-deflection, and drill-pecking tables for `aluminum`, `aluminum_6061`, `brass`, `bronze`, `steel_1018`, `steel_o1`, `stainless_304`, and `gray_iron`. Override any leaf with `--turning-config`. |
 
 A minimal plan looks like this (real plans also declare the check fields required by the active profile):
 
@@ -82,7 +82,7 @@ rpm = 1200
 feed = "0.08 mm/rev"
 ```
 
-Text fields support inline `**bold**`, `*italic*`, and `` `code` `` markup. Operations can use either plain `instruction` (with optional `instruction_detailed` for `hobby`) or structured `steps` / `steps_detailed` arrays of `{ kind = "action" | "check" | "stop", text = "..." }`.
+Text fields support inline `**bold**`, `*italic*`, and `` `code` `` markup. Operations can use either plain `instruction` (with optional `instruction_detailed` for `hobby`) or structured `steps` / `steps_detailed` arrays of `{ kind = "action" | "check" | "stop", text = "..." }`. For complete field schemas, binding formatters, shop and inventory sections, and generated-diagram attributes, see [`AGENTS.md`](https://github.com/pedropaulovc/prechips/blob/main/AGENTS.md), the module docstrings in [`src/prechips/`](https://github.com/pedropaulovc/prechips/tree/main/src/prechips), and the working plans in [`examples/`](https://github.com/pedropaulovc/prechips/tree/main/examples).
 
 ## CLI
 
@@ -101,6 +101,7 @@ uv run prechips traveler examples/demo-clamp-pair.toml \
   --placeholder front --shared-file clamp-pair-hobby.html --out out/clamp-front.html
 
 # Print JSON listing every item a plan uses with its inventory status and setups
+# (requires a shop that declares [sheet] inventory)
 uv run prechips availability PLAN.toml
 
 # Render a shop's [standing] instructions page as printable HTML
@@ -111,16 +112,16 @@ uv run prechips standing SHOP --out out/standing.html
 
 ## Profiles and checks
 
-Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `detailed_instructions`), `enforce` (any subset of the check names), and an optional `turning_config` path relative to the profile file. See [`examples/comparison/profile.toml`](examples/comparison/profile.toml) for a minimal example.
+Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `detailed_instructions`), `enforce` (any subset of the check names; enforcing `setup_diagrams` also requires `setup_diagrams` in `features`), and an optional `turning_config` path relative to the profile file. See [`examples/comparison/profile.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/comparison/profile.toml) for a minimal example.
 
 `pro` enforces every check except `setup_diagrams`; `hobby` enforces all 14. Any check can be turned off individually with `--disable-check <name>`.
 
 | Check | What it checks |
 | --- | --- |
-| `setup_diagrams` | Every setup declares a diagram file that loads and renders (`hobby` only). |
+| `setup_diagrams` | Every setup declares a diagram file that loads and renders (enforced by `hobby`, and available to custom profiles that enable `setup_diagrams` in `features`). |
 | `stock_fit` | Declared blank dimensions cover the CAD envelope, sawn length, or developed blank. |
 | `turning_deflection` | Static bending screen for solid-round longitudinal lathe cuts and step turning. |
-| `cutting_speeds` | Spindle RPM, surface speed, feed, and lathe feed/thread-chart settings against shop machine limits. |
+| `cutting_speeds` | Every operation declares `speed_kind`, and each `spindle` operation's `rpm` falls within its setup machine's `rpm_ranges` (shared settings calculate `sfm`, feeds, and lathe feed/thread charts at load time). |
 | `tool_sizing` | Cutter, drill, reamer, and tap-drill diameters and flute reach against feature limits. |
 | `indexing` | Dividing-head direct or plate hole-circle calculations and angular tolerance. |
 | `gauge_capability` | Declared inspection instruments cover each measured feature's range and resolution. |
@@ -129,24 +130,24 @@ Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `
 | `milling_deflection` | Static beam bending (cantilever, pinned span, solid seat, fixture-plate clamp/tab/bond holds), drill thrust, and maker chip-load limits. |
 | `machine_capacity` | Axis travel, lathe swing, spindle-to-table height, and tool-change clearance. |
 | `drill_pecking` | Twist-drill L/D peck regime (none, chip-break, full retract) and maximum peck step. |
-| `turning_inserts` | Lathe insert matches its holder's ISO seat list and the operation's material. |
+| `turning_inserts` | Lathe insert matches its holder's ISO seat list and the plan's `turning_material`. |
 | `availability` | Used tools, holders, inserts, gauges, cutting fluids, and stock are recorded in the shop inventory; unused plan tools are refused. |
 
 ## Examples
 
-The demo plans (`examples/demo-*.toml`) use [`examples/shop.toml`](examples/shop.toml) and manifests under [`examples/cad/`](examples/cad/):
+The demo plans (`examples/demo-*.toml`) use [`examples/shop.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/shop.toml) and manifests under [`examples/cad/`](https://github.com/pedropaulovc/prechips/tree/main/examples/cad):
 
 | Plan | Demonstrates |
 | --- | --- |
-| [`demo-base-bar.toml`](examples/demo-base-bar.toml) | Multi-setup milling on a flat bar with table straps, vise + jacks, slot cutter paths, and inline SVG diagrams. |
-| [`demo-end-bracket.toml`](examples/demo-end-bracket.toml) | Two-up balanced vise clamping, opposing-face tapping with tape flags, and generated jig diagrams. |
-| [`demo-carrier.toml`](examples/demo-carrier.toml) | Table-clamped plate on 1-2-3 blocks, reamer test coupon, and relation inspection tables. |
-| [`demo-arc-strap.toml`](examples/demo-arc-strap.toml) | Fixture-plate edge clamping and bonded-blank outline milling (`beam.hold = "plate"`). |
-| [`demo-clamp-pair.toml`](examples/demo-clamp-pair.toml) | Multi-part family plan (`[[parts]]`), shared setups, per-part setups, and `--placeholder` pointer sheets. |
-| [`demo-turned-shaft.toml`](examples/demo-turned-shaft.toml) | Lathe bar/blank turning with domed ends and generated lathe setup elevations. |
-| [`demo-step-pin.toml`](examples/demo-step-pin.toml) | Step turning a slender pin toward the chuck (`turning_step`). |
-| [`demo-formed-clip.toml`](examples/demo-formed-clip.toml), [`demo-joined-hub.toml`](examples/demo-joined-hub.toml) | Generic `formed_blank` and `joined_hub` adapters without generated diagrams. |
-| [`comparison/`](examples/comparison/) | Compact comparison plans and a minimal custom profile (`comparison/profile.toml`). |
+| [`demo-base-bar.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-base-bar.toml) | Multi-setup milling on a flat bar with table straps, vise + jacks, slot cutter paths, and embedded SVG diagrams. |
+| [`demo-end-bracket.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-end-bracket.toml) | Two-up balanced vise clamping, opposing-face tapping with tape flags, and generated jig diagrams. |
+| [`demo-carrier.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-carrier.toml) | Table-clamped plate on 1-2-3 blocks, reamer test coupon, and relation inspection tables. |
+| [`demo-arc-strap.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-arc-strap.toml) | Fixture-plate edge clamping and bonded-blank outline milling (`beam.hold = "plate"`). |
+| [`demo-clamp-pair.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-clamp-pair.toml) | Multi-part family plan (`[[parts]]`), shared setups, per-part setups, and `--placeholder` pointer sheets. |
+| [`demo-turned-shaft.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-turned-shaft.toml) | Lathe bar/blank turning with domed ends and generated lathe setup elevations. |
+| [`demo-step-pin.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-step-pin.toml) | Step turning a slender pin toward the chuck (`turning_step`). |
+| [`demo-formed-clip.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-formed-clip.toml), [`demo-joined-hub.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-joined-hub.toml) | Generic `formed_blank` and `joined_hub` adapters without generated diagrams. |
+| [`comparison/`](https://github.com/pedropaulovc/prechips/tree/main/examples/comparison) | Compact comparison plans and a minimal custom profile (`comparison/profile.toml`). [`demo-pivot-shaft.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/comparison/demo-pivot-shaft.toml) intentionally fails `turning_deflection` and `lathe_holding`; render it with `--disable-check turning_deflection --disable-check lathe_holding` or `--profile examples/comparison/profile.toml`. |
 
 ## Development
 
