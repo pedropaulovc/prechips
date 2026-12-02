@@ -71,13 +71,13 @@ another hole or be run into.
 A built-up part (``construction = "built_up_permitted"``) may be cut from
 several blanks: the plan's ``blank_groups``, each one round bar its pieces
 are cut from end to end, replace the envelope as the stock (``_groups``).
-Features describing a piece as made before joining (a sleeve, the bore it
-is bonded into) are exported under kinds this adapter does not model, so
-they bind their bands only and never stand for the finished solid.
+A piece's sizes as made before joining (a sleeve's length, the bore it is
+bonded into) are banded requirements of the finished feature it becomes, or
+of a kind this adapter does not model: they bind like any band and never
+stand for the finished solid.
 """
 
 import math
-import re
 from pathlib import Path
 
 from .cad import (
@@ -86,9 +86,11 @@ from .cad import (
     StockAxis,
     StockRequirement,
     _band,
+    _blank_group_names,
     _edge_breaks,
     _mid,
     _model_frame,
+    _not_a_length,
     _number,
     _positive,
     _read_manifest,
@@ -97,7 +99,6 @@ from .cad import (
 )
 
 _AXES = "xyz"
-_NAME = re.compile(r"[a-z][a-z0-9_]*")
 # Model agreement: positions and their nominal dimensions come from the same
 # CAD values, so they agree far finer than any drawing prints.
 _TOLERANCE = 1e-3
@@ -115,10 +116,9 @@ _SKIP = {
 # Jobber twist drills' 118° point: a blind drilled hole's point runs past its
 # full-diameter depth.
 _POINT_HALF_ANGLE = math.radians(59.0)
-# A direction this close to 0 or ±1 on a component is exact: a frame's
-# rotation leaves cos 90° as 6e-17, not 0. Frame axes are unit and square to
-# each other within the CAD export's printing.
-_UNIT = 1e-9
+# A direction this close to 0 or ±1 on every component is that model axis
+# exactly: a frame's rotation leaves cos 90° as 6e-17, not 0, and CAD prints
+# unit vectors and frame axes to about six places.
 _ORTHONORMAL = 1e-6
 
 
@@ -133,18 +133,32 @@ def _axis(value: object, where: str) -> tuple[int, int]:
     return nonzero[0], int(numbers[nonzero[0]])
 
 
+def _model_axis(vector: list[float]) -> int | None:
+    """The model axis a direction lies along, within `_ORTHONORMAL`, or None."""
+    for index, item in enumerate(vector):
+        if abs(abs(item) - 1) <= _ORTHONORMAL and all(
+            abs(vector[other]) <= _ORTHONORMAL for other in range(3) if other != index
+        ):
+            return index
+    return None
+
+
 def _direction(value: object, where: str) -> tuple[list[float], int | None, int]:
-    """A unit vector: itself and, along a model axis, that axis's index and
-    sign; an oblique one has no index (None) and sign 0."""
+    """A unit vector: along a model axis, that axis exactly with its index and
+    sign; else (oblique) normalized, with no index (None) and sign 0."""
     if not isinstance(value, list) or len(value) != 3:
         raise CadError(f"{where}: expected a unit vector")
     numbers = [_number(item, where) for item in value]
-    nonzero = [index for index, item in enumerate(numbers) if item != 0]
-    if len(nonzero) == 1 and abs(numbers[nonzero[0]]) == 1:
-        return numbers, nonzero[0], int(numbers[nonzero[0]])
-    if abs(math.hypot(*numbers) - 1) > _ORTHONORMAL:
+    norm = math.hypot(*numbers)
+    if abs(norm - 1) > _ORTHONORMAL:
         raise CadError(f"{where}: expected a unit vector")
-    return numbers, None, 0
+    index = _model_axis(numbers)
+    if index is not None:
+        sign = 1 if numbers[index] > 0 else -1
+        exact = [0.0, 0.0, 0.0]
+        exact[index] = float(sign)
+        return exact, index, sign
+    return [item / norm for item in numbers], None, 0
 
 
 def _frame(frames: object, name: str, where: str) -> tuple[list, list]:
@@ -169,7 +183,8 @@ def _frame(frames: object, name: str, where: str) -> tuple[list, list]:
         x[2] * y[0] - x[0] * y[2],
         x[0] * y[1] - x[1] * y[0],
     ]
-    if any(abs(a - b) > _ORTHONORMAL for a, b in zip(cross, z)):
+    # Orthonormal axes leave x × y along +z or -z: the sign alone tells.
+    if sum(a * b for a, b in zip(cross, z)) <= 0:
         raise CadError(f"cad.frames.{name}: expected a right-handed frame")
     return origin, axes
 
@@ -183,14 +198,12 @@ def _turn_direction(axes: list, vector: list[float]) -> list[float]:
     """A frame direction in model coordinates, exact when it lands along a
     model axis."""
     turned = _turn(axes, vector)
-    for index, item in enumerate(turned):
-        if abs(abs(item) - 1) < _UNIT and all(
-            abs(turned[other]) < _UNIT for other in range(3) if other != index
-        ):
-            exact = [0.0, 0.0, 0.0]
-            exact[index] = math.copysign(1.0, item)
-            return exact
-    return turned
+    index = _model_axis(turned)
+    if index is None:
+        return turned
+    exact = [0.0, 0.0, 0.0]
+    exact[index] = math.copysign(1.0, turned[index])
+    return exact
 
 
 def _plane_in_model(name: str, plane: dict, frames: object) -> dict:
@@ -410,6 +423,7 @@ def _face(name: str, feature: dict, shape: _Shape, bounds: bool = True) -> None:
     if isinstance(plane, dict) and "normal" in plane and "axis" not in plane:
         _vector, index, _sign = _direction(plane["normal"], f"{name}.plane.normal")
         if index is None:
+            _number(plane.get("value"), f"{name}.plane.value")
             shape.positions[name] = [None, None, None]
             return
     if not isinstance(plane, dict) or plane.get("axis") not in tuple(_AXES):
@@ -507,7 +521,7 @@ def _cylinder(name: str, feature: dict, values: dict, shape: _Shape) -> None:
         far = [c + length * v for c, v in zip(centre, vector)]
         for other in range(3):
             # An end disc reaches r·sin(angle to the axis) across it.
-            reach = radius * math.sqrt(max(0.0, 1 - vector[other] ** 2))
+            reach = radius * math.hypot(*(vector[i] for i in range(3) if i != other))
             low, high = sorted((centre[other], far[other]))
             shape.extend(other, low - reach, high + reach)
         shape.positions[name] = [None, None, None]
@@ -777,7 +791,7 @@ def _located(name: str, feature: dict, features: dict, shape: _Shape) -> None:
         # An oblique hole's axis keeps one position along a model axis only
         # when it is square to that axis.
         for hole in (name, reference):
-            if hole in shape.oblique and abs(shape.oblique[hole][index]) > _UNIT:
+            if hole in shape.oblique and abs(shape.oblique[hole][index]) > _ORTHONORMAL:
                 raise CadError(
                     f"{name}.{key}: {hole}'s oblique axis is not square to "
                     f"{_AXES[index]}, so it has no one position along it"
@@ -1008,9 +1022,11 @@ def _oblique(name: str, values: dict, shape: _Shape) -> None:
             shape.low[index] - _TOLERANCE <= at[index] <= shape.high[index] + _TOLERANCE
         ):
             raise CadError(f"{name}: its entry lies outside the part along {axis}")
+    vector = shape.oblique[name]
     for index, axis in enumerate(_AXES):
-        cosine = min(1.0, abs(shape.oblique[name][index]))
-        _bind(values, f"{name}_angle_to_{axis}_deg", math.degrees(math.acos(cosine)))
+        across = math.hypot(*(vector[i] for i in range(3) if i != index))
+        angle = math.degrees(math.atan2(across, abs(vector[index])))
+        _bind(values, f"{name}_angle_to_{axis}_deg", angle)
 
 
 def _corners(name: str, feature: dict) -> list[list[float]]:
@@ -1044,17 +1060,24 @@ def _bound_corners(corners: list[tuple[str, list[float]]], shape: _Shape) -> Non
 
 
 def _size(features: dict, key: str, entry: object) -> float:
-    """The size in mm a `<feature>.<field>` names: a band's high end (the bar
-    must reach it to be turned down to it) or a positive number."""
+    """The size in mm a `<feature>.<field>` names, listed or not: a positive
+    band's high end (the bar must reach it to be turned down to it) or a
+    positive number."""
     name, dot, field = entry.partition(".") if isinstance(entry, str) else ("", "", "")
     if not dot or name not in features or field not in features[name]:
         raise CadError(f"process.{key}: {entry!r} names no declared feature's field")
-    if field == "finish_ra" or field.endswith(("_deg", "_angle")):
+    if _not_a_length(field):
         raise CadError(f"process.{key}: {entry} is not a length")
     value = features[name][field]
-    if _is_band(value):
-        return _positive(_band(features[name], field, name)[1], f"{name}.{field}")
-    return _positive(value, f"{name}.{field}")
+    where = f"{name}.{field}"
+    if isinstance(value, list):
+        if len(value) != 2:
+            raise CadError(f"{where}: expected a two-number band")
+        low, high = (_positive(item, where) for item in value)
+        if low > high:
+            raise CadError(f"{where}: reversed band")
+        return high
+    return _positive(value, where)
 
 
 def _groups(
@@ -1070,18 +1093,7 @@ def _groups(
             "process.blank_groups: the manifest's construction is not "
             "built_up_permitted; a one-piece part is cut from one blank"
         )
-    groups = parameters["blank_groups"]
-    if (
-        not isinstance(groups, list)
-        or not groups
-        or not all(
-            isinstance(group, str) and _NAME.fullmatch(group) for group in groups
-        )
-        or len(set(groups)) != len(groups)
-    ):
-        raise CadError(
-            "process.blank_groups: expected a nonempty list of unique snake_case names"
-        )
+    groups = _blank_group_names(parameters)
     stray = [f"blank_{axis}_in" for axis in _AXES if f"blank_{axis}_in" in parameters]
     if stray:
         raise CadError(
@@ -1113,8 +1125,10 @@ def _groups(
             _bind_mm(values, f"{group}_envelope_{role}", size)
             key = f"{group}_blank_{role}_in"
             if key in parameters:
-                values[f"{group}_blank_{role}_mm"] = (
-                    _number(parameters[key], f"process.{key}") * 25.4
+                _bind(
+                    values,
+                    f"{group}_blank_{role}_mm",
+                    _positive(parameters[key], f"process.{key}") * 25.4,
                 )
             blanks.append(StockAxis(f"{group} {role}", key, size))
     return blanks

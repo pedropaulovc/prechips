@@ -4,6 +4,7 @@ import pytest
 
 from prechips.cad import CadError, bind_text, load_cad
 from prechips.cad_drilled_block import load_drilled_block
+from prechips.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
 BRACKET = ROOT / "examples/cad/drilled-bracket-v51.toml"
@@ -1209,3 +1210,153 @@ def test_bad_blank_groups_are_refused(tmp_path, pairs, parameters, message):
     path = _inclined_post(tmp_path, *pairs)
     with pytest.raises(CadError, match=message):
         load_drilled_block(path, parameters, "inclined-post")
+
+
+def test_near_axis_directions_and_rounded_frames_are_model_axes(tmp_path):
+    # CAD float noise on a model-frame axis, and a right-handed frame rounded
+    # to six places: still model axes, so the walls along them are judged.
+    path = _inclined_post(
+        tmp_path,
+        '"at" = [0.0, 81.1276, -21.3868]\n"axis" = [0.0, 0.0, 1.0]',
+        '"at" = [0.0, 81.1276, -21.3868]\n"axis" = [6.12e-17, 0.0, 0.9999999]',
+        '"x" = [1.0, 0.0, 0.0]\n"y" = [0.0, 0.0, -1.0]\n"z" = [0.0, 1.0, 0.0]',
+        '"x" = [1.0000004, 0.0, 0.0]\n"y" = [0.0, 0.0, -1.0000004]\n'
+        '"z" = [0.0, 0.9999996, 0.0]',
+    )
+    values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
+    assert "cross_bore_wall_to_cross_boss_worst_mm" in values
+    assert values["mount_wall_to_head_worst_mm"] > 0
+    assert values["envelope_y_mm"] == pytest.approx(94.742, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("pairs", "message"),
+    [
+        (
+            ('"at" = [0.0, 38.1, 0.0]', '"at" = [0.0, 38.1, 60.0]'),
+            "tilt_bore: its entry lies outside the part along z",
+        ),
+        (
+            (
+                '"requirements" = ["dia", "thru", "height", "unknown"]',
+                '"requirements" = ["dia", "height", "unknown"]',
+                '"thru" = true\n"process" = "ream"\n"height"',
+                '"into" = "cross_bore"\n"process" = "ream"\n"height"',
+            ),
+            "tilt_bore.into: runs on an oblique axis",
+        ),
+    ],
+)
+def test_an_oblique_hole_is_refused_outside_the_part_or_run_into(
+    tmp_path, pairs, message
+):
+    path = _inclined_post(tmp_path, *pairs)
+    with pytest.raises(CadError, match=message):
+        load_drilled_block(path, _UNCHECKED, "inclined-post")
+
+
+def test_blank_group_sizes_read_unlisted_bands_and_bind_the_declared_bar(tmp_path):
+    path = _inclined_post(
+        tmp_path,
+        *_BUILT_UP[:3],
+        _BUILT_UP[3].replace('"count" = 2', '"count" = 2\n"socket" = [17.3, 17.5]'),
+    )
+    parameters = {
+        **_GROUPS,
+        "small_blank_dia_fields": ["sleeve.dia_ref", "pad.socket"],
+        "small_blank_dia_in": 1.25,
+    }
+    values = load_drilled_block(path, parameters, "inclined-post").values
+    assert values["small_envelope_dia_mm"] == pytest.approx(21.844)
+    assert values["small_blank_dia_mm"] == pytest.approx(31.75)
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ('"angle" = 12.0', "pad.socket is not a length"),
+        ('"socket" = [-1.0, 17.5]', "pad.socket: expected a positive number"),
+    ],
+)
+def test_blank_group_sizes_refuse_angles_and_signed_bands(tmp_path, field, message):
+    name = "angle" if "angle" in field else "socket"
+    path = _inclined_post(
+        tmp_path,
+        *_BUILT_UP[:3],
+        _BUILT_UP[3].replace('"count" = 2', f'"count" = 2\n{field}'),
+    )
+    parameters = {**_GROUPS, "small_blank_dia_fields": [f"pad.{name}"]}
+    with pytest.raises(CadError, match=message.replace("socket", name)):
+        load_drilled_block(path, parameters, "inclined-post")
+
+
+_POST_PLAN = """\
+title = "Built-up post"
+part = "P1"
+revision = "A"
+material = "Gray iron"
+stock = "1-3/4 and 1-1/4 rounds"
+
+[cad]
+file = "inclined-post.toml"
+adapter = "drilled_block"
+part = "inclined-post"
+
+[parameters]
+unchecked_oblique_holes = ["tilt_bore"]
+blank_groups = ["body", "small"]
+body_blank_dia_fields = ["head.dia"]
+body_blank_length_fields = ["body.height"]
+body_piece_allowance_in = 0.1
+body_blank_dia_in = 1.75
+body_blank_length_in = 4.5
+small_blank_dia_fields = ["sleeve.dia_ref", "pad.dia_ref"]
+small_blank_length_fields = ["sleeve.length", "pad.length", "pad.length"]
+small_piece_allowance_in = 0.1
+small_blank_dia_in = 1.25
+small_blank_length_in = 5.5
+
+[[tools]]
+id = "saw"
+description = "Bandsaw"
+
+[[setups]]
+title = "Saw blanks"
+machine = "Bandsaw"
+machine_kind = "other"
+
+[[setups.operations]]
+tool = "saw"
+instruction = "Saw {{process.small_blank_length_in}} in; bore at {{cad.tilt_bore_angle_to_z_deg:.2f}} deg."
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("", "", ""),
+        ("body_blank_length_in = 4.5", "body_blank_length_in = 3.8", "body length"),
+        (
+            'unchecked_oblique_holes = ["tilt_bore"]',
+            'unchecked_oblique_holes = "tilt_bore"',
+            "parameters.unchecked_oblique_holes: expected a nonempty list of names",
+        ),
+    ],
+)
+def test_a_built_up_plan_renders_from_its_blank_groups(
+    tmp_path, capsys, old, new, message
+):
+    _inclined_post(tmp_path, *_BUILT_UP)
+    plan = tmp_path / "plan.toml"
+    plan.write_text(_POST_PLAN.replace(old, new) if old else _POST_PLAN, "utf-8")
+    profile = tmp_path / "stock.toml"
+    profile.write_text(
+        'name = "Stock"\nfeatures = []\nenforce = ["stock_fit"]\n', encoding="utf-8"
+    )
+    out = tmp_path / "traveler.html"
+    args = ["traveler", str(plan), "--out", str(out), "--profile", str(profile)]
+    assert main(args) == (2 if message else 0)
+    error = capsys.readouterr().err
+    assert message in error if message else error == ""
+    if not message:
+        assert "Saw 5.5 in; bore at 12.02 deg." in out.read_text(encoding="utf-8")

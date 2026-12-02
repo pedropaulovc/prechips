@@ -713,9 +713,11 @@ def _parameters(parameters: object, where: str) -> None:
             raise PlanError(f"{where}.quantity: expected a positive integer")
         # A list of names configures blank groups or names drilled_block's
         # unchecked oblique holes.
-        if _NAME_LISTS.fullmatch(key) and isinstance(value, list):
-            if not value or not all(
-                isinstance(item, str) and item.strip() for item in value
+        if _NAME_LISTS.fullmatch(key):
+            if (
+                not isinstance(value, list)
+                or not value
+                or not all(isinstance(item, str) and item.strip() for item in value)
             ):
                 raise PlanError(f"{where}.{key}: expected a nonempty list of names")
             continue

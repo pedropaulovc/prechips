@@ -204,6 +204,33 @@ def _edge_breaks(raw: dict, values: dict) -> dict:
     return general
 
 
+# Requirements that are not a length a blank must cover (flat_bar's and
+# drilled_block's blank size fields).
+_NOT_LENGTHS = {"finish_ra", "plane", "thru", "angle"}
+_GROUP_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def _not_a_length(field: str) -> bool:
+    return field in _NOT_LENGTHS or field.endswith(("_deg", "_angle"))
+
+
+def _blank_group_names(parameters: dict) -> list[str]:
+    """The plan's `blank_groups`: a nonempty list of unique snake_case names."""
+    groups = parameters["blank_groups"]
+    if (
+        not isinstance(groups, list)
+        or not groups
+        or not all(
+            isinstance(group, str) and _GROUP_NAME.fullmatch(group) for group in groups
+        )
+        or len(set(groups)) != len(groups)
+    ):
+        raise CadError(
+            "process.blank_groups: expected a nonempty list of unique snake_case names"
+        )
+    return groups
+
+
 def _blank_mm(values: dict, parameters: dict) -> None:
     """Analysis fields are millimetres; plans declare their blanks in inches."""
     for key in ("length", "width", "thickness"):
