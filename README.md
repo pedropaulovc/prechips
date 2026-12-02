@@ -130,7 +130,7 @@ Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `
 | `milling_deflection` | Static beam bending (cantilever, pinned span, solid seat, fixture-plate clamp/tab/bond holds), drill thrust, and maker chip-load limits. |
 | `machine_capacity` | Axis travel, lathe swing, spindle-to-table height, and tool-change clearance. |
 | `drill_pecking` | Twist-drill L/D peck regime (none, chip-break, full retract) and maximum peck step. |
-| `turning_inserts` | Lathe insert matches its holder's ISO seat list and the plan's `turning_material`. |
+| `turning_inserts` | Lathe insert matches its holder's ISO seat list and the operation's `turning_material` (its own, else its setup's, else the plan's). |
 | `availability` | Used tools, holders, inserts, gauges, cutting fluids, and stock are recorded in the shop inventory; unused plan tools are refused. |
 
 ## Examples

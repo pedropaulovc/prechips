@@ -2,7 +2,8 @@
 
 A shop's ``[fluids.<key>]`` records name each product (``name``, and
 ``status`` as tools record it); each ``[cutting_fluids.<group>]`` lists its
-``materials`` (plan ``material_key`` and setting ``material`` values) and,
+``materials`` (``material_key`` values, the plan's, a setup's or an
+operation's, and setting ``material`` values) and,
 under every other key, an operation's fluid: a ``[fluids]`` key or ``"dry"``.
 A plan names a fluid only by reference, ``"<operation>"`` through the group
 holding the material or ``"<group>.<operation>"``, never by product. The

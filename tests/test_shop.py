@@ -81,7 +81,8 @@ def test_two_consumers_follow_shared_file_edits(tmp_path):
         assert operation(loaded)["feed"] == "Hand plunge"
         assert "Replacement blade" in render_traveler(loaded)
         assert "shop" not in loaded.data
-        assert "material_key" not in loaded.data
+        # Kept: setups and operations resolve their material key against it.
+        assert loaded.data["material_key"] == "1018"
         assert "ref" not in loaded.data["tools"][0]
         assert "settings" not in operation(loaded)
 
