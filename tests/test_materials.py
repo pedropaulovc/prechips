@@ -87,8 +87,33 @@ BRASS_2 = [
 ]
 
 
-def _plug(tmp_path: Path, *edits) -> Path:
+# Every item the plug uses, on hand (fluids added per test).
+INVENTORY = "".join(
+    f'[{section}.{key}]\nstatus = "on_hand"\n'
+    for section, keys in (
+        (
+            "tools",
+            (
+                "demo-ar-holder",
+                "demo-tcmt-21-52",
+                "shaft-centre",
+                "shaft-blade",
+                "bush-drill-25",
+                "bush-tap-10-24-plug",
+                "bush-tap-10-24-bottoming",
+            ),
+        ),
+        ("gauges", ("micrometers", "calipers")),
+    )
+    for key in keys
+)
+
+
+def _plug(tmp_path: Path, *edits, inventory: str | None = None) -> Path:
     shop = (EXAMPLES / "shop.toml").read_text(encoding="utf-8") + SHOP
+    if inventory is not None:
+        shop = f'[sheet]\ninventory = "inventory.toml"\n\n{shop}'
+        (tmp_path / "inventory.toml").write_text(inventory, encoding="utf-8")
     plan = PLUG.read_text(encoding="utf-8")
     for old, new in edits:
         assert plan.count(old) == 1, old
@@ -176,21 +201,34 @@ def test_a_setup_cut_in_another_material_must_print_it(tmp_path):
     with pytest.raises(
         PlanError,
         match=r"setups\[2\]\.material: expected the material this setup cuts, "
-        r"printed with it: its material_key 'hex-block-brass' replaces "
+        r"printed with it: setups\[2\]\.material_key 'hex-block-brass' replaces "
         r"'shaft-1018-cold-finished'",
     ):
         load_plan(_plug(tmp_path, *edits))
     # An operation's differing turning_material asks the same of its setup.
+    part_off = (
+        'instruction = "Part off',
+        'turning_material = "brass"\ninstruction = "Part off',
+    )
     with pytest.raises(
-        PlanError, match=r"setups\[1\]\.material: .*turning_material 'brass'"
+        PlanError,
+        match=r"setups\[1\]\.material: .* setups\[1\]\.operations\[5\]\."
+        r"turning_material 'brass' replaces 'steel_1018'",
+    ):
+        load_plan(_plug(tmp_path, part_off))
+    # With no plan value, two values in the plan each need their setup's text.
+    with pytest.raises(
+        PlanError,
+        match=r"setups\[1\]\.material: .* setups\[1\]\.operations\[5\]\."
+        r"turning_material 'brass' is one of several the plan cuts, and the "
+        r"plan sets none",
     ):
         load_plan(
             _plug(
                 tmp_path,
-                (
-                    'instruction = "Part off',
-                    'turning_material = "brass"\ninstruction = "Part off',
-                ),
+                ('turning_material = "steel_1018"\n', ""),
+                part_off,
+                (SETUP_2, f'{SETUP_2}turning_material = "steel_1018"\n'),
             )
         )
 
@@ -230,15 +268,37 @@ def test_an_unknown_or_malformed_material_refuses(tmp_path, edit, message):
         load_plan(_plug(tmp_path, *edits))
 
 
-def test_picture_fluid_tokens_bind_in_their_setup_s_material(tmp_path):
-    edits = [*BRASS_2, ("diagrams/demo-turned-plug/inspect.svg", "fluid.svg")]
+@pytest.mark.parametrize(
+    ("own", "printed"),
+    [("", "Brass oil"), (f'material_key = "{STEEL}"\n', "Steel oil")],
+)
+def test_picture_fluid_tokens_bind_in_their_setup_s_or_operation_s_material(
+    tmp_path, own, printed
+):
+    # The picture is the last operation's: in the setup's brass, or its own.
+    edits = [
+        *BRASS_2,
+        ("diagrams/demo-turned-plug/inspect.svg", "fluid.svg"),
+        ('instruction = "Finish with', f'{own}instruction = "Finish with'),
+    ]
     html = render_traveler(load_plan(_plug(tmp_path, *edits)), profile=HOBBY)
     pictures = [
         base64.b64decode(data).decode("utf-8")
         for data in re.findall(r"data:image/svg\+xml;base64,([^\"]+)", html)
     ]
-    assert any("Brass oil" in picture for picture in pictures)
-    assert not any("Steel oil" in picture for picture in pictures)
+    assert [picture for picture in pictures if " oil" in picture] == [
+        next(picture for picture in pictures if printed in picture)
+    ]
+
+
+def test_each_fluid_is_an_item_of_the_setups_that_cut_its_material(tmp_path):
+    inventory = INVENTORY + (
+        '[fluids.steel-oil]\nstatus = "on_hand"\n[fluids.brass-oil]\nstatus = "to_order"\n'
+    )
+    plan = load_plan(_plug(tmp_path, *BRASS_2, inventory=inventory)).data
+    (block,) = [block for block in plan["notes"] if block["title"] == "This job"]
+    # The head note's steel oil counts toward Setup 1 and is on hand.
+    assert dict(block["rows"]) == {"To buy": "Setup 2: Brass oil."}
 
 
 def test_turning_checks_read_the_resolved_turning_material():
@@ -270,14 +330,29 @@ def test_turning_checks_read_the_resolved_turning_material():
 
 def test_milling_deflection_reads_the_resolved_milling_material():
     loaded = load_plan(HEX)
-    setup = loaded.data["setups"][1]
+    plan = loaded.data
+    setup = plan["setups"][1]
     first = next(op for op in setup["operations"] if "milling_cuts" in op)
-    setup["milling_material"] = "nope"
-    with pytest.raises(CheckError, match=r"'nope' must select a configured material"):
+    # The cuts name no material: with none on the plan, setups give it, and
+    # an operation's replaces its setup's.
+    del plan["milling_material"]
+    with pytest.raises(CheckError, match=r"missing material \(or a milling_mat"):
         checks.run("milling_deflection", loaded, CONFIG)
+    for each in plan["setups"]:
+        each["milling_material"] = "brass"
+    checks.run("milling_deflection", loaded, CONFIG)
+    del setup["milling_material"]
     for operation in setup["operations"]:
         operation["milling_material"] = "brass"
     checks.run("milling_deflection", loaded, CONFIG)
-    first["milling_material"] = "nope"
-    with pytest.raises(CheckError, match=r"'nope' must select a configured material"):
+    del first["milling_material"]
+    with pytest.raises(CheckError, match=r"missing material \(or a milling_mat"):
+        checks.run("milling_deflection", loaded, CONFIG)
+    # Every level's value is a configured material, used or not.
+    first["milling_material"] = "brass"
+    setup["milling_material"] = "nope"
+    with pytest.raises(
+        CheckError,
+        match=r"setup 2 \(.*\): milling_material 'nope' must select a configured",
+    ):
         checks.run("milling_deflection", loaded, CONFIG)

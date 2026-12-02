@@ -814,8 +814,7 @@ def load_plan(path: Path) -> LoadedPlan:
         shop_files = [*shop_files, *inventory_files]
         measured = _measured(shop, inventory)
         plan.pop("shop")
-    material_key = _text(plan, "material_key", "plan", optional=True)
-    plan.pop("material_key", None)
+    material_key = _own_key(plan, "plan")
     fluids = Fluids(shop if shop_path is not None else None)
     # Each non-dry fluid a setup uses (plan text outside a setup counts toward
     # Setup 1): (setup number, key, name).
@@ -1314,14 +1313,21 @@ def load_plan(path: Path) -> LoadedPlan:
                     raise PlanError(
                         f"{table_where}.rows: expected nonempty rows matching the columns"
                     )
-        # A setup cutting another material than the plan's says which on the
-        # sheet, in its own words: the keys are not printed.
+    # A setup cutting another material than the plan's says which on the
+    # sheet, in its own words: the keys are not printed.
+    for number, setup in enumerate(plan["setups"], 1):
         change = materials.changed(plan, setup)
         if change is not None and "material" not in setup:
-            field_name, value, replaced = change
+            where = f"setups[{number}]"
+            at, field_name, value, replaced = change
+            reason = (
+                f"replaces {replaced!r}"
+                if replaced is not None
+                else "is one of several the plan cuts, and the plan sets none"
+            )
             raise PlanError(
                 f"{where}.material: expected the material this setup cuts, "
-                f"printed with it: its {field_name} {value!r} replaces {replaced!r}"
+                f"printed with it: {where}{at}.{field_name} {value!r} {reason}"
             )
     # A picture's fluid tokens bind when it is drawn; they are checked here,
     # and its setup uses their fluids, whichever profile prints it.

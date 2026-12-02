@@ -1171,13 +1171,19 @@ def _tools(plan: LoadedPlan, config: dict) -> dict[str, dict]:
     return tools
 
 
-def check(plan: LoadedPlan, config: dict) -> None:
-    """Refuse missing coverage or excessive bending; emit nothing on a pass."""
-    material = plan.data.get("milling_material")
+def _configured(table: dict, where: str, config: dict) -> None:
+    """A plan's, setup's or operation's milling_material, if it sets one,
+    is a configured material."""
+    material = table.get("milling_material")
     if material is not None and material not in config["materials"]:
         raise CheckError(
-            f"milling_material: {material!r} must select a configured material"
+            f"{where}: milling_material {material!r} must select a configured material"
         )
+
+
+def check(plan: LoadedPlan, config: dict) -> None:
+    """Refuse missing coverage or excessive bending; emit nothing on a pass."""
+    _configured(plan.data, "plan", config)
     context = {"config": config, "tools": _tools(plan, config)}
     operation_number = 0
     for index, setup in enumerate(plan.data["setups"], 1):
@@ -1189,6 +1195,9 @@ def check(plan: LoadedPlan, config: dict) -> None:
         for operation in setup["operations"]:
             operation_number += 10
             numbered.append((f"{where}, Op {operation_number}", operation))
+        # Every level's milling_material names a configured material, used or not.
+        for table, at in ((setup, where), *((op, at) for at, op in numbered)):
+            _configured(table, at, config)
         if machine == "lathe":
             if "beam" in setup or any(
                 "milling_cuts" in op or "beam" in op for _, op in numbered

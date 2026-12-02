@@ -23,17 +23,35 @@ def resolve(
     return None
 
 
-def changed(plan: dict, setup: dict) -> tuple[str, str, str] | None:
-    """The first field the setup, or one of its operations, sets to another
-    value than the one it replaces: ``(field, value, replaced)``. A level that
-    sets a field nothing above it sets replaces nothing."""
+def changed(plan: dict, setup: dict) -> tuple[str, str, str, str | None] | None:
+    """Why the setup cuts another material than the plan's, if it does:
+    ``(where, field, value, replaced)``, ``where`` being ``""`` for the setup
+    itself or ``".operations[N]"``. A value differs from the one it replaces;
+    where the plan sets none, every value set in a setup differs (``replaced``
+    None) once the plan's operations are cut in two or more."""
     for field in FIELDS:
         outer = plan.get(field)
         own = setup.get(field, outer)
         if outer is not None and own != outer:
-            return field, own, outer
-        for operation in setup["operations"]:
+            return "", field, own, outer
+        for index, operation in enumerate(setup["operations"], 1):
             value = operation.get(field, own)
             if own is not None and value != own:
-                return field, value, own
+                return f".operations[{index}]", field, value, own
+        if outer is not None or len(_values(plan, field)) < 2:
+            continue
+        if own is not None:
+            return "", field, own, None
+        for index, operation in enumerate(setup["operations"], 1):
+            if field in operation:
+                return f".operations[{index}]", field, operation[field], None
     return None
+
+
+def _values(plan: dict, field: str) -> set[str]:
+    """Every value ``field`` takes on one of the plan's operations."""
+    return {
+        resolve(field, plan, setup, operation)
+        for setup in plan["setups"]
+        for operation in setup["operations"]
+    } - {None}
