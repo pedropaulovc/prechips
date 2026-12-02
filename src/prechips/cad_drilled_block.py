@@ -155,13 +155,14 @@ def _direction(
     norm = math.hypot(*numbers)
     if abs(norm - 1) > _ROUNDING:
         raise CadError(f"{where}: expected {what}")
-    index = _model_axis(numbers)
+    unit = [item / norm for item in numbers]
+    index = _model_axis(unit)
     if index is not None:
-        sign = 1 if numbers[index] > 0 else -1
+        sign = 1 if unit[index] > 0 else -1
         exact = [0.0, 0.0, 0.0]
         exact[index] = float(sign)
         return exact, index, sign
-    return [item / norm for item in numbers], None, 0
+    return unit, None, 0
 
 
 def _frame(frames: object, name: str, where: str) -> tuple[list, list]:
@@ -199,31 +200,38 @@ def _turn(axes: list, vector: list[float]) -> list[float]:
 
 
 def _plane_in_model(name: str, plane: dict, frames: object) -> dict:
-    """A plane square to its frame's `axis` at `value`, in the model frame:
-    still square to a model axis, or (square to none) its unit `normal` and
-    `value`, the normal's distance from the model origin."""
+    """A plane in its frame, square to the frame's `axis` at `value` or given
+    by a unit `normal` and `value` (n·p = value), as a model-frame unit
+    `normal` and `value`; `_face` reads it as the plane square to a model axis
+    when the normal lies along one."""
     frame = plane.get("frame")
     if frame == "model":
         return plane
     if not isinstance(frame, str):
         raise CadError(f"{name}.plane: expected a model-frame plane or a named frame")
-    if plane.get("axis") not in tuple(_AXES):
-        raise CadError(f"{name}.plane: expected a plane square to an axis of its frame")
+    if ("axis" in plane) == ("normal" in plane):
+        raise CadError(f"{name}.plane: expected exactly one of axis and normal")
     origin, axes = _frame(frames, frame, f"{name}.plane")
     value = _number(plane.get("value"), f"{name}.plane.value")
-    along = _AXES.index(plane["axis"])
-    normal, index, _sign = _direction(
-        _turn(axes, [float(i == along) for i in range(3)]), f"{name}.plane"
-    )
-    point = [o + value * n for o, n in zip(origin, normal)]
-    moved = {key: item for key, item in plane.items() if key not in ("axis", "value")}
-    moved["frame"] = "model"
-    if index is not None:
-        moved["axis"] = _AXES[index]
-        moved["value"] = point[index]
+    if "axis" in plane:
+        if plane["axis"] not in tuple(_AXES):
+            raise CadError(
+                f"{name}.plane: expected a plane square to an axis of its frame"
+            )
+        along = _AXES.index(plane["axis"])
+        local = [float(i == along) for i in range(3)]
     else:
-        moved["normal"] = normal
-        moved["value"] = sum(p * n for p, n in zip(point, normal))
+        local, _index, _sign = _direction(plane["normal"], f"{name}.plane.normal")
+    normal, _index, _sign = _direction(_turn(axes, local), f"{name}.plane")
+    moved = {
+        key: item
+        for key, item in plane.items()
+        if key not in ("axis", "normal", "value")
+    }
+    moved["frame"] = "model"
+    moved["normal"] = normal
+    # n·(origin + R q) = n·origin + n_local·q.
+    moved["value"] = value + sum(n * o for n, o in zip(normal, origin))
     return moved
 
 
@@ -415,13 +423,16 @@ def _face(name: str, feature: dict, shape: _Shape, bounds: bool = True) -> None:
     frame's, turned) it has no position on any model axis and bounds nothing:
     its bands bind alone."""
     plane = feature.get("plane")
-    if isinstance(plane, dict) and "normal" in plane and "axis" not in plane:
+    if isinstance(plane, dict) and "normal" in plane and "axis" in plane:
+        raise CadError(f"{name}.plane: expected exactly one of axis and normal")
+    if isinstance(plane, dict) and "normal" in plane:
         _vector, index, sign = _direction(plane["normal"], f"{name}.plane.normal")
         value = _number(plane.get("value"), f"{name}.plane.value")
         if index is None:
             shape.positions[name] = [None, None, None]
             return
-        value *= sign
+        # + 0.0: a zero offset on a negative normal is 0, not -0.
+        value = value * sign + 0.0
     else:
         if not isinstance(plane, dict) or plane.get("axis") not in tuple(_AXES):
             raise CadError(f"{name}.plane: expected a plane square to a model axis")

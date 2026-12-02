@@ -1272,21 +1272,23 @@ def test_blank_group_sizes_read_unlisted_bands_and_bind_the_declared_bar(tmp_pat
 
 
 @pytest.mark.parametrize(
-    ("field", "message"),
+    ("field", "name", "message"),
     [
-        ('"angle" = 12.0', "pad.socket is not a length"),
-        ('"socket" = [-1.0, 17.5]', "pad.socket: expected a positive number"),
+        ('"angle" = 12.0', "angle", "pad.angle is not a length"),
+        ('"taper_angle_nominal" = 3.0', "taper_angle_nominal", "is not a length"),
+        ('"socket" = [-1.0, 17.5]', "socket", "pad.socket: expected a positive number"),
     ],
 )
-def test_blank_group_sizes_refuse_angles_and_signed_bands(tmp_path, field, message):
-    name = "angle" if "angle" in field else "socket"
+def test_blank_group_sizes_refuse_angles_and_signed_bands(
+    tmp_path, field, name, message
+):
     path = _inclined_post(
         tmp_path,
         *_BUILT_UP[:3],
         _BUILT_UP[3].replace('"count" = 2', f'"count" = 2\n{field}'),
     )
     parameters = {**_GROUPS, "small_blank_dia_fields": [f"pad.{name}"]}
-    with pytest.raises(CadError, match=message.replace("socket", name)):
+    with pytest.raises(CadError, match=message):
         load_drilled_block(path, parameters, "inclined-post")
 
 
@@ -1362,16 +1364,49 @@ def test_a_built_up_plan_renders_from_its_blank_groups(
         assert "Saw 5.5 in; bore at 12.02 deg." in out.read_text(encoding="utf-8")
 
 
+_NORMAL_PLANES = (
+    '["features"."tilt_face"]',
+    (
+        '["features"."top"]\n"kind" = "face"\n"frame" = "body_axis"\n'
+        '"requirements" = []\n"plane" = { "frame" = "body_axis", '
+        '"normal" = [0.0, 0.0, 1.0], "value" = 94.742 }\n\n'
+        '["features"."cap"]\n"kind" = "face"\n"frame" = "model"\n'
+        '"requirements" = []\n"plane" = { "frame" = "model", '
+        '"normal" = [0.0, -0.9999999, 0.0], "value" = -94.742 }\n\n'
+        '["features"."tilt_face"]'
+    ),
+)
+
+
 def test_a_normal_plane_along_a_model_axis_is_that_axis_plane(tmp_path):
     path = _inclined_post(
         tmp_path,
         '"plane" = { "frame" = "model", "axis" = "y", "value" = 0.0 }',
         '"plane" = { "frame" = "model", "normal" = [0.0, -0.9999999, 0.0], '
         '"value" = 0.0 }',
+        '"plane" = { "frame" = "tilt_axis", "axis" = "z", "value" = -21.0055 }',
+        '"plane" = { "frame" = "tilt_axis", "normal" = [0.0, 0.0, -1.0], '
+        '"value" = 21.0055 }',
+        *_NORMAL_PLANES,
     )
     values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
-    assert values["foot_y_mm"] == 0.0
+    assert str(values["foot_y_mm"]) == "0.0"
     assert values["tilt_bore_y_from_min_mm"] == pytest.approx(38.1)
+    # A named frame's normal plane, and a negative model normal off zero.
+    assert values["top_y_mm"] == pytest.approx(94.742)
+    assert values["cap_y_mm"] == pytest.approx(94.742)
+    assert values["tilt_face_length_mm"] == pytest.approx(42.011)
+    assert "tilt_face_x_mm" not in values
+
+
+def test_a_plane_with_both_an_axis_and_a_normal_is_refused(tmp_path):
+    path = _inclined_post(
+        tmp_path,
+        '"axis" = "z", "value" = -21.0055 }',
+        '"axis" = "z", "normal" = [0.0, 0.0, 1.0], "value" = -21.0055 }',
+    )
+    with pytest.raises(CadError, match="tilt_face.plane: expected exactly one of"):
+        load_drilled_block(path, _UNCHECKED, "inclined-post")
 
 
 def test_rounding_in_a_frame_and_its_feature_compounds_to_a_model_axis(tmp_path):

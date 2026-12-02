@@ -205,13 +205,15 @@ def _edge_breaks(raw: dict, values: dict) -> dict:
 
 
 # Requirements that are not a length a blank must cover (flat_bar's and
-# drilled_block's blank size fields).
-_NOT_LENGTHS = {"finish_ra", "plane", "thru", "angle"}
+# drilled_block's blank size fields), nor are their nominals or references,
+# nor a coordinate span along a model axis.
+_NOT_LENGTHS = {"finish_ra", "plane", "thru", "angle", "x_mm", "y_mm", "z_mm"}
 _GROUP_NAME = re.compile(r"[a-z][a-z0-9_]*")
 
 
 def _not_a_length(field: str) -> bool:
-    return field in _NOT_LENGTHS or field.endswith(("_deg", "_angle"))
+    stem = field.removesuffix("_nominal").removesuffix("_ref")
+    return stem in _NOT_LENGTHS or stem.endswith(("_deg", "_angle"))
 
 
 def _blank_group_names(parameters: dict) -> list[str]:
