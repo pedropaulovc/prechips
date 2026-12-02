@@ -3,6 +3,7 @@
 import base64
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import cache
@@ -12,7 +13,7 @@ from math import floor, isfinite
 from pathlib import Path
 from xml.etree import ElementTree
 
-from prechips import availability, indexing, palette, speeds
+from prechips import availability, indexing, materials, palette, speeds
 from prechips import shop as shop_records
 from prechips.cad import (
     Agreed,
@@ -271,6 +272,15 @@ def _project(shop: dict) -> str:
                 "does, so it does not mention the mark"
             )
     return _text(sheet, "project", "shop.sheet", optional=True)
+
+
+def _own_key(table: dict, where: str) -> str | None:
+    """A setup's or operation's own ``material_key``, taken out of it."""
+    if "material_key" not in table:
+        return None
+    key = _text(table, "material_key", where)
+    del table["material_key"]
+    return key
 
 
 def _fluid(
@@ -686,8 +696,9 @@ class LoadedPlan:
     titles: dict[str, str] = field(default_factory=dict)
     # The inventory the shop's ``[sheet] inventory`` names, if any.
     inventory: Path | None = None
-    # Resolves the ``{{fluid.*}}`` tokens of the plan's pictures.
-    fluid: FluidToken | None = None
+    # Resolves the ``{{fluid.*}}`` tokens of the plan's pictures for a
+    # material key (a setup's or operation's, from ``materials.resolve``).
+    fluid: Callable[[str | None], FluidToken] | None = None
 
     def scopes(self, *tables: dict) -> list[tuple[CadData | None, dict]]:
         """The CAD data and parameters a picture is drawn from: the part the
@@ -809,18 +820,19 @@ def load_plan(path: Path) -> LoadedPlan:
     # Each non-dry fluid a setup uses (plan text outside a setup counts toward
     # Setup 1): (setup number, key, name).
     fluid_uses: list[tuple[int, str, str]] = []
-    # Where the text being bound sits: its setup's number and its location.
-    place = [1, "plan"]
+    # Where the text being bound sits: its setup's number, its location and
+    # the material key it is cut in.
+    place = [1, "plan", material_key]
 
     def fluid(ref: str) -> str:
-        key, name = fluids.resolve(ref, material_key, f"{place[1]} {{{{fluid.{ref}}}}}")
+        key, name = fluids.resolve(ref, place[2], f"{place[1]} {{{{fluid.{ref}}}}}")
         if key != DRY:
             fluid_uses.append((place[0], key, name))
         return name
 
-    def drawn(ref: str) -> str:
-        """A picture's token, bound when the picture is drawn."""
-        return fluids.resolve(ref, material_key, f"{{{{fluid.{ref}}}}}")[1]
+    def drawn(material: str | None) -> FluidToken:
+        """A picture's tokens in ``material``, bound when the picture is drawn."""
+        return lambda ref: fluids.resolve(ref, material, f"{{{{fluid.{ref}}}}}")[1]
 
     cad = None
     config = plan.pop("cad", None)
@@ -912,21 +924,32 @@ def load_plan(path: Path) -> LoadedPlan:
             where = f"setups[{index}]"
             place[0] = index
             at = scope(setup, where, shared)
-            operations = [
-                bound(
+            # A setup's or operation's own material key binds its fluid
+            # tokens; it is taken out while its text binds, then put back.
+            setup_key = _own_key(setup, where)
+            operations = []
+            for op_index, operation in enumerate(
+                _tables(setup, "operations", "setup"), 1
+            ):
+                op_where = f"{where}.operations[{op_index}]"
+                op_key = _own_key(operation, op_where)
+                place[2] = op_key or setup_key or material_key
+                operation = bound(
                     operation,
                     "operations",
-                    f"{where}.operations[{op_index}]",
-                    scope(operation, f"{where}.operations[{op_index}]", at),
+                    op_where,
+                    scope(operation, op_where, at),
                 )
-                for op_index, operation in enumerate(
-                    _tables(setup, "operations", "setup"), 1
-                )
-            ]
+                if op_key:
+                    operation["material_key"] = op_key
+                operations.append(operation)
+            place[2] = setup_key or material_key
             setup = bound(setup, "setups", where, at)
+            if setup_key:
+                setup["material_key"] = setup_key
             setup["operations"] = operations
             setups.append(setup)
-        place[:] = [1, "plan"]
+        place[:] = [1, "plan", material_key]
         plan = {
             key: tools
             if key == "tools"
@@ -935,6 +958,8 @@ def load_plan(path: Path) -> LoadedPlan:
             else bind_data(value, *shared, parts=named, fluid=fluid)
             for key, value in plan.items()
         }
+        if material_key:
+            plan["material_key"] = material_key
     except (CadError, FluidError) as error:
         raise PlanError(str(error)) from error
     _keys(
@@ -951,6 +976,7 @@ def load_plan(path: Path) -> LoadedPlan:
             "standing",
             "tools",
             "setups",
+            "material_key",
             "turning_material",
             "milling_material",
         },
@@ -1072,6 +1098,8 @@ def load_plan(path: Path) -> LoadedPlan:
                 "programs",
                 "serves",
                 "turning_support",
+                "material",
+                *materials.FIELDS,
             }
             | check_fields("setup"),
             where,
@@ -1097,7 +1125,7 @@ def load_plan(path: Path) -> LoadedPlan:
             _shop_record(shop, "machines", ref, f"{where}.machine_ref")
         _choice(setup, "machine_kind", {"lathe", "other"}, where)
         _turning_support(setup, where)
-        for key in ("holding", "datum"):
+        for key in ("holding", "datum", "material", *materials.FIELDS):
             _text(setup, key, where, optional=True)
         _diagram(setup, where)
         checks = setup.get("inspection", [])
@@ -1130,6 +1158,7 @@ def load_plan(path: Path) -> LoadedPlan:
                     "part",
                     "fluid",
                     "power_feed",
+                    *materials.FIELDS,
                 }
                 | check_fields("operation"),
                 op_where,
@@ -1144,6 +1173,9 @@ def load_plan(path: Path) -> LoadedPlan:
             _turning_step(operation, op_where)
             _cutting_settings(operation, op_where)
             _diagram(operation, op_where)
+            for key in materials.FIELDS:
+                _text(operation, key, op_where, optional=True)
+            material = materials.resolve("material_key", plan, setup, operation)
             tool_id = _text(operation, "tool", op_where, optional=True)
             if tool_id and tool_id not in tool_ids:
                 raise PlanError(f"{op_where}.tool: unknown tool {tool_id!r}")
@@ -1180,7 +1212,7 @@ def load_plan(path: Path) -> LoadedPlan:
                     raise PlanError(
                         f"{op_where}.settings: {ref!r} requires tool ref {shared_tool!r}"
                     )
-                if not material_key or material_key != shared_material:
+                if not material or material != shared_material:
                     raise PlanError(
                         f"{op_where}.settings: {ref!r} requires "
                         f"material_key {shared_material!r}"
@@ -1222,13 +1254,13 @@ def load_plan(path: Path) -> LoadedPlan:
                     resolved = _fluid(
                         fluids,
                         shared["fluid"],
-                        shared_material,
+                        material,
                         f"{shared_where}.fluid",
                     )
                 operation.pop("settings")
             if "fluid" in operation:
                 resolved = _fluid(
-                    fluids, operation["fluid"], material_key, f"{op_where}.fluid"
+                    fluids, operation["fluid"], material, f"{op_where}.fluid"
                 )
             if resolved is not None:
                 # The settings cell's line: the fluid's name, or Dry.
@@ -1282,6 +1314,15 @@ def load_plan(path: Path) -> LoadedPlan:
                     raise PlanError(
                         f"{table_where}.rows: expected nonempty rows matching the columns"
                     )
+        # A setup cutting another material than the plan's says which on the
+        # sheet, in its own words: the keys are not printed.
+        change = materials.changed(plan, setup)
+        if change is not None and "material" not in setup:
+            field_name, value, replaced = change
+            raise PlanError(
+                f"{where}.material: expected the material this setup cuts, "
+                f"printed with it: its {field_name} {value!r} replaces {replaced!r}"
+            )
     # A picture's fluid tokens bind when it is drawn; they are checked here,
     # and its setup uses their fluids, whichever profile prints it.
     for number, setup in enumerate(plan["setups"], 1):
@@ -1302,7 +1343,12 @@ def load_plan(path: Path) -> LoadedPlan:
                 raise PlanError(f"{where}.diagram {file!r}: {error}") from error
             for ref in refs:
                 key, name = _fluid(
-                    fluids, ref, material_key, f"{where}.diagram {file!r}"
+                    fluids,
+                    ref,
+                    materials.resolve(
+                        "material_key", plan, setup, table if op_index else None
+                    ),
+                    f"{where}.diagram {file!r}",
                 )
                 if key != DRY:
                     fluid_uses.append((number, key, name))
@@ -2022,9 +2068,16 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
         )
         programs = setup.get("programs")
         facts = []
-        if "holding" in setup or "datum" in setup or index is not None or programs:
+        # A setup cut in another material than the plan's names it first.
+        if (
+            "material" in setup
+            or "holding" in setup
+            or "datum" in setup
+            or index is not None
+            or programs
+        ):
             facts.append("<dl>")
-            for key in ("holding", "datum"):
+            for key in ("material", "holding", "datum"):
                 if key in setup:
                     facts.append(
                         f"<dt>{key.title()}:</dt><dd>{_inline(setup[key])}</dd>"
@@ -2049,7 +2102,8 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 loaded.scopes(pictures[0], setup),
                 loaded.labels.get(pictures[0].get("part")),
                 loaded.parts or None,
-                loaded.fluid,
+                loaded.fluid
+                and loaded.fluid(materials.resolve("material_key", plan, setup)),
             )
             drawn |= roles
             # The picture stands beside the setup's facts at its own width
@@ -2094,7 +2148,10 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     loaded.scopes(pictures[op_index], operation, setup),
                     loaded.labels.get(pictures[op_index].get("part")),
                     loaded.parts or None,
-                    loaded.fluid,
+                    loaded.fluid
+                    and loaded.fluid(
+                        materials.resolve("material_key", plan, setup, operation)
+                    ),
                 )
                 drawn |= roles
                 op_diagrams = True

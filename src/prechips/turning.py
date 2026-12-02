@@ -18,6 +18,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from prechips import materials
+
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
 
@@ -613,7 +615,9 @@ def check_turning_deflection(plan: LoadedPlan, config: dict) -> None:
                 support = _table(
                     setup.get("turning_support"), f"{op_where}.turning_support"
                 )
-                name = plan.data.get("turning_material")
+                name = materials.resolve(
+                    "turning_material", plan.data, setup, operation
+                )
                 if not isinstance(name, str) or name not in config["materials"]:
                     raise TurningError(
                         f"{op_where}: turning_material {name!r} must select a "

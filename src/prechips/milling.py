@@ -22,7 +22,7 @@ import math
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
-from prechips import shop, vise
+from prechips import materials, shop, vise
 from prechips.checks import CheckError
 from prechips.turning import (
     INCH_MM,
@@ -1036,7 +1036,7 @@ def _check_cut(
         raise CheckError(f"{where}.phase: expected rough or finish")
     name = cut.get("material", context["material"])
     if name is None:
-        raise CheckError(f"{where}: missing material (or the plan's milling_material)")
+        raise CheckError(f"{where}: missing material (or a milling_material)")
     material = config["materials"].get(name) if isinstance(name, str) else None
     if material is None:
         raise CheckError(
@@ -1178,7 +1178,7 @@ def check(plan: LoadedPlan, config: dict) -> None:
         raise CheckError(
             f"milling_material: {material!r} must select a configured material"
         )
-    context = {"config": config, "material": material, "tools": _tools(plan, config)}
+    context = {"config": config, "tools": _tools(plan, config)}
     operation_number = 0
     for index, setup in enumerate(plan.data["setups"], 1):
         where = f"setup {index} ({setup.get('title', 'untitled')})"
@@ -1239,6 +1239,13 @@ def check(plan: LoadedPlan, config: dict) -> None:
             if "beam" in operation:
                 beam = _beam(operation["beam"], f"{op_where}.beam")
                 _vise_link(beam, setup, where, plan.shop_data, f"{op_where}.beam")
+            # A cut's own material wins over the operation's milling_material.
+            cut_context = {
+                **context,
+                "material": materials.resolve(
+                    "milling_material", plan.data, setup, operation
+                ),
+            }
             for cut_index, cut in enumerate(cuts, 1):
                 if not isinstance(cut, dict):
                     raise CheckError(f"{op_where}, cut {cut_index}: expected a table")
@@ -1250,7 +1257,7 @@ def check(plan: LoadedPlan, config: dict) -> None:
                         cut,
                         beam,
                         operation,
-                        context,
+                        cut_context,
                         (cuts, cut_index - 1),
                         f"{op_where}, cut {name!r}",
                     )

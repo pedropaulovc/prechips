@@ -5,7 +5,8 @@ resolved by the plan reader) is checked twice. The insert's ISO designation
 must begin with one of the seats the holder lists in ``inserts`` (shape,
 relief, tolerance, type, size and thickness, as ``CCMT09T3``), so a holder is
 never loaded with an insert it cannot clamp. Every operation cutting with it
-must turn the plan's ``turning_material``, which must be one of the insert's
+must turn its ``turning_material`` (``materials.resolve``: the operation's,
+else its setup's, else the plan's), which must be one of the insert's
 ``materials``: an aluminium grade is not run on steel, nor a steel grade on
 brass. Material names are the turning config's.
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from prechips import materials
 from prechips.checks import CheckError
 
 if TYPE_CHECKING:
@@ -38,7 +40,6 @@ def check(plan: LoadedPlan, config: dict) -> None:
                 f"does not fit holder {holder['key']!r}, which takes "
                 f"{', '.join(holder['inserts'])}"
             )
-    material = plan.data.get("turning_material")
     number = 0
     for setup_number, setup in enumerate(plan.data["setups"], 1):
         for operation in setup["operations"]:
@@ -50,10 +51,13 @@ def check(plan: LoadedPlan, config: dict) -> None:
             where = (
                 f"setup {setup_number} ({setup.get('title', 'untitled')}), Op {number}"
             )
+            material = materials.resolve(
+                "turning_material", plan.data, setup, operation
+            )
             if material is None:
                 raise CheckError(
-                    f"{where}: tool {tool['id']!r} carries an insert, so the plan "
-                    "declares turning_material"
+                    f"{where}: tool {tool['id']!r} carries an insert, so its "
+                    "operation, setup or plan declares turning_material"
                 )
             if material not in insert["materials"]:
                 raise CheckError(
