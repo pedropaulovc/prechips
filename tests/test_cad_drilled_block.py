@@ -864,3 +864,265 @@ def test_an_outside_cone_needs_a_small_end_under_its_large_end(tmp_path):
     path = _taper_pin(tmp_path, '"small_dia_ref" = 4.6366', '"small_dia_ref" = 5.6')
     with pytest.raises(CadError, match="^taper: expected a small end under"):
         load_drilled_block(path, {}, "drilled-disc")
+
+
+# A post turned on three axes: a body and head on a frame whose z is model Y,
+# a cross boss on a frame raised up Y, and a boss on a frame tilted 12° about
+# Y, through which the datum bore runs on that oblique axis.
+_COS, _SIN = 0.9780578828587919, 0.20833333333333331
+_INCLINED_POST = f"""
+"part" = "inclined-post"
+"units" = "mm"
+
+["drawing"]
+"number" = "DEMO-INCLINED-POST"
+"revision" = "v1"
+
+["material"]
+"spec" = "gray iron"
+"name" = "gray iron"
+"finish" = "paint"
+
+["general_tolerances"]
+"edge_break_r" = 0.254
+"chamfer_max" = 0.254
+
+["frames"]
+"setup" = "unknown"
+
+["frames"."model"]
+"origin" = [0.0, 0.0, 0.0]
+"x" = [1.0, 0.0, 0.0]
+"y" = [0.0, 1.0, 0.0]
+"z" = [0.0, 0.0, 1.0]
+
+["frames"."body_axis"]
+"origin" = [0.0, 0.0, 0.0]
+"x" = [1.0, 0.0, 0.0]
+"y" = [0.0, 0.0, -1.0]
+"z" = [0.0, 1.0, 0.0]
+
+["frames"."cross_axis"]
+"origin" = [0.0, 81.1276, 0.0]
+"x" = [1.0, 0.0, 0.0]
+"y" = [0.0, 1.0, 0.0]
+"z" = [0.0, 0.0, 1.0]
+
+["frames"."tilt_axis"]
+"origin" = [0.0, 38.1, 0.0]
+"x" = [{_COS}, 0.0, -{_SIN}]
+"y" = [0.0, 1.0, 0.0]
+"z" = [{_SIN}, 0.0, {_COS}]
+
+["features"."foot"]
+"kind" = "face"
+"frame" = "model"
+"requirements" = ["finish_ra"]
+"finish_ra" = 3.2
+"plane" = {{ "frame" = "model", "axis" = "y", "value" = 0.0 }}
+
+["features"."body"]
+"kind" = "outside_cylinder"
+"frame" = "body_axis"
+"requirements" = ["dia", "height"]
+"at" = [0.0, 0.0, 0.0]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [40.386, 40.894]
+"nominal_dia" = 40.64
+"height" = [94.488, 94.996]
+"height_nominal" = 94.742
+"length_nominal" = 68.072
+
+["features"."head"]
+"kind" = "outside_cylinder"
+"frame" = "body_axis"
+"requirements" = ["dia"]
+"at" = [0.0, 0.0, 68.072]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [42.418, 42.926]
+"nominal_dia" = 42.672
+"length_nominal" = 26.67
+
+["features"."cross_boss"]
+"kind" = "outside_cylinder"
+"frame" = "cross_axis"
+"requirements" = ["dia"]
+"at" = [0.0, 0.0, -21.3868]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [21.59, 22.098]
+"nominal_dia" = 21.844
+"length_nominal" = 72.0344
+
+["features"."cross_bore"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["dia", "thru", "separation"]
+"at" = [0.0, 81.1276, -21.3868]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [11.1379, 11.1506]
+"nominal_dia" = 11.1379
+"thru" = true
+"process" = "ream"
+"separation" = [43.0276, 43.3832]
+"separation_from" = "tilt_bore"
+"separation_axis" = "y"
+
+["features"."mount"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["dia", "thru"]
+"at" = [-12.954, 94.742, 0.0]
+"axis" = [0.0, -1.0, 0.0]
+"dia" = [7.493, 7.5946]
+"nominal_dia" = 7.493
+"thru" = true
+"process" = "drill"
+
+["features"."tilt_boss"]
+"kind" = "outside_cylinder"
+"frame" = "tilt_axis"
+"requirements" = ["dia"]
+"at" = [0.0, 0.0, -21.0055]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [17.018, 17.526]
+"nominal_dia" = 17.272
+"length_nominal" = 42.011
+
+["features"."tilt_bore"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["dia", "thru", "height", "unknown"]
+"at" = [0.0, 38.1, 0.0]
+"axis" = [{_SIN}, 0.0, {_COS}]
+"dia" = [11.1379, 11.1506]
+"nominal_dia" = 11.1379
+"thru" = true
+"process" = "ream"
+"height" = [37.846, 38.354]
+"height_from" = "foot"
+"note" = "BREAK BOTH RIMS"
+
+["features"."tilt_face"]
+"kind" = "face"
+"frame" = "tilt_axis"
+"requirements" = ["length"]
+"plane" = {{ "frame" = "tilt_axis", "axis" = "z", "value" = -21.0055 }}
+"normal" = [0.0, 0.0, -1.0]
+"length" = [41.8846, 42.1386]
+"length_nominal" = 42.011
+"""
+_UNCHECKED = {"unchecked_oblique_holes": ["tilt_bore"]}
+
+
+def _inclined_post(tmp_path: Path, *pairs: str) -> Path:
+    text = _INCLINED_POST
+    for old, new in zip(pairs[::2], pairs[1::2], strict=True):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    path = tmp_path / "inclined-post.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_named_frames_and_an_oblique_bore_bind_in_the_model_frame(tmp_path):
+    path = _inclined_post(tmp_path)
+    values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
+    # X: the head; Y: body and head stacked up their frame's z (model Y);
+    # Z: the cross boss's far end, and the tilted boss's end disc, which
+    # reaches 21.0055·cos 12° + 8.636·sin 12° below the axis.
+    assert values["envelope_x_mm"] == pytest.approx(42.672)
+    assert values["envelope_y_mm"] == pytest.approx(94.742)
+    low_z = -(21.0055 * _COS + 17.272 / 2 * _SIN)
+    assert values["z_min_mm"] == pytest.approx(low_z)
+    assert values["envelope_z_mm"] == pytest.approx(50.6476 - low_z)
+    assert values["body_dia_min_in"] == pytest.approx(40.386 / 25.4)
+    assert values["body_height_mm"] == pytest.approx(94.742)
+    # Rotated outsides wall the holes run along them.
+    assert values["mount_wall_to_head_worst_mm"] == pytest.approx(
+        42.418 / 2 - 12.954 - 7.5946 / 2
+    )
+    assert values["mount_wall_to_body_worst_mm"] == pytest.approx(
+        40.386 / 2 - 12.954 - 7.5946 / 2
+    )
+    assert values["cross_bore_wall_to_cross_boss_worst_mm"] == pytest.approx(
+        21.59 / 2 - 11.1506 / 2
+    )
+    # The oblique bore: its bands, text, point and angles.
+    assert values["tilt_bore_dia_band_mm"] == [11.1379, 11.1506]
+    assert values["tilt_bore_height_min_in"] == pytest.approx(37.846 / 25.4)
+    assert values["tilt_bore_note"] == "BREAK BOTH RIMS"
+    assert values["tilt_bore_y_mm"] == pytest.approx(38.1)
+    assert values["tilt_bore_angle_to_z_deg"] == pytest.approx(12.0247, abs=1e-4)
+    assert values["tilt_bore_angle_to_y_deg"] == pytest.approx(90.0)
+    # Nothing is judged along its axis.
+    assert not any(key.startswith("tilt_bore_wall_to") for key in values)
+    # An oblique face binds its bands and nothing positional.
+    assert values["tilt_face_length_mm"] == pytest.approx(42.011)
+    assert "tilt_face_x_mm" not in values
+
+
+@pytest.mark.parametrize(
+    ("pairs", "parameters", "message"),
+    [
+        ((), {}, r"^tilt_bore: its axis \[0.2083, 0, 0.9781\] lies along no model"),
+        (
+            (),
+            {"unchecked_oblique_holes": ["tilt_bore", "mount"]},
+            "'mount' is not a hole on an oblique axis",
+        ),
+        (
+            (
+                '"frame" = "tilt_axis"\n"requirements" = ["dia"]',
+                '"frame" = "tilted"\n"requirements" = ["dia"]',
+            ),
+            _UNCHECKED,
+            r"^tilt_boss: .*no \[frames.tilted\] table",
+        ),
+        (
+            (
+                '"frame" = "tilt_axis"\n"requirements" = ["length"]',
+                '"frame" = "setup"\n"requirements" = ["length"]',
+            ),
+            _UNCHECKED,
+            r"no \[frames.setup\] table",
+        ),
+        (
+            (
+                '"length_nominal" = 26.67',
+                '"length_nominal" = 26.67\n"z_mm" = [0.0, 1.0]',
+            ),
+            _UNCHECKED,
+            "^head.z_mm: a span along frame body_axis's z axis",
+        ),
+        (
+            ('"y" = [0.0, 0.0, -1.0]', '"y" = [0.0, 0.0, 1.0]'),
+            _UNCHECKED,
+            "frames.body_axis: expected a right-handed frame",
+        ),
+        (
+            ('"y" = [0.0, 0.0, -1.0]', '"y" = [0.0, 0.5, -1.0]'),
+            _UNCHECKED,
+            "frames.body_axis: expected orthonormal",
+        ),
+        # A distance read along Y needs an axis square to Y.
+        (
+            (f'"axis" = [{_SIN}, 0.0, {_COS}]', f'"axis" = [{_SIN}, {_COS}, 0.0]'),
+            _UNCHECKED,
+            "tilt_bore's oblique axis is not square to y",
+        ),
+        (
+            (
+                '"requirements" = ["dia", "thru", "separation"]',
+                '"requirements" = ["dia", "separation"]',
+                '"thru" = true\n"process" = "ream"\n"separation"',
+                '"into" = "tilt_bore"\n"process" = "ream"\n"separation"',
+            ),
+            _UNCHECKED,
+            "cross_bore.into: tilt_bore runs on an oblique axis",
+        ),
+    ],
+)
+def test_bad_frames_and_oblique_holes_are_refused(tmp_path, pairs, parameters, message):
+    path = _inclined_post(tmp_path, *pairs)
+    with pytest.raises(CadError, match=message):
+        load_drilled_block(path, parameters, "inclined-post")
