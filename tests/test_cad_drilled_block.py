@@ -1360,3 +1360,27 @@ def test_a_built_up_plan_renders_from_its_blank_groups(
     assert message in error if message else error == ""
     if not message:
         assert "Saw 5.5 in; bore at 12.02 deg." in out.read_text(encoding="utf-8")
+
+
+def test_a_normal_plane_along_a_model_axis_is_that_axis_plane(tmp_path):
+    path = _inclined_post(
+        tmp_path,
+        '"plane" = { "frame" = "model", "axis" = "y", "value" = 0.0 }',
+        '"plane" = { "frame" = "model", "normal" = [0.0, -0.9999999, 0.0], '
+        '"value" = 0.0 }',
+    )
+    values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
+    assert values["foot_y_mm"] == 0.0
+    assert values["tilt_bore_y_from_min_mm"] == pytest.approx(38.1)
+
+
+def test_rounding_in_a_frame_and_its_feature_compounds_to_a_model_axis(tmp_path):
+    path = _inclined_post(
+        tmp_path,
+        '"x" = [1.0, 0.0, 0.0]\n"y" = [0.0, 0.0, -1.0]\n"z" = [0.0, 1.0, 0.0]',
+        '"x" = [1.0, 0.0, 9e-7]\n"y" = [0.0, 0.0, -1.0]\n"z" = [0.0, 1.0, 0.0]',
+        '"at" = [0.0, 0.0, 68.072]\n"axis" = [0.0, 0.0, 1.0]',
+        '"at" = [0.0, 0.0, 68.072]\n"axis" = [9e-7, 0.0, 0.9999995]',
+    )
+    values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
+    assert values["mount_wall_to_head_worst_mm"] > 0

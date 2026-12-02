@@ -402,7 +402,8 @@ def _groups(parameters: dict, features: dict) -> tuple[list[str], dict[str, str]
 def _size_field(
     features: dict, owner: dict, group: str, key: str, entry: object
 ) -> float:
-    """The size in mm a `<feature>.<field>` names: a band's high end or a number."""
+    """The size in mm a `<feature>.<field>` names: a positive band's high end
+    or a number."""
     name, dot, field = entry.partition(".") if isinstance(entry, str) else ("", "", "")
     if not dot or name not in features:
         raise CadError(f"process.{key}: {entry!r} names no declared feature's field")
@@ -414,7 +415,9 @@ def _size_field(
     if _not_a_length(field):
         raise CadError(f"process.{key}: {entry} is not a length")
     if isinstance(feature[field], list):
-        return _positive(_band(feature, field, name)[1], f"{name}.{field}")
+        low, high = _band(feature, field, name)
+        _positive(low, f"{name}.{field}")
+        return _positive(high, f"{name}.{field}")
     return _positive(feature[field], f"{name}.{field}")
 
 

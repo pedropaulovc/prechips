@@ -116,42 +116,45 @@ _SKIP = {
 # Jobber twist drills' 118° point: a blind drilled hole's point runs past its
 # full-diameter depth.
 _POINT_HALF_ANGLE = math.radians(59.0)
-# A direction this close to 0 or ±1 on every component is that model axis
-# exactly: a frame's rotation leaves cos 90° as 6e-17, not 0, and CAD prints
-# unit vectors and frame axes to about six places.
+# Frame axes are unit and square to each other within the CAD export's six
+# printed places.
 _ORTHONORMAL = 1e-6
+# A direction (as written, or turned by such a frame) is unit within this,
+# and this close to 0 or ±1 on every component it is that model axis
+# exactly: a rotation leaves cos 90° as 6e-17, not 0.
+_ROUNDING = 1e-5
 
 
 def _axis(value: object, where: str) -> tuple[int, int]:
     """A unit vector along a model axis: its index and sign."""
-    if not isinstance(value, list) or len(value) != 3:
-        raise CadError(f"{where}: expected a unit vector along a model axis")
-    numbers = [_number(item, where) for item in value]
-    nonzero = [index for index, item in enumerate(numbers) if item != 0]
-    if len(nonzero) != 1 or abs(numbers[nonzero[0]]) != 1:
-        raise CadError(f"{where}: expected a unit vector along a model axis")
-    return nonzero[0], int(numbers[nonzero[0]])
+    what = "a unit vector along a model axis"
+    _vector, index, sign = _direction(value, where, what)
+    if index is None:
+        raise CadError(f"{where}: expected {what}")
+    return index, sign
 
 
 def _model_axis(vector: list[float]) -> int | None:
-    """The model axis a direction lies along, within `_ORTHONORMAL`, or None."""
+    """The model axis a direction lies along, within `_ROUNDING`, or None."""
     for index, item in enumerate(vector):
-        if abs(abs(item) - 1) <= _ORTHONORMAL and all(
-            abs(vector[other]) <= _ORTHONORMAL for other in range(3) if other != index
+        if abs(abs(item) - 1) <= _ROUNDING and all(
+            abs(vector[other]) <= _ROUNDING for other in range(3) if other != index
         ):
             return index
     return None
 
 
-def _direction(value: object, where: str) -> tuple[list[float], int | None, int]:
+def _direction(
+    value: object, where: str, what: str = "a unit vector"
+) -> tuple[list[float], int | None, int]:
     """A unit vector: along a model axis, that axis exactly with its index and
     sign; else (oblique) normalized, with no index (None) and sign 0."""
     if not isinstance(value, list) or len(value) != 3:
-        raise CadError(f"{where}: expected a unit vector")
+        raise CadError(f"{where}: expected {what}")
     numbers = [_number(item, where) for item in value]
     norm = math.hypot(*numbers)
-    if abs(norm - 1) > _ORTHONORMAL:
-        raise CadError(f"{where}: expected a unit vector")
+    if abs(norm - 1) > _ROUNDING:
+        raise CadError(f"{where}: expected {what}")
     index = _model_axis(numbers)
     if index is not None:
         sign = 1 if numbers[index] > 0 else -1
@@ -190,20 +193,9 @@ def _frame(frames: object, name: str, where: str) -> tuple[list, list]:
 
 
 def _turn(axes: list, vector: list[float]) -> list[float]:
-    """A frame vector in model coordinates."""
+    """A frame vector in model coordinates (a direction is snapped to a model
+    axis where it is read, by `_direction`)."""
     return [sum(vector[k] * axes[k][i] for k in range(3)) for i in range(3)]
-
-
-def _turn_direction(axes: list, vector: list[float]) -> list[float]:
-    """A frame direction in model coordinates, exact when it lands along a
-    model axis."""
-    turned = _turn(axes, vector)
-    index = _model_axis(turned)
-    if index is None:
-        return turned
-    exact = [0.0, 0.0, 0.0]
-    exact[index] = math.copysign(1.0, turned[index])
-    return exact
 
 
 def _plane_in_model(name: str, plane: dict, frames: object) -> dict:
@@ -220,11 +212,12 @@ def _plane_in_model(name: str, plane: dict, frames: object) -> dict:
     origin, axes = _frame(frames, frame, f"{name}.plane")
     value = _number(plane.get("value"), f"{name}.plane.value")
     along = _AXES.index(plane["axis"])
-    normal = _turn_direction(axes, [float(i == along) for i in range(3)])
+    normal, index, _sign = _direction(
+        _turn(axes, [float(i == along) for i in range(3)]), f"{name}.plane"
+    )
     point = [o + value * n for o, n in zip(origin, normal)]
     moved = {key: item for key, item in plane.items() if key not in ("axis", "value")}
     moved["frame"] = "model"
-    _vector, index, _sign = _direction(normal, f"{name}.plane")
     if index is not None:
         moved["axis"] = _AXES[index]
         moved["value"] = point[index]
@@ -260,7 +253,7 @@ def _in_model(name: str, feature: dict, frames: object) -> dict:
         for key in ("axis", "apex", "corner", "normal"):
             if key in feature:
                 local = _point(feature[key], f"{name}.{key}")
-                moved[key] = _turn_direction(axes, local)
+                moved[key] = _turn(axes, local)
         if isinstance(feature.get("corners"), list):
             moved["corners"] = [
                 [
@@ -417,19 +410,23 @@ class _Shape:
 
 def _face(name: str, feature: dict, shape: _Shape, bounds: bool = True) -> None:
     """A plane square to a model axis; `bounds` when it is an outside face.
-    A plane square to no model axis (a named frame's, turned) has no position
-    on any model axis and bounds nothing: its bands bind alone."""
+    A plane given by its unit `normal` and `value` (n·p = value) is the same
+    when the normal lies along a model axis; square to no model axis (a named
+    frame's, turned) it has no position on any model axis and bounds nothing:
+    its bands bind alone."""
     plane = feature.get("plane")
     if isinstance(plane, dict) and "normal" in plane and "axis" not in plane:
-        _vector, index, _sign = _direction(plane["normal"], f"{name}.plane.normal")
+        _vector, index, sign = _direction(plane["normal"], f"{name}.plane.normal")
+        value = _number(plane.get("value"), f"{name}.plane.value")
         if index is None:
-            _number(plane.get("value"), f"{name}.plane.value")
             shape.positions[name] = [None, None, None]
             return
-    if not isinstance(plane, dict) or plane.get("axis") not in tuple(_AXES):
-        raise CadError(f"{name}.plane: expected a plane square to a model axis")
-    index = _AXES.index(plane["axis"])
-    value = _number(plane.get("value"), f"{name}.plane.value")
+        value *= sign
+    else:
+        if not isinstance(plane, dict) or plane.get("axis") not in tuple(_AXES):
+            raise CadError(f"{name}.plane: expected a plane square to a model axis")
+        index = _AXES.index(plane["axis"])
+        value = _number(plane.get("value"), f"{name}.plane.value")
     if bounds:
         shape.extend(index, value, value)
     position: list[float | None] = [None, None, None]
@@ -791,7 +788,7 @@ def _located(name: str, feature: dict, features: dict, shape: _Shape) -> None:
         # An oblique hole's axis keeps one position along a model axis only
         # when it is square to that axis.
         for hole in (name, reference):
-            if hole in shape.oblique and abs(shape.oblique[hole][index]) > _ORTHONORMAL:
+            if hole in shape.oblique and abs(shape.oblique[hole][index]) > _ROUNDING:
                 raise CadError(
                     f"{name}.{key}: {hole}'s oblique axis is not square to "
                     f"{_AXES[index]}, so it has no one position along it"
