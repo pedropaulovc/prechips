@@ -4,6 +4,7 @@ import pytest
 
 from prechips.cad import CadError, bind_text, load_cad
 from prechips.cad_drilled_block import load_drilled_block
+from prechips.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
 BRACKET = ROOT / "examples/cad/drilled-bracket-v51.toml"
@@ -864,3 +865,608 @@ def test_an_outside_cone_needs_a_small_end_under_its_large_end(tmp_path):
     path = _taper_pin(tmp_path, '"small_dia_ref" = 4.6366', '"small_dia_ref" = 5.6')
     with pytest.raises(CadError, match="^taper: expected a small end under"):
         load_drilled_block(path, {}, "drilled-disc")
+
+
+# A post turned on three axes: a body and head on a frame whose z is model Y,
+# a cross boss on a frame raised up Y, and a boss on a frame tilted 12° about
+# Y, through which the datum bore runs on that oblique axis.
+_COS, _SIN = 0.9780578828587919, 0.20833333333333331
+_INCLINED_POST = f"""
+"part" = "inclined-post"
+"units" = "mm"
+
+["drawing"]
+"number" = "DEMO-INCLINED-POST"
+"revision" = "v1"
+
+["material"]
+"spec" = "gray iron"
+"name" = "gray iron"
+"finish" = "paint"
+
+["general_tolerances"]
+"edge_break_r" = 0.254
+"chamfer_max" = 0.254
+
+["frames"]
+"setup" = "unknown"
+
+["frames"."model"]
+"origin" = [0.0, 0.0, 0.0]
+"x" = [1.0, 0.0, 0.0]
+"y" = [0.0, 1.0, 0.0]
+"z" = [0.0, 0.0, 1.0]
+
+["frames"."body_axis"]
+"origin" = [0.0, 0.0, 0.0]
+"x" = [1.0, 0.0, 0.0]
+"y" = [0.0, 0.0, -1.0]
+"z" = [0.0, 1.0, 0.0]
+
+["frames"."cross_axis"]
+"origin" = [0.0, 81.1276, 0.0]
+"x" = [1.0, 0.0, 0.0]
+"y" = [0.0, 1.0, 0.0]
+"z" = [0.0, 0.0, 1.0]
+
+["frames"."tilt_axis"]
+"origin" = [0.0, 38.1, 0.0]
+"x" = [{_COS}, 0.0, -{_SIN}]
+"y" = [0.0, 1.0, 0.0]
+"z" = [{_SIN}, 0.0, {_COS}]
+
+["features"."foot"]
+"kind" = "face"
+"frame" = "model"
+"requirements" = ["finish_ra"]
+"finish_ra" = 3.2
+"plane" = {{ "frame" = "model", "axis" = "y", "value" = 0.0 }}
+
+["features"."body"]
+"kind" = "outside_cylinder"
+"frame" = "body_axis"
+"requirements" = ["dia", "height"]
+"at" = [0.0, 0.0, 0.0]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [40.386, 40.894]
+"nominal_dia" = 40.64
+"height" = [94.488, 94.996]
+"height_nominal" = 94.742
+"length_nominal" = 68.072
+
+["features"."head"]
+"kind" = "outside_cylinder"
+"frame" = "body_axis"
+"requirements" = ["dia"]
+"at" = [0.0, 0.0, 68.072]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [42.418, 42.926]
+"nominal_dia" = 42.672
+"length_nominal" = 26.67
+
+["features"."cross_boss"]
+"kind" = "outside_cylinder"
+"frame" = "cross_axis"
+"requirements" = ["dia"]
+"at" = [0.0, 0.0, -21.3868]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [21.59, 22.098]
+"nominal_dia" = 21.844
+"length_nominal" = 72.0344
+
+["features"."cross_bore"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["dia", "thru", "separation"]
+"at" = [0.0, 81.1276, -21.3868]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [11.1379, 11.1506]
+"nominal_dia" = 11.1379
+"thru" = true
+"process" = "ream"
+"separation" = [43.0276, 43.3832]
+"separation_from" = "tilt_bore"
+"separation_axis" = "y"
+
+["features"."mount"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["dia", "thru"]
+"at" = [-12.954, 94.742, 0.0]
+"axis" = [0.0, -1.0, 0.0]
+"dia" = [7.493, 7.5946]
+"nominal_dia" = 7.493
+"thru" = true
+"process" = "drill"
+
+["features"."tilt_boss"]
+"kind" = "outside_cylinder"
+"frame" = "tilt_axis"
+"requirements" = ["dia"]
+"at" = [0.0, 0.0, -21.0055]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [17.018, 17.526]
+"nominal_dia" = 17.272
+"length_nominal" = 42.011
+
+["features"."tilt_bore"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["dia", "thru", "height", "unknown"]
+"at" = [0.0, 38.1, 0.0]
+"axis" = [{_SIN}, 0.0, {_COS}]
+"dia" = [11.1379, 11.1506]
+"nominal_dia" = 11.1379
+"thru" = true
+"process" = "ream"
+"height" = [37.846, 38.354]
+"height_from" = "foot"
+"note" = "BREAK BOTH RIMS"
+
+["features"."tilt_face"]
+"kind" = "face"
+"frame" = "tilt_axis"
+"requirements" = ["length"]
+"plane" = {{ "frame" = "tilt_axis", "axis" = "z", "value" = -21.0055 }}
+"normal" = [0.0, 0.0, -1.0]
+"length" = [41.8846, 42.1386]
+"length_nominal" = 42.011
+"""
+_UNCHECKED = {"unchecked_oblique_holes": ["tilt_bore"]}
+
+
+def _inclined_post(tmp_path: Path, *pairs: str) -> Path:
+    text = _INCLINED_POST
+    for old, new in zip(pairs[::2], pairs[1::2], strict=True):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    path = tmp_path / "inclined-post.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_named_frames_and_an_oblique_bore_bind_in_the_model_frame(tmp_path):
+    path = _inclined_post(tmp_path)
+    values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
+    # X: the head; Y: body and head stacked up their frame's z (model Y);
+    # Z: the cross boss's far end, and the tilted boss's end disc, which
+    # reaches 21.0055·cos 12° + 8.636·sin 12° below the axis.
+    assert values["envelope_x_mm"] == pytest.approx(42.672)
+    assert values["envelope_y_mm"] == pytest.approx(94.742)
+    low_z = -(21.0055 * _COS + 17.272 / 2 * _SIN)
+    assert values["z_min_mm"] == pytest.approx(low_z)
+    assert values["envelope_z_mm"] == pytest.approx(50.6476 - low_z)
+    assert values["body_dia_min_in"] == pytest.approx(40.386 / 25.4)
+    assert values["body_height_mm"] == pytest.approx(94.742)
+    # Rotated outsides wall the holes run along them.
+    assert values["mount_wall_to_head_worst_mm"] == pytest.approx(
+        42.418 / 2 - 12.954 - 7.5946 / 2
+    )
+    assert values["mount_wall_to_body_worst_mm"] == pytest.approx(
+        40.386 / 2 - 12.954 - 7.5946 / 2
+    )
+    assert values["cross_bore_wall_to_cross_boss_worst_mm"] == pytest.approx(
+        21.59 / 2 - 11.1506 / 2
+    )
+    # The oblique bore: its bands, text, point and angles.
+    assert values["tilt_bore_dia_band_mm"] == [11.1379, 11.1506]
+    assert values["tilt_bore_height_min_in"] == pytest.approx(37.846 / 25.4)
+    assert values["tilt_bore_note"] == "BREAK BOTH RIMS"
+    assert values["tilt_bore_y_mm"] == pytest.approx(38.1)
+    assert values["tilt_bore_angle_to_z_deg"] == pytest.approx(12.0247, abs=1e-4)
+    assert values["tilt_bore_angle_to_y_deg"] == pytest.approx(90.0)
+    # Nothing is judged along its axis.
+    assert not any(key.startswith("tilt_bore_wall_to") for key in values)
+    # An oblique face binds its bands and nothing positional.
+    assert values["tilt_face_length_mm"] == pytest.approx(42.011)
+    assert "tilt_face_x_mm" not in values
+
+
+@pytest.mark.parametrize(
+    ("pairs", "parameters", "message"),
+    [
+        ((), {}, r"^tilt_bore: its axis \[0.2083, 0, 0.9781\] lies along no model"),
+        (
+            (),
+            {"unchecked_oblique_holes": ["tilt_bore", "mount"]},
+            "'mount' is not a hole on an oblique axis",
+        ),
+        (
+            (
+                '"frame" = "tilt_axis"\n"requirements" = ["dia"]',
+                '"frame" = "tilted"\n"requirements" = ["dia"]',
+            ),
+            _UNCHECKED,
+            r"^tilt_boss: .*no \[frames.tilted\] table",
+        ),
+        (
+            (
+                '"frame" = "tilt_axis"\n"requirements" = ["length"]',
+                '"frame" = "setup"\n"requirements" = ["length"]',
+            ),
+            _UNCHECKED,
+            r"no \[frames.setup\] table",
+        ),
+        (
+            (
+                '"length_nominal" = 26.67',
+                '"length_nominal" = 26.67\n"z_mm" = [0.0, 1.0]',
+            ),
+            _UNCHECKED,
+            "^head.z_mm: a span along frame body_axis's z axis",
+        ),
+        (
+            ('"y" = [0.0, 0.0, -1.0]', '"y" = [0.0, 0.0, 1.0]'),
+            _UNCHECKED,
+            "frames.body_axis: expected a right-handed frame",
+        ),
+        (
+            ('"y" = [0.0, 0.0, -1.0]', '"y" = [0.0, 0.5, -1.0]'),
+            _UNCHECKED,
+            "frames.body_axis: expected orthonormal",
+        ),
+        # A distance read along Y needs an axis square to Y.
+        (
+            (f'"axis" = [{_SIN}, 0.0, {_COS}]', f'"axis" = [{_SIN}, {_COS}, 0.0]'),
+            _UNCHECKED,
+            "tilt_bore's oblique axis is not square to y",
+        ),
+        (
+            (
+                '"requirements" = ["dia", "thru", "separation"]',
+                '"requirements" = ["dia", "separation"]',
+                '"thru" = true\n"process" = "ream"\n"separation"',
+                '"into" = "tilt_bore"\n"process" = "ream"\n"separation"',
+            ),
+            _UNCHECKED,
+            "cross_bore.into: tilt_bore runs on an oblique axis",
+        ),
+    ],
+)
+def test_bad_frames_and_oblique_holes_are_refused(tmp_path, pairs, parameters, message):
+    path = _inclined_post(tmp_path, *pairs)
+    with pytest.raises(CadError, match=message):
+        load_drilled_block(path, parameters, "inclined-post")
+
+
+# The post built up: a sleeve and two pad plugs, as made, bonded into a body.
+_BUILT_UP = (
+    '"units" = "mm"\n',
+    '"units" = "mm"\n"construction" = "built_up_permitted"\n',
+    '["features"."tilt_face"]',
+    (
+        '["features"."sleeve"]\n"kind" = "piece"\n"frame" = "model"\n'
+        '"requirements" = ["length"]\n"dia_ref" = 21.844\n'
+        '"length" = [73.406, 73.914]\n"length_nominal" = 73.66\n\n'
+        '["features"."pad"]\n"kind" = "piece"\n"frame" = "model"\n'
+        '"requirements" = ["length"]\n"dia_ref" = 17.272\n"count" = 2\n'
+        '"length" = [10.922, 11.43]\n"length_nominal" = 11.176\n\n'
+        '["features"."tilt_face"]'
+    ),
+)
+_GROUPS = {
+    **_UNCHECKED,
+    "blank_groups": ["body", "small"],
+    "body_blank_dia_fields": ["head.dia"],
+    "body_blank_length_fields": ["body.height"],
+    "body_piece_allowance_in": 0.1,
+    "small_blank_dia_fields": ["sleeve.dia_ref", "pad.dia_ref"],
+    "small_blank_length_fields": ["sleeve.length", "pad.length", "pad.length"],
+    "small_piece_allowance_in": 0.1,
+}
+
+
+def test_a_built_up_part_is_cut_from_its_blank_groups(tmp_path):
+    path = _inclined_post(tmp_path, *_BUILT_UP)
+    cad = load_drilled_block(path, _GROUPS, "inclined-post")
+    # Each group is one round bar: its largest diameter, and its pieces end
+    # to end (band high ends) with one allowance each.
+    assert [(axis.name, axis.parameter) for axis in cad.stock_requirement.axes] == [
+        ("body dia", "body_blank_dia_in"),
+        ("body length", "body_blank_length_in"),
+        ("small dia", "small_blank_dia_in"),
+        ("small length", "small_blank_length_in"),
+    ]
+    required = [axis.required_mm for axis in cad.stock_requirement.axes]
+    assert required == pytest.approx(
+        [42.926, 94.996 + 2.54, 21.844, 73.914 + 2 * 11.43 + 3 * 2.54]
+    )
+    values = cad.values
+    assert values["small_envelope_length_in"] == pytest.approx(required[3] / 25.4)
+    # The pieces bind their bands only; the finished envelope still binds.
+    assert values["sleeve_length_max_in"] == pytest.approx(73.914 / 25.4)
+    assert values["pad_count"] == 2
+    assert values["envelope_y_mm"] == pytest.approx(94.742)
+
+
+@pytest.mark.parametrize(
+    ("pairs", "parameters", "message"),
+    [
+        (_BUILT_UP[2:], _GROUPS, "construction is not built_up_permitted"),
+        (_BUILT_UP, {**_GROUPS, "blank_y_in": 4.0}, "drop blank_y_in"),
+        (
+            _BUILT_UP,
+            {k: v for k, v in _GROUPS.items() if k != "small_piece_allowance_in"},
+            "process.small_piece_allowance_in: expected a finite number",
+        ),
+        (
+            _BUILT_UP,
+            {**_GROUPS, "small_blank_dia_fields": ["sleeve.width"]},
+            "'sleeve.width' names no declared feature's field",
+        ),
+        (
+            _BUILT_UP,
+            {**_GROUPS, "body_blank_dia_fields": ["foot.finish_ra"]},
+            "foot.finish_ra is not a length",
+        ),
+        (
+            _BUILT_UP,
+            {**_GROUPS, "blank_groups": ["body", "body"]},
+            "unique snake_case names",
+        ),
+    ],
+)
+def test_bad_blank_groups_are_refused(tmp_path, pairs, parameters, message):
+    path = _inclined_post(tmp_path, *pairs)
+    with pytest.raises(CadError, match=message):
+        load_drilled_block(path, parameters, "inclined-post")
+
+
+def test_near_axis_directions_and_rounded_frames_are_model_axes(tmp_path):
+    # CAD float noise on a model-frame axis, and a right-handed frame rounded
+    # to six places: still model axes, so the walls along them are judged.
+    path = _inclined_post(
+        tmp_path,
+        '"at" = [0.0, 81.1276, -21.3868]\n"axis" = [0.0, 0.0, 1.0]',
+        '"at" = [0.0, 81.1276, -21.3868]\n"axis" = [6.12e-17, 0.0, 0.9999999]',
+        '"x" = [1.0, 0.0, 0.0]\n"y" = [0.0, 0.0, -1.0]\n"z" = [0.0, 1.0, 0.0]',
+        '"x" = [1.0000004, 0.0, 0.0]\n"y" = [0.0, 0.0, -1.0000004]\n'
+        '"z" = [0.0, 0.9999996, 0.0]',
+    )
+    values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
+    assert "cross_bore_wall_to_cross_boss_worst_mm" in values
+    assert values["mount_wall_to_head_worst_mm"] > 0
+    assert values["envelope_y_mm"] == pytest.approx(94.742, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("pairs", "message"),
+    [
+        (
+            ('"at" = [0.0, 38.1, 0.0]', '"at" = [0.0, 38.1, 60.0]'),
+            "tilt_bore: its entry lies outside the part along z",
+        ),
+        (
+            (
+                '"requirements" = ["dia", "thru", "height", "unknown"]',
+                '"requirements" = ["dia", "height", "unknown"]',
+                '"thru" = true\n"process" = "ream"\n"height"',
+                '"into" = "cross_bore"\n"process" = "ream"\n"height"',
+            ),
+            "tilt_bore.into: runs on an oblique axis",
+        ),
+        (
+            (
+                '"requirements" = ["dia", "thru", "separation"]',
+                '"requirements" = ["dia", "separation"]',
+                '"thru" = true\n"process" = "ream"\n"separation"',
+                '"into" = ["tilt_bore"]\n"process" = "ream"\n"separation"',
+            ),
+            "cross_bore.into: expected a hole's name",
+        ),
+    ],
+)
+def test_an_oblique_hole_is_refused_outside_the_part_or_run_into(
+    tmp_path, pairs, message
+):
+    path = _inclined_post(tmp_path, *pairs)
+    with pytest.raises(CadError, match=message):
+        load_drilled_block(path, _UNCHECKED, "inclined-post")
+
+
+def test_blank_group_sizes_read_unlisted_bands_and_bind_the_declared_bar(tmp_path):
+    path = _inclined_post(
+        tmp_path,
+        *_BUILT_UP[:3],
+        _BUILT_UP[3].replace('"count" = 2', '"count" = 2\n"socket" = [17.3, 17.5]'),
+    )
+    parameters = {
+        **_GROUPS,
+        "small_blank_dia_fields": ["sleeve.dia_ref", "pad.socket"],
+        "small_blank_dia_in": 1.25,
+    }
+    values = load_drilled_block(path, parameters, "inclined-post").values
+    assert values["small_envelope_dia_mm"] == pytest.approx(21.844)
+    assert values["small_blank_dia_mm"] == pytest.approx(31.75)
+
+
+@pytest.mark.parametrize(
+    ("field", "name", "message"),
+    [
+        ('"angle" = 12.0', "angle", "pad.angle is not a length"),
+        ('"taper_angle_nominal" = 3.0', "taper_angle_nominal", "is not a length"),
+        ('"angle_max" = 3.0', "angle_max", "is not a length"),
+        ('"angle_ref_min" = 3.0', "angle_ref_min", "is not a length"),
+        ('"socket" = [-1.0, 17.5]', "socket", "pad.socket: expected a positive number"),
+    ],
+)
+def test_blank_group_sizes_refuse_angles_and_signed_bands(
+    tmp_path, field, name, message
+):
+    path = _inclined_post(
+        tmp_path,
+        *_BUILT_UP[:3],
+        _BUILT_UP[3].replace('"count" = 2', f'"count" = 2\n{field}'),
+    )
+    parameters = {**_GROUPS, "small_blank_dia_fields": [f"pad.{name}"]}
+    with pytest.raises(CadError, match=message):
+        load_drilled_block(path, parameters, "inclined-post")
+
+
+_POST_PLAN = """\
+title = "Built-up post"
+part = "P1"
+revision = "A"
+material = "Gray iron"
+stock = "1-3/4 and 1-1/4 rounds"
+
+[cad]
+file = "inclined-post.toml"
+adapter = "drilled_block"
+part = "inclined-post"
+
+[parameters]
+unchecked_oblique_holes = ["tilt_bore"]
+blank_groups = ["body", "small"]
+body_blank_dia_fields = ["head.dia"]
+body_blank_length_fields = ["body.height"]
+body_piece_allowance_in = 0.1
+body_blank_dia_in = 1.75
+body_blank_length_in = 4.5
+small_blank_dia_fields = ["sleeve.dia_ref", "pad.dia_ref"]
+small_blank_length_fields = ["sleeve.length", "pad.length", "pad.length"]
+small_piece_allowance_in = 0.1
+small_blank_dia_in = 1.25
+small_blank_length_in = 5.5
+
+[[tools]]
+id = "saw"
+description = "Bandsaw"
+
+[[setups]]
+title = "Saw blanks"
+machine = "Bandsaw"
+machine_kind = "other"
+
+[[setups.operations]]
+tool = "saw"
+instruction = "Saw {{process.small_blank_length_in}} in; bore at {{cad.tilt_bore_angle_to_z_deg:.2f}} deg."
+"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("", "", ""),
+        ("body_blank_length_in = 4.5", "body_blank_length_in = 3.8", "body length"),
+        (
+            'unchecked_oblique_holes = ["tilt_bore"]',
+            'unchecked_oblique_holes = "tilt_bore"',
+            "parameters.unchecked_oblique_holes: expected a nonempty list of names",
+        ),
+    ],
+)
+def test_a_built_up_plan_renders_from_its_blank_groups(
+    tmp_path, capsys, old, new, message
+):
+    _inclined_post(tmp_path, *_BUILT_UP)
+    plan = tmp_path / "plan.toml"
+    plan.write_text(_POST_PLAN.replace(old, new) if old else _POST_PLAN, "utf-8")
+    profile = tmp_path / "stock.toml"
+    profile.write_text(
+        'name = "Stock"\nfeatures = []\nenforce = ["stock_fit"]\n', encoding="utf-8"
+    )
+    out = tmp_path / "traveler.html"
+    args = ["traveler", str(plan), "--out", str(out), "--profile", str(profile)]
+    assert main(args) == (2 if message else 0)
+    error = capsys.readouterr().err
+    assert message in error if message else error == ""
+    if not message:
+        assert "Saw 5.5 in; bore at 12.02 deg." in out.read_text(encoding="utf-8")
+
+
+_NORMAL_PLANES = (
+    '["features"."tilt_face"]',
+    (
+        '["features"."top"]\n"kind" = "face"\n"frame" = "body_axis"\n'
+        '"requirements" = []\n"plane" = { "frame" = "body_axis", '
+        '"normal" = [0.0, 0.0, 1.0], "value" = 94.742 }\n\n'
+        '["features"."cap"]\n"kind" = "face"\n"frame" = "model"\n'
+        '"requirements" = []\n"plane" = { "frame" = "model", '
+        '"normal" = [0.0, -0.9999999, 0.0], "value" = -94.742 }\n\n'
+        '["features"."ledge"]\n"kind" = "face"\n"frame" = "cross_axis"\n'
+        '"requirements" = []\n"plane" = { "frame" = "cross_axis", '
+        '"normal" = [0.0, 1.0, 0.0], "value" = 10.0 }\n\n'
+        '["features"."tilt_face"]'
+    ),
+)
+
+
+def test_a_normal_plane_along_a_model_axis_is_that_axis_plane(tmp_path):
+    path = _inclined_post(
+        tmp_path,
+        '"plane" = { "frame" = "model", "axis" = "y", "value" = 0.0 }',
+        '"plane" = { "frame" = "model", "normal" = [0.0, -0.9999999, 0.0], '
+        '"value" = 0.0 }',
+        '"plane" = { "frame" = "tilt_axis", "axis" = "z", "value" = -21.0055 }',
+        '"plane" = { "frame" = "tilt_axis", "normal" = [0.0, 0.0, -1.0], '
+        '"value" = 21.0055 }',
+        *_NORMAL_PLANES,
+    )
+    values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
+    assert str(values["foot_y_mm"]) == "0.0"
+    assert values["tilt_bore_y_from_min_mm"] == pytest.approx(38.1)
+    # A named frame's normal plane, and a negative model normal off zero.
+    assert values["top_y_mm"] == pytest.approx(94.742)
+    assert values["cap_y_mm"] == pytest.approx(94.742)
+    assert values["ledge_y_mm"] == pytest.approx(91.1276)
+    assert values["tilt_face_length_mm"] == pytest.approx(42.011)
+    assert "tilt_face_x_mm" not in values
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "name"),
+    [
+        (
+            '"axis" = "z", "value" = -21.0055 }',
+            '"axis" = "z", "normal" = [0.0, 0.0, 1.0], "value" = -21.0055 }',
+            "tilt_face",
+        ),
+        (
+            '"frame" = "model", "axis" = "y", "value" = 0.0 }',
+            (
+                '"frame" = "model", "axis" = "y", "normal" = [0.0, 1.0, 0.0], '
+                '"value" = 0.0 }'
+            ),
+            "foot",
+        ),
+    ],
+)
+def test_a_plane_with_both_an_axis_and_a_normal_is_refused(tmp_path, old, new, name):
+    path = _inclined_post(tmp_path, old, new)
+    with pytest.raises(CadError, match=f"{name}.plane: expected exactly one of"):
+        load_drilled_block(path, _UNCHECKED, "inclined-post")
+
+
+def test_rounding_in_a_frame_and_its_feature_compounds_to_a_model_axis(tmp_path):
+    path = _inclined_post(
+        tmp_path,
+        '"x" = [1.0, 0.0, 0.0]\n"y" = [0.0, 0.0, -1.0]\n"z" = [0.0, 1.0, 0.0]',
+        '"x" = [1.0, -9e-7, 0.0]\n"y" = [0.0, 0.0, -1.0]\n"z" = [9e-7, 1.0, 0.0]',
+        '"at" = [0.0, 0.0, 68.072]\n"axis" = [0.0, 0.0, 1.0]',
+        # Turned: x = 1.8e-6, past the frame tolerance, within rounding.
+        '"at" = [0.0, 0.0, 68.072]\n"axis" = [9e-7, 0.0, 0.9999995]',
+    )
+    values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
+    assert values["mount_wall_to_head_worst_mm"] > 0
+
+
+def test_a_named_frame_feature_turns_only_the_directions_its_kind_reads(tmp_path):
+    # A pocket's corner is a corner radius band, not a direction.
+    path = _inclined_post(
+        tmp_path,
+        '["features"."tilt_face"]',
+        '["features"."relief"]\n"kind" = "pocket"\n"frame" = "tilt_axis"\n'
+        '"requirements" = ["corner"]\n"corner" = [0.2, 0.5]\n'
+        '"at" = [0.0, 0.0, -21.0055]\n\n["features"."tilt_face"]',
+    )
+    values = load_drilled_block(path, _UNCHECKED, "inclined-post").values
+    assert values["relief_corner_band_mm"] == [0.2, 0.5]
+    assert values["relief_y_mm"] == pytest.approx(38.1)
+
+
+def test_unchecked_oblique_holes_listed_twice_are_refused(tmp_path):
+    path = _inclined_post(tmp_path)
+    parameters = {"unchecked_oblique_holes": ["tilt_bore", "tilt_bore"]}
+    with pytest.raises(CadError, match="expected a list of unique names"):
+        load_drilled_block(path, parameters, "inclined-post")

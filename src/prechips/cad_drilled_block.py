@@ -50,6 +50,32 @@ collar's back face, behind which a smaller neck turns. A through hole ends
 there, and a blind or cross hole must end short of it; with no such
 outside the material beyond is unknown, and a through hole runs to the
 envelope's end.
+
+A feature may be exported in a named frame: its ``frame`` names one of the
+manifest's ``[frames.<name>]`` (``origin`` and unit ``x``, ``y``, ``z``
+in model coordinates, orthonormal and right-handed). Its points (``at``,
+``center``, ``corners``) and the directions its kind reads (``axis``, an
+arc's ``apex``, a hex prism's ``corner``) are moved into the model frame
+before anything reads them, and a ``plane`` moves by its own ``frame``. A
+frame-relative span
+(``x_mm``/``y_mm``/``z_mm``) is refused: it has no place without its line.
+
+An outside cylinder or a hole may lie on an oblique axis (along no
+model axis). The cylinder bounds the envelope by its end discs' exact box. A
+face whose plane is square to no model axis bounds nothing. Neither has a
+position on a model axis. An oblique hole binds its bands, its ``at`` point
+and its angle to each model axis, and its entry point must lie in the
+envelope; the checks along its axis (``_ALONG_AXIS``) do not apply, so the
+plan must list it in ``unchecked_oblique_holes``. It may not run into
+another hole or be run into.
+
+A built-up part (``construction = "built_up_permitted"``) may be cut from
+several blanks: the plan's ``blank_groups``, each one round bar its pieces
+are cut from end to end, replace the envelope as the stock (``_groups``).
+A piece's sizes as made before joining (a sleeve's length, the bore it is
+bonded into) are banded requirements of the finished feature it becomes, or
+of a kind this adapter does not model: they bind like any band and never
+stand for the finished solid.
 """
 
 import math
@@ -61,9 +87,11 @@ from .cad import (
     StockAxis,
     StockRequirement,
     _band,
+    _blank_group_names,
     _edge_breaks,
     _mid,
     _model_frame,
+    _not_a_length,
     _number,
     _positive,
     _read_manifest,
@@ -89,17 +117,191 @@ _SKIP = {
 # Jobber twist drills' 118° point: a blind drilled hole's point runs past its
 # full-diameter depth.
 _POINT_HALF_ANGLE = math.radians(59.0)
+# Frame axes are unit and square to each other within the CAD export's six
+# printed places.
+_ORTHONORMAL = 1e-6
+# A direction (as written, or turned by such a frame) is unit within this,
+# and this close to 0 or ±1 on every component it is that model axis
+# exactly: a rotation leaves cos 90° as 6e-17, not 0.
+_ROUNDING = 1e-5
 
 
 def _axis(value: object, where: str) -> tuple[int, int]:
     """A unit vector along a model axis: its index and sign."""
+    what = "a unit vector along a model axis"
+    _vector, index, sign = _direction(value, where, what)
+    if index is None:
+        raise CadError(f"{where}: expected {what}")
+    return index, sign
+
+
+def _model_axis(vector: list[float]) -> int | None:
+    """The model axis a direction lies along, within `_ROUNDING`, or None."""
+    for index, item in enumerate(vector):
+        if abs(abs(item) - 1) <= _ROUNDING and all(
+            abs(vector[other]) <= _ROUNDING for other in range(3) if other != index
+        ):
+            return index
+    return None
+
+
+def _direction(
+    value: object, where: str, what: str = "a unit vector"
+) -> tuple[list[float], int | None, int]:
+    """A unit vector: along a model axis, that axis exactly with its index and
+    sign; else (oblique) normalized, with no index (None) and sign 0."""
     if not isinstance(value, list) or len(value) != 3:
-        raise CadError(f"{where}: expected a unit vector along a model axis")
+        raise CadError(f"{where}: expected {what}")
     numbers = [_number(item, where) for item in value]
-    nonzero = [index for index, item in enumerate(numbers) if item != 0]
-    if len(nonzero) != 1 or abs(numbers[nonzero[0]]) != 1:
-        raise CadError(f"{where}: expected a unit vector along a model axis")
-    return nonzero[0], int(numbers[nonzero[0]])
+    norm = math.hypot(*numbers)
+    if abs(norm - 1) > _ROUNDING:
+        raise CadError(f"{where}: expected {what}")
+    unit = [item / norm for item in numbers]
+    index = _model_axis(unit)
+    if index is not None:
+        sign = 1 if unit[index] > 0 else -1
+        exact = [0.0, 0.0, 0.0]
+        exact[index] = float(sign)
+        return exact, index, sign
+    return unit, None, 0
+
+
+def _frame(frames: object, name: str, where: str) -> tuple[list, list]:
+    """A named frame's origin and its x, y and z unit axes, in model
+    coordinates: orthonormal and right-handed (a rigid move, never a mirror)."""
+    frame = frames.get(name) if isinstance(frames, dict) else None
+    if not isinstance(frame, dict):
+        raise CadError(
+            f"{where}: expected a model-frame feature or a named frame; the "
+            f"manifest has no [frames.{name}] table"
+        )
+    origin = _point(frame.get("origin"), f"cad.frames.{name}.origin")
+    axes = [_point(frame.get(axis), f"cad.frames.{name}.{axis}") for axis in _AXES]
+    for i in range(3):
+        for j in range(3):
+            dot = sum(a * b for a, b in zip(axes[i], axes[j]))
+            if abs(dot - (i == j)) > _ORTHONORMAL:
+                raise CadError(f"cad.frames.{name}: expected orthonormal x, y and z")
+    x, y, z = axes
+    cross = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ]
+    # Orthonormal axes leave x × y along +z or -z: the sign alone tells.
+    if sum(a * b for a, b in zip(cross, z)) <= 0:
+        raise CadError(f"cad.frames.{name}: expected a right-handed frame")
+    return origin, axes
+
+
+def _turn(axes: list, vector: list[float]) -> list[float]:
+    """A frame vector in model coordinates (a direction is snapped to a model
+    axis where it is read, by `_direction`)."""
+    return [sum(vector[k] * axes[k][i] for k in range(3)) for i in range(3)]
+
+
+def _plane_in_model(name: str, plane: dict, frames: object) -> dict:
+    """A plane in its frame, square to the frame's `axis` at `value` or given
+    by a unit `normal` and `value` (n·p = value), as a model-frame unit
+    `normal` and `value`; `_face` reads it as the plane square to a model axis
+    when the normal lies along one."""
+    frame = plane.get("frame")
+    if frame == "model":
+        return plane
+    if not isinstance(frame, str):
+        raise CadError(f"{name}.plane: expected a model-frame plane or a named frame")
+    if ("axis" in plane) == ("normal" in plane):
+        raise CadError(f"{name}.plane: expected exactly one of axis and normal")
+    origin, axes = _frame(frames, frame, f"{name}.plane")
+    value = _number(plane.get("value"), f"{name}.plane.value")
+    if "axis" in plane:
+        if plane["axis"] not in tuple(_AXES):
+            raise CadError(
+                f"{name}.plane: expected a plane square to an axis of its frame"
+            )
+        along = _AXES.index(plane["axis"])
+        local = [float(i == along) for i in range(3)]
+    else:
+        # Snapped only once turned into the model frame.
+        local = _point(plane["normal"], f"{name}.plane.normal")
+        norm = math.hypot(*local)
+        if abs(norm - 1) > _ROUNDING:
+            raise CadError(f"{name}.plane.normal: expected a unit vector")
+        local = [item / norm for item in local]
+    normal, _index, _sign = _direction(_turn(axes, local), f"{name}.plane")
+    moved = {
+        key: item
+        for key, item in plane.items()
+        if key not in ("axis", "normal", "value")
+    }
+    moved["frame"] = "model"
+    moved["normal"] = normal
+    # n·(origin + R q) = n·origin + n_local·q.
+    moved["value"] = value + sum(n * o for n, o in zip(normal, origin))
+    return moved
+
+
+# The directions each kind reads, turned with a named frame: any other
+# `axis`, `apex` or `corner` is an ordinary field (a corner radius band).
+_DIRECTIONS = {
+    "arc": ("axis", "apex"),
+    "outside_cylinder": ("axis",),
+    "outside_cone": ("axis",),
+    "hex_prism": ("axis", "corner"),
+    **{kind: ("axis",) for kind in _HOLES},
+}
+
+
+def _in_model(name: str, feature: dict, frames: object) -> dict:
+    """The feature with every position the adapter reads in the model frame.
+
+    A feature in a named frame (`frame` names one of the manifest's
+    `[frames.<name>]`) has its points (`at`, `center`, `corners`) moved and
+    the directions its kind reads (`_DIRECTIONS`) turned into the model
+    frame; a `plane` moves by its own `frame`. A model-frame feature is
+    returned as it is."""
+    frame = feature.get("frame")
+    plane = feature.get("plane")
+    if frame == "model" and not (
+        isinstance(plane, dict) and plane.get("frame") != "model"
+    ):
+        return feature
+    if not isinstance(frame, str):
+        raise CadError(f"{name}: expected a model-frame feature or a named frame")
+    moved = dict(feature)
+    if frame != "model":
+        origin, axes = _frame(frames, frame, name)
+        for key in ("at", "center"):
+            if key in feature:
+                local = _point(feature[key], f"{name}.{key}")
+                moved[key] = [o + t for o, t in zip(origin, _turn(axes, local))]
+        for key in _DIRECTIONS.get(feature.get("kind"), ()):
+            if key in feature:
+                local = _point(feature[key], f"{name}.{key}")
+                moved[key] = _turn(axes, local)
+        if isinstance(feature.get("corners"), list):
+            moved["corners"] = [
+                [
+                    o + t
+                    for o, t in zip(
+                        origin, _turn(axes, _point(corner, f"{name}.corners"))
+                    )
+                ]
+                for corner in feature["corners"]
+            ]
+        # A span along one of the frame's axes has no place in the model
+        # without the line it runs on: a turned outside is `at`, `axis` and
+        # its length.
+        for key in ("x_mm", "y_mm", "z_mm"):
+            if key in feature:
+                raise CadError(
+                    f"{name}.{key}: a span along frame {frame}'s {key[0]} axis; "
+                    "give its at, axis and length instead"
+                )
+        moved["frame"] = "model"
+    if isinstance(plane, dict):
+        moved["plane"] = _plane_in_model(name, plane, frames)
+    return moved
 
 
 def _point(value: object, where: str) -> list[float]:
@@ -125,15 +327,6 @@ def _bind(values: dict, key: str, value: object) -> None:
 def _bind_mm(values: dict, key: str, value: float) -> None:
     _bind(values, f"{key}_mm", value)
     _bind(values, f"{key}_in", value / 25.4)
-
-
-def _model_feature(name: str, feature: dict) -> None:
-    """Every position the adapter reads is in the model frame."""
-    plane = feature.get("plane")
-    if feature.get("frame") != "model" or (
-        isinstance(plane, dict) and plane.get("frame") != "model"
-    ):
-        raise CadError(f"{name}: expected a model-frame feature")
 
 
 def _nominal(feature: dict, key: str) -> object:
@@ -217,6 +410,10 @@ class _Shape:
         # Per hole entered in an outside along its axis: where it leaves the
         # material, when an outside turned clear of it shows where.
         self.exits: dict[str, float] = {}
+        # Per hole on an oblique axis (along no model axis): its unit axis.
+        # It is in no other table; the checks along a hole's axis do not
+        # apply to it, and the plan must say so (`_unchecked_oblique`).
+        self.oblique: dict[str, list[float]] = {}
 
     def extend(self, index: int, low: float, high: float) -> None:
         self.low[index] = min(self.low[index], low)
@@ -237,12 +434,29 @@ class _Shape:
 
 
 def _face(name: str, feature: dict, shape: _Shape, bounds: bool = True) -> None:
-    """A plane square to a model axis; `bounds` when it is an outside face."""
+    """A plane square to a model axis; `bounds` when it is an outside face.
+    A plane given by its unit `normal` and `value` (n·p = value) is the same
+    when the normal lies along a model axis; square to no model axis (a named
+    frame's, turned) it has no position on any model axis and bounds nothing:
+    its bands bind alone."""
     plane = feature.get("plane")
-    if not isinstance(plane, dict) or plane.get("axis") not in tuple(_AXES):
+    if not isinstance(plane, dict):
         raise CadError(f"{name}.plane: expected a plane square to a model axis")
-    index = _AXES.index(plane["axis"])
-    value = _number(plane.get("value"), f"{name}.plane.value")
+    if "normal" in plane and "axis" in plane:
+        raise CadError(f"{name}.plane: expected exactly one of axis and normal")
+    if "normal" in plane:
+        _vector, index, sign = _direction(plane["normal"], f"{name}.plane.normal")
+        value = _number(plane.get("value"), f"{name}.plane.value")
+        if index is None:
+            shape.positions[name] = [None, None, None]
+            return
+        # + 0.0: a zero offset on a negative normal is 0, not -0.
+        value = value * sign + 0.0
+    else:
+        if plane.get("axis") not in tuple(_AXES):
+            raise CadError(f"{name}.plane: expected a plane square to a model axis")
+        index = _AXES.index(plane["axis"])
+        value = _number(plane.get("value"), f"{name}.plane.value")
     if bounds:
         shape.extend(index, value, value)
     position: list[float | None] = [None, None, None]
@@ -284,9 +498,13 @@ def _cylinder(name: str, feature: dict, values: dict, shape: _Shape) -> None:
     the reference), the reference less the most clearance, or plus the least
     interference (the mate assumed at or over its reference). The envelope
     reads the most: the nominal, the reference, or the reference plus the
-    most interference."""
+    most interference.
+
+    On an oblique axis (a named frame's, turned) it bounds the envelope by
+    its end discs' exact box and has no position on any model axis; it walls
+    no hole and no hole leaves the material at its ends."""
     centre = _point(feature.get("at"), f"{name}.at")
-    index, sign = _axis(feature.get("axis"), f"{name}.axis")
+    vector, index, sign = _direction(feature.get("axis"), f"{name}.axis")
     fits = [key for key in _FITS if key in feature]
     if "dia" in feature and "dia_ref" in feature:
         raise CadError(f"{name}.dia_ref: a reference size takes no dia band")
@@ -326,6 +544,15 @@ def _cylinder(name: str, feature: dict, values: dict, shape: _Shape) -> None:
     length = _number(feature.get("length_nominal"), f"{name}.length_nominal")
     if radius <= 0 or length <= 0:
         raise CadError(f"{name}: expected a positive diameter and length")
+    if index is None:
+        far = [c + length * v for c, v in zip(centre, vector)]
+        for other in range(3):
+            # An end disc reaches r·sin(angle to the axis) across it.
+            reach = radius * math.hypot(*(vector[i] for i in range(3) if i != other))
+            low, high = sorted((centre[other], far[other]))
+            shape.extend(other, low - reach, high + reach)
+        shape.positions[name] = [None, None, None]
+        return
     for other in range(3):
         if other != index:
             shape.extend(other, centre[other] - radius, centre[other] + radius)
@@ -458,7 +685,7 @@ def _depth(feature: dict, key: str, name: str) -> tuple[float, float]:
 
 def _hole(name: str, feature: dict, values: dict, shape: _Shape, kind: str) -> None:
     at = _point(feature.get("at"), f"{name}.at")
-    index, sign = _axis(feature.get("axis"), f"{name}.axis")
+    vector, index, sign = _direction(feature.get("axis"), f"{name}.axis")
     dia = _band(feature, "dia", name)
     blind = "drill_depth" if kind == "threaded_hole" else "depth"
     ends = [key for key in ("thru", "into", blind) if key in feature]
@@ -501,13 +728,25 @@ def _hole(name: str, feature: dict, values: dict, shape: _Shape, kind: str) -> N
                         f"clear {thread[1]:g} mm of thread plus the tap's "
                         f"{lead:g} mm lead"
                     )
+    shape.positions[name] = at
+    if index is None:
+        if "into" in feature:
+            raise CadError(
+                f"{name}.into: runs on an oblique axis; into needs both holes "
+                "along model axes"
+            )
+        if blind in feature:
+            _depth(feature, blind, name)
+        shape.oblique[name] = vector
+        return
     if "thru" in feature:
         run: object = "thru"
     elif "into" in feature:
+        if not isinstance(feature["into"], str):
+            raise CadError(f"{name}.into: expected a hole's name")
         run = ("into", feature["into"])
     else:
         run = ("depth", *_depth(feature, blind, name))
-    shape.positions[name] = at
     shape.holes[name] = (index, sign, run)
 
 
@@ -578,6 +817,14 @@ def _located(name: str, feature: dict, features: dict, shape: _Shape) -> None:
         theirs = shape.positions.get(reference, [None] * 3)[index]
         if mine is None or theirs is None:
             raise CadError(f"{name}.{key}: no position along {_AXES[index]}")
+        # An oblique hole's axis keeps one position along a model axis only
+        # when it is square to that axis.
+        for hole in (name, reference):
+            if hole in shape.oblique and abs(shape.oblique[hole][index]) > _ROUNDING:
+                raise CadError(
+                    f"{name}.{key}: {hole}'s oblique axis is not square to "
+                    f"{_AXES[index]}, so it has no one position along it"
+                )
         offset = mine - theirs
         signed = (nominal is not None and nominal < 0) or (
             band is not None and band[0] < 0
@@ -759,6 +1006,62 @@ def _inside(name: str, feature: dict, values: dict, shape: _Shape) -> None:
                 raise CadError(f"{name}: its blind end breaks out of {outside}'s flats")
 
 
+# What `_inside`, `_exit` and `_into` judge along a hole's own axis, none of
+# which an oblique hole has: the plan lists such a hole to bind it unchecked.
+_ALONG_AXIS = (
+    "its sides against the envelope at its diameter, where it leaves the "
+    "material, its far end (the part's end for a through hole; a blind end "
+    "with its drill point), a part-way thread's length within it, and its "
+    "walls to the turned outsides and hex flats around it"
+)
+
+
+def _unchecked_oblique(parameters: dict, shape: _Shape) -> None:
+    """Every hole on an oblique axis is listed in the plan's
+    `unchecked_oblique_holes`, and every listed name is one."""
+    listed = parameters.get("unchecked_oblique_holes", [])
+    if (
+        not isinstance(listed, list)
+        or not all(isinstance(item, str) for item in listed)
+        or len(set(listed)) != len(listed)
+    ):
+        raise CadError(
+            "process.unchecked_oblique_holes: expected a list of unique names"
+        )
+    for name, vector in shape.oblique.items():
+        if name not in listed:
+            axis = ", ".join(f"{item:.4g}" for item in vector)
+            raise CadError(
+                f"{name}: its axis [{axis}] lies along no model axis, so "
+                f"{_ALONG_AXIS} are not checked; list it in "
+                "parameters.unchecked_oblique_holes to bind it with only its "
+                "entry point checked"
+            )
+    for name in listed:
+        if name not in shape.oblique:
+            raise CadError(
+                f"process.unchecked_oblique_holes: {name!r} is not a hole on an "
+                "oblique axis"
+            )
+
+
+def _oblique(name: str, values: dict, shape: _Shape) -> None:
+    """A hole on an oblique axis: its entry point lies in the envelope (the
+    one check that needs no axis), and its axis binds as the angle it makes
+    with each model axis, 0° to 90°."""
+    at = shape.positions[name]
+    for index, axis in enumerate(_AXES):
+        if not (
+            shape.low[index] - _TOLERANCE <= at[index] <= shape.high[index] + _TOLERANCE
+        ):
+            raise CadError(f"{name}: its entry lies outside the part along {axis}")
+    vector = shape.oblique[name]
+    for index, axis in enumerate(_AXES):
+        across = math.hypot(*(vector[i] for i in range(3) if i != index))
+        angle = math.degrees(math.atan2(across, abs(vector[index])))
+        _bind(values, f"{name}_angle_to_{axis}_deg", angle)
+
+
 def _corners(name: str, feature: dict) -> list[list[float]]:
     """A feature's `corners`, model points on the part's outside (a scalar
     `corners` is an ordinary field and binds as one)."""
@@ -789,11 +1092,91 @@ def _bound_corners(corners: list[tuple[str, list[float]]], shape: _Shape) -> Non
                 )
 
 
+def _size(features: dict, key: str, entry: object) -> float:
+    """The size in mm a `<feature>.<field>` names, listed or not: a positive
+    band's high end (the bar must reach it to be turned down to it) or a
+    positive number."""
+    name, dot, field = entry.partition(".") if isinstance(entry, str) else ("", "", "")
+    if not dot or name not in features or field not in features[name]:
+        raise CadError(f"process.{key}: {entry!r} names no declared feature's field")
+    if _not_a_length(field):
+        raise CadError(f"process.{key}: {entry} is not a length")
+    value = features[name][field]
+    where = f"{name}.{field}"
+    if isinstance(value, list):
+        if len(value) != 2:
+            raise CadError(f"{where}: expected a two-number band")
+        low, high = (_positive(item, where) for item in value)
+        if low > high:
+            raise CadError(f"{where}: reversed band")
+        return high
+    return _positive(value, where)
+
+
+def _groups(
+    raw: dict, values: dict, parameters: dict, features: dict
+) -> list[StockAxis] | None:
+    """A built-up part's blanks, from the plan's `blank_groups`: each one
+    round bar its pieces are cut from end to end, sized by
+    `<g>_blank_dia_fields` (the largest) and `<g>_blank_length_fields`
+    (summed, a piece listed once per copy, plus `<g>_piece_allowance_in`
+    each), and declared as `<g>_blank_dia_in` and `<g>_blank_length_in`.
+    None for a part cut from one blank, whose stock is the envelope."""
+    if "blank_groups" not in parameters:
+        return None
+    if raw.get("construction") != "built_up_permitted":
+        raise CadError(
+            "process.blank_groups: the manifest's construction is not "
+            "built_up_permitted; a one-piece part is cut from one blank"
+        )
+    groups = _blank_group_names(parameters)
+    stray = [f"blank_{axis}_in" for axis in _AXES if f"blank_{axis}_in" in parameters]
+    if stray:
+        raise CadError(
+            f"process.blank_groups: a built-up part's blanks are its groups; drop "
+            f"{', '.join(stray)}"
+        )
+    blanks = []
+    for group in groups:
+        sizes = {}
+        for role in ("dia", "length"):
+            key = f"{group}_blank_{role}_fields"
+            entries = parameters.get(key)
+            if not isinstance(entries, list) or not entries:
+                raise CadError(
+                    f"process.{key}: expected a nonempty list of <feature>.<field> "
+                    "names"
+                )
+            sizes[role] = [_size(features, key, entry) for entry in entries]
+        key = f"{group}_piece_allowance_in"
+        allowance = _number(parameters.get(key), f"process.{key}") * 25.4
+        if allowance < 0:
+            raise CadError(f"process.{key}: expected a length, 0 or more")
+        # One allowance (facing, the parting kerf) per piece cut off the bar.
+        required = {
+            "dia": max(sizes["dia"]),
+            "length": sum(sizes["length"]) + len(sizes["length"]) * allowance,
+        }
+        for role, size in required.items():
+            _bind_mm(values, f"{group}_envelope_{role}", size)
+            key = f"{group}_blank_{role}_in"
+            if key in parameters:
+                _bind(
+                    values,
+                    f"{group}_blank_{role}_mm",
+                    _positive(parameters[key], f"process.{key}") * 25.4,
+                )
+            blanks.append(StockAxis(f"{group} {role}", key, size))
+    return blanks
+
+
 def load_drilled_block(path: Path, parameters: dict, part: str) -> CadData:
     """Bind every feature's bands and positions, the envelope and, from the
-    plan's `blank_<axis>_in`, the blank it is cut from."""
+    plan's `blank_<axis>_in` (or a built-up part's `blank_groups`), the
+    blanks it is cut from."""
     raw, values, features = _read_manifest(path, part, "drilled_block")
     _model_frame(raw)
+    frames = raw.get("frames")
     if not features:
         raise CadError("cad.features: expected the part's features")
     material = raw.get("material")
@@ -806,13 +1189,14 @@ def load_drilled_block(path: Path, parameters: dict, part: str) -> CadData:
     _edge_breaks(raw, values)
     shape = _Shape()
     corners: list[tuple[str, list[float]]] = []
+    in_model: dict[str, dict] = {}
     for name, feature in features.items():
         if not isinstance(feature, dict):
             raise CadError(f"cad.features.{name}: expected a table")
         kind = feature.get("kind")
         if not isinstance(kind, str) or not kind:
             raise CadError(f"{name}.kind: expected a kind")
-        _model_feature(name, feature)
+        feature = in_model[name] = _in_model(name, feature, frames)
         _bands(name, feature, values)
         if kind == "face":
             _face(name, feature, shape)
@@ -835,6 +1219,8 @@ def load_drilled_block(path: Path, parameters: dict, part: str) -> CadData:
                 if isinstance(feature.get("plane"), dict):
                     _face(name, feature, shape, bounds=False)
         corners += [(name, point) for point in _corners(name, feature)]
+    features = in_model
+    _unchecked_oblique(parameters, shape)
     _bound_corners(corners, shape)
     for index, axis in enumerate(_AXES):
         low, high = shape.low[index], shape.high[index]
@@ -848,14 +1234,21 @@ def load_drilled_block(path: Path, parameters: dict, part: str) -> CadData:
     # Every `into` names another hole before any end or crossing is judged:
     # a chain of holes reads its target's end.
     for name, (_index, _sign, run) in shape.holes.items():
+        if run != "thru" and run[0] == "into" and run[1] in shape.oblique:
+            raise CadError(
+                f"{name}.into: {run[1]} runs on an oblique axis; into needs both "
+                "holes along model axes"
+            )
         if run != "thru" and run[0] == "into" and run[1] not in shape.holes:
             raise CadError(f"{name}.into: expected another hole, not {run[1]!r}")
     for name, feature in features.items():
-        if feature["kind"] in _HOLES:
+        if feature["kind"] in _HOLES and name not in shape.oblique:
             _exit(name, feature, values, shape)
     for name, feature in features.items():
         _located(name, feature, features, shape)
-        if feature["kind"] in _HOLES:
+        if name in shape.oblique:
+            _oblique(name, values, shape)
+        elif feature["kind"] in _HOLES:
             if "into" in feature:
                 _into(name, feature, values, shape)
             _inside(name, feature, values, shape)
@@ -866,6 +1259,9 @@ def load_drilled_block(path: Path, parameters: dict, part: str) -> CadData:
             _bind(values, f"{name}_{axis}_mm", coordinate)
             _bind_mm(values, f"{name}_{axis}_from_min", coordinate - shape.low[index])
             _bind_mm(values, f"{name}_{axis}_from_max", shape.high[index] - coordinate)
+    blanks = _groups(raw, values, parameters, features)
+    if blanks is not None:
+        return CadData(values, StockRequirement("in", tuple(blanks)), path.resolve())
     envelope = []
     for index, axis in enumerate(_AXES):
         key = f"blank_{axis}_in"

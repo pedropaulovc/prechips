@@ -67,9 +67,11 @@ from .cad import (
     StockRequirement,
     _all_or_none,
     _band,
+    _blank_group_names,
     _edge_breaks,
     _mid,
     _model_frame,
+    _not_a_length,
     _number,
     _positive,
     _read_manifest,
@@ -84,8 +86,6 @@ _NAME = re.compile(r"[a-z][a-z0-9_]*")
 _SKIP = {"kind", "frame", "requirements", "cite", "faces", "precision", "plane"}
 _TOLERANCE = 1e-6
 _INF = float("inf")
-# Requirements that are not a length a blank must cover.
-_NOT_LENGTHS = {"finish_ra", "plane", "thru", "angle"}
 # Printed properties: true, never false. ``thru`` binds nothing (a through
 # hole's depth is the part's); every other flag binds ``F_R`` true.
 _FLAGS = {"thru", "flat_bottom"}
@@ -372,18 +372,7 @@ def _groups(parameters: dict, features: dict) -> tuple[list[str], dict[str, str]
     """The plan's blank groups and the group each grouped feature is cut in."""
     if "blank_groups" not in parameters:
         return [], {}
-    groups = parameters["blank_groups"]
-    if (
-        not isinstance(groups, list)
-        or not groups
-        or not all(
-            isinstance(group, str) and _NAME.fullmatch(group) for group in groups
-        )
-        or len(set(groups)) != len(groups)
-    ):
-        raise CadError(
-            "process.blank_groups: expected a nonempty list of unique snake_case names"
-        )
+    groups = _blank_group_names(parameters)
     owner: dict[str, str] = {}
     for group in groups:
         key = f"{group}_blank_features"
@@ -413,7 +402,8 @@ def _groups(parameters: dict, features: dict) -> tuple[list[str], dict[str, str]
 def _size_field(
     features: dict, owner: dict, group: str, key: str, entry: object
 ) -> float:
-    """The size in mm a `<feature>.<field>` names: a band's high end or a number."""
+    """The size in mm a `<feature>.<field>` names: a positive band's high end
+    or a number."""
     name, dot, field = entry.partition(".") if isinstance(entry, str) else ("", "", "")
     if not dot or name not in features:
         raise CadError(f"process.{key}: {entry!r} names no declared feature's field")
@@ -422,10 +412,12 @@ def _size_field(
     feature = features[name]
     if field not in feature.get("requirements", []) or field not in feature:
         raise CadError(f"process.{key}: {entry} is not a requirement {name} lists")
-    if field in _NOT_LENGTHS or field.endswith(("_deg", "_angle")):
+    if _not_a_length(field):
         raise CadError(f"process.{key}: {entry} is not a length")
     if isinstance(feature[field], list):
-        return _positive(_band(feature, field, name)[1], f"{name}.{field}")
+        low, high = _band(feature, field, name)
+        _positive(low, f"{name}.{field}")
+        return _positive(high, f"{name}.{field}")
     return _positive(feature[field], f"{name}.{field}")
 
 
