@@ -1276,6 +1276,7 @@ def test_blank_group_sizes_read_unlisted_bands_and_bind_the_declared_bar(tmp_pat
     [
         ('"angle" = 12.0', "angle", "pad.angle is not a length"),
         ('"taper_angle_nominal" = 3.0', "taper_angle_nominal", "is not a length"),
+        ('"angle_max" = 3.0', "angle_max", "is not a length"),
         ('"socket" = [-1.0, 17.5]', "socket", "pad.socket: expected a positive number"),
     ],
 )
@@ -1373,6 +1374,9 @@ _NORMAL_PLANES = (
         '["features"."cap"]\n"kind" = "face"\n"frame" = "model"\n'
         '"requirements" = []\n"plane" = { "frame" = "model", '
         '"normal" = [0.0, -0.9999999, 0.0], "value" = -94.742 }\n\n'
+        '["features"."ledge"]\n"kind" = "face"\n"frame" = "cross_axis"\n'
+        '"requirements" = []\n"plane" = { "frame" = "cross_axis", '
+        '"normal" = [0.0, 1.0, 0.0], "value" = 10.0 }\n\n'
         '["features"."tilt_face"]'
     ),
 )
@@ -1395,17 +1399,32 @@ def test_a_normal_plane_along_a_model_axis_is_that_axis_plane(tmp_path):
     # A named frame's normal plane, and a negative model normal off zero.
     assert values["top_y_mm"] == pytest.approx(94.742)
     assert values["cap_y_mm"] == pytest.approx(94.742)
+    assert values["ledge_y_mm"] == pytest.approx(91.1276)
     assert values["tilt_face_length_mm"] == pytest.approx(42.011)
     assert "tilt_face_x_mm" not in values
 
 
-def test_a_plane_with_both_an_axis_and_a_normal_is_refused(tmp_path):
-    path = _inclined_post(
-        tmp_path,
-        '"axis" = "z", "value" = -21.0055 }',
-        '"axis" = "z", "normal" = [0.0, 0.0, 1.0], "value" = -21.0055 }',
-    )
-    with pytest.raises(CadError, match="tilt_face.plane: expected exactly one of"):
+@pytest.mark.parametrize(
+    ("old", "new", "name"),
+    [
+        (
+            '"axis" = "z", "value" = -21.0055 }',
+            '"axis" = "z", "normal" = [0.0, 0.0, 1.0], "value" = -21.0055 }',
+            "tilt_face",
+        ),
+        (
+            '"frame" = "model", "axis" = "y", "value" = 0.0 }',
+            (
+                '"frame" = "model", "axis" = "y", "normal" = [0.0, 1.0, 0.0], '
+                '"value" = 0.0 }'
+            ),
+            "foot",
+        ),
+    ],
+)
+def test_a_plane_with_both_an_axis_and_a_normal_is_refused(tmp_path, old, new, name):
+    path = _inclined_post(tmp_path, old, new)
+    with pytest.raises(CadError, match=f"{name}.plane: expected exactly one of"):
         load_drilled_block(path, _UNCHECKED, "inclined-post")
 
 

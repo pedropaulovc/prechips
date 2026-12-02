@@ -221,7 +221,10 @@ def _plane_in_model(name: str, plane: dict, frames: object) -> dict:
         along = _AXES.index(plane["axis"])
         local = [float(i == along) for i in range(3)]
     else:
-        local, _index, _sign = _direction(plane["normal"], f"{name}.plane.normal")
+        # Snapped only once turned into the model frame.
+        local = _point(plane["normal"], f"{name}.plane.normal")
+        if abs(math.hypot(*local) - 1) > _ROUNDING:
+            raise CadError(f"{name}.plane.normal: expected a unit vector")
     normal, _index, _sign = _direction(_turn(axes, local), f"{name}.plane")
     moved = {
         key: item
@@ -1092,8 +1095,11 @@ def _groups(
     raw: dict, values: dict, parameters: dict, features: dict
 ) -> list[StockAxis] | None:
     """A built-up part's blanks, from the plan's `blank_groups`: each one
-    round bar its pieces are cut from end to end. None for a part cut from one
-    blank, whose stock is the envelope."""
+    round bar its pieces are cut from end to end, sized by
+    `<g>_blank_dia_fields` (the largest) and `<g>_blank_length_fields`
+    (summed, a piece listed once per copy, plus `<g>_piece_allowance_in`
+    each), and declared as `<g>_blank_dia_in` and `<g>_blank_length_in`.
+    None for a part cut from one blank, whose stock is the envelope."""
     if "blank_groups" not in parameters:
         return None
     if raw.get("construction") != "built_up_permitted":
