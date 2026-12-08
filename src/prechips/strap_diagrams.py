@@ -40,6 +40,7 @@ _TITLES = {
 }
 _CLAMP = 16.0  # schematic edge-clamp body, px
 _SAMPLE = 2.0  # outline sampling step along the arcs, mm
+_TAPE_PEEK = 8.0  # schematic tape showing past the bonded blank's right end, px
 
 
 def _outline(values: dict) -> dict:
@@ -264,7 +265,12 @@ def _outline_plan(
         )
     notches = [values["fence_notch_left_x_mm"], values["fence_notch_right_x_mm"]]
     bottom = _fixture(groups, plan, [], notches, parameters)
-    _blank_plan(groups, plan, ("bond", "part-arriving"))
+    # The blank lies on its tape, which shows only where the plate's strips
+    # run on past its right end; the blank itself is drawn as material, its
+    # long edge on the fence face and its end on the end stop.
+    box = (plan.px(0), plan.y0, plan.length * plan.scale, plan.front - plan.y0)
+    groups["bond"].append(_rect(box[0], box[1], box[2] + _TAPE_PEEK, box[3]))
+    _blank_plan(groups, plan, ("part-rest", "part-arriving"))
     # The outline cutter on its first pass: the fence sliver inside the right
     # notch, along +X just in front of the fence face.
     cut = _param(parameters, "outline_cutter_dia_mm") / 2 * plan.scale
@@ -293,18 +299,19 @@ def _outline_plan(
         _el("circle", cx=x, cy=y, r=flange, **{"class": "part-rest"})
     )
     tip = (notch_start + notch_end) / 2
-    # The tape shows between the slot and the blank's front edge: midway
-    # across that strip, over the bottom arc 0.6 of the way out to its end.
+    # The leader lands on the blank between the slot and its front edge:
+    # midway across that strip, over the bottom arc 0.6 of the way out to its
+    # end.
     reach = -0.6 * outline["foot"][0]
     wall = outline["bottom_radius"] + _cad(values, "slot_reach_mm")
-    tape_x, slot = plan.model(
+    blank_x, slot = plan.model(
         outline, (reach, outline["centre_y"] - math.sqrt(wall**2 - reach**2))
     )
     items = [
         (
-            tape_x,
+            blank_x,
             (slot + plan.front) / 2,
-            ["tape under the whole blank,", "no edge clamps"],
+            ["blank on tape, long edge", "on the fence; no edge clamps"],
         ),
         (x, y, ["screw and washer", "at the hub hole"]),
         (
