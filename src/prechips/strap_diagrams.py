@@ -167,9 +167,13 @@ def _fixture(
     _datum_label(groups, right, back - _JAW - 6, "Y0: fence face", "end")
     groups["datum"].append(_line(plan.px(0), plan.y0, plan.px(0), plan.front))
     _datum_label(groups, plan.px(0) + 4, back - _JAW - 6, "X0: end stop", "start")
-    # The end stop is a block on the plate, not a clamp.
-    groups["fixture-support"].append(
-        _rect(plan.px(0) - _CLAMP, plan.y0, _CLAMP, _CLAMP)
+    # The end stop stands on the plate at the blank's left end, from the
+    # plate's left end (or a block's width, on a plate that starts at X0) to
+    # the stop face, across the blank's whole end: part of the fixture, like
+    # the fence.
+    stop = left if left < plan.px(0) else plan.px(0) - _CLAMP
+    groups["fixture-plate"].append(
+        _rect(stop, plan.y0, plan.px(0) - stop, plan.front - plan.y0)
     )
     for station in clamps:
         groups["clamp"].append(
