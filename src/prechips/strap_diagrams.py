@@ -40,7 +40,9 @@ _TITLES = {
 }
 _CLAMP = 16.0  # schematic edge-clamp body, px
 _SAMPLE = 2.0  # outline sampling step along the arcs, mm
-_TAPE_PEEK = 8.0  # schematic tape showing past the bonded blank's right end, px
+_TAPE_PEEK = (
+    20.0  # schematic tape showing past the bonded blank's right end and front edge, px
+)
 
 
 def _outline(values: dict) -> dict:
@@ -203,16 +205,13 @@ def _blank_plan(
 
 
 def _tape_peek(plan: _Plan, box: tuple[float, float, float, float]) -> Element:
-    """The bonded blank's tape: the blank's box run on past its right end by
-    up to ``_TAPE_PEEK`` px, or past its front edge when the plate ends with
-    the blank; clamped to the plate either way."""
+    """The bonded blank's tape: the blank's box run on past its right end and
+    its front edge by up to ``_TAPE_PEEK`` px each, clamped to the plate."""
     x, y, width, height = box
-    right = min(_TAPE_PEEK, plan.px(plan.plate[1]) - (x + width))
-    if right > 0:
-        return _rect(x, y, width + right, height)
     plate_front = plan.y0 + (plan.plate_width - plan.fence) * plan.scale
+    right = max(min(_TAPE_PEEK, plan.px(plan.plate[1]) - (x + width)), 0.0)
     front = max(min(_TAPE_PEEK, plate_front - (y + height)), 0.0)
-    return _rect(x, y, width, height + front)
+    return _rect(x, y, width + right, height + front)
 
 
 def _hub(plan: _Plan, values: dict) -> tuple[Point, float]:
@@ -282,10 +281,10 @@ def _outline_plan(
         )
     notches = [values["fence_notch_left_x_mm"], values["fence_notch_right_x_mm"]]
     bottom = _fixture(groups, plan, [], notches, parameters)
-    # The blank lies on its tape, which shows only where the plate's strips
-    # run on past it (its right end, else its front edge, never off the
-    # plate); the blank is drawn as the waste the outline leaves round the
-    # strap, its long edge on the fence face and its end on the end stop.
+    # The blank lies on its tape, which shows where the plate's strips run on
+    # past its right end and its front edge (never off the plate); the blank
+    # is drawn as the waste the outline leaves round the strap, its long edge
+    # on the fence face and its end on the end stop.
     box = _blank_plan(groups, plan, ("part-waste", "part-arriving"))
     groups["bond"].append(_tape_peek(plan, box))
     # The outline cutter on its first pass: the fence sliver inside the right
