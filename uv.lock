@@ -40,7 +40,7 @@ wheels = [
 
 [[package]]
 name = "prechips"
-version = "0.11.84"
+version = "0.11.85"
 source = { editable = "." }
 
 [package.dev-dependencies]
