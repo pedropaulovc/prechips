@@ -82,13 +82,14 @@ _DEFS = f"""<defs xmlns="{SVG_NS}">
   <pattern id="prechips-support" width="4" height="4" patternUnits="userSpaceOnUse">
     <circle cx="2" cy="2" r="1.1" fill="#2f6b3a"/>
   </pattern>
-  <pattern id="prechips-rod" width="4" height="4" patternUnits="userSpaceOnUse">
+  <pattern id="prechips-rod" width="4" height="4" patternUnits="userSpaceOnUse"
+      patternTransform="rotate(45)">
     <rect width="4" height="4" fill="#f3efe2"/>
-    <rect width="4" height="2" fill="#555"/>
+    <rect width="2" height="4" fill="#333"/>
   </pattern>
   <pattern id="prechips-table" width="8" height="8" patternUnits="userSpaceOnUse">
     <rect width="8" height="8" fill="#f1f2f3"/>
-    <path d="M0 0.5H8M0.5 0V8" stroke="#b8bcc1" stroke-width="0.6"/>
+    <path d="M0 0.5H8M0.5 0V8" stroke="#9a9fa6" stroke-width="0.8"/>
   </pattern>
 </defs>"""
 
@@ -119,11 +120,12 @@ ROLES: dict[str, dict[str, str]] = {
         "stroke-width": "1.2",
         "stroke-dasharray": "2 2",
     },
-    # Long, heavier dashes than a hidden edge's.
+    # Long dashes as wide as a kept outline (which hides them where the two
+    # share an edge): heavier than a hidden edge's.
     "part-arriving": {
         "fill": "none",
         "stroke": "#444",
-        "stroke-width": "2",
+        "stroke-width": "1.6",
         "stroke-dasharray": "10 4",
     },
     "part-kept": {"fill": "#d7e1ec", "stroke": "#111", "stroke-width": "1.6"},
@@ -151,8 +153,9 @@ ROLES: dict[str, dict[str, str]] = {
         "stroke-dasharray": "1.5 2",
     },
     "clamp": {"fill": "#6b7178", "stroke": "#111", "stroke-width": "1.2"},
-    # A round locator (the work stop's rod): bold dark bands, solid outline,
-    # unlike the vise's thin lines, a support's dots or any plain fill.
+    # A round locator (the work stop's rod): bold dark diagonal bands, solid
+    # outline, unlike a section's thin hatch, the vise's thin lines, a
+    # support's dots or any plain fill; its centre line shows between them.
     "stop-rod": {"fill": "url(#prechips-rod)", "stroke": "#111", "stroke-width": "1.4"},
     "cutter": {"fill": "#e0a800", "stroke": "#111", "stroke-width": "1.6"},
     "centre-line": {
@@ -161,11 +164,12 @@ ROLES: dict[str, dict[str, str]] = {
         "stroke-width": "0.9",
         "stroke-dasharray": "16 3 3 3",
     },
-    # Twice a datum's width and lighter: the two read apart in greyscale.
+    # Light orange, a datum dark red: about 64% and 31% grey, apart in
+    # greyscale.
     "active-face": {
         "fill": "none",
-        "stroke": "#e07000",
-        "stroke-width": "4.8",
+        "stroke": "#f0961e",
+        "stroke-width": "3",
         "stroke-linecap": "round",
     },
     "datum": {"fill": "#b22", "stroke": "#b22", "stroke-width": "2.4"},
