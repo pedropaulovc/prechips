@@ -82,12 +82,25 @@ _DEFS = f"""<defs xmlns="{SVG_NS}">
   <pattern id="prechips-support" width="4" height="4" patternUnits="userSpaceOnUse">
     <circle cx="2" cy="2" r="1.1" fill="#2f6b3a"/>
   </pattern>
+  <pattern id="prechips-rod" width="4" height="4" patternUnits="userSpaceOnUse">
+    <rect width="4" height="4" fill="#f3efe2"/>
+    <rect width="4" height="2" fill="#555"/>
+  </pattern>
+  <pattern id="prechips-table" width="8" height="8" patternUnits="userSpaceOnUse">
+    <rect width="8" height="8" fill="#f1f2f3"/>
+    <path d="M0 0.5H8M0.5 0V8" stroke="#b8bcc1" stroke-width="0.6"/>
+  </pattern>
 </defs>"""
 
 # Role styles as SVG presentation attributes, in drawing order (jig shell).
 ROLES: dict[str, dict[str, str]] = {
     "paper": {"fill": "#fff"},
-    "fixture-table": {"fill": "#f1f2f3", "stroke": "#7a7f86", "stroke-width": "1"},
+    # A light square grid: told from the plain pale part fills in greyscale.
+    "fixture-table": {
+        "fill": "url(#prechips-table)",
+        "stroke": "#7a7f86",
+        "stroke-width": "1",
+    },
     "fixture-vise": {
         "fill": "url(#prechips-vise)",
         "stroke": "#555",
@@ -106,11 +119,12 @@ ROLES: dict[str, dict[str, str]] = {
         "stroke-width": "1.2",
         "stroke-dasharray": "2 2",
     },
+    # Long, heavier dashes than a hidden edge's.
     "part-arriving": {
         "fill": "none",
         "stroke": "#444",
-        "stroke-width": "1.3",
-        "stroke-dasharray": "8 4",
+        "stroke-width": "2",
+        "stroke-dasharray": "10 4",
     },
     "part-kept": {"fill": "#d7e1ec", "stroke": "#111", "stroke-width": "1.6"},
     "section": {"fill": "url(#prechips-sec)", "stroke": "#111", "stroke-width": "1.5"},
@@ -137,9 +151,9 @@ ROLES: dict[str, dict[str, str]] = {
         "stroke-dasharray": "1.5 2",
     },
     "clamp": {"fill": "#6b7178", "stroke": "#111", "stroke-width": "1.2"},
-    # A round locator (the work stop's rod): a plain light bar, solid outline,
-    # lighter than the jaws and unpatterned, unlike a support.
-    "stop-rod": {"fill": "#f3efe2", "stroke": "#111", "stroke-width": "1.4"},
+    # A round locator (the work stop's rod): bold dark bands, solid outline,
+    # unlike the vise's thin lines, a support's dots or any plain fill.
+    "stop-rod": {"fill": "url(#prechips-rod)", "stroke": "#111", "stroke-width": "1.4"},
     "cutter": {"fill": "#e0a800", "stroke": "#111", "stroke-width": "1.6"},
     "centre-line": {
         "fill": "none",
@@ -147,10 +161,11 @@ ROLES: dict[str, dict[str, str]] = {
         "stroke-width": "0.9",
         "stroke-dasharray": "16 3 3 3",
     },
+    # Twice a datum's width and lighter: the two read apart in greyscale.
     "active-face": {
         "fill": "none",
         "stroke": "#e07000",
-        "stroke-width": "3",
+        "stroke-width": "4.8",
         "stroke-linecap": "round",
     },
     "datum": {"fill": "#b22", "stroke": "#b22", "stroke-width": "2.4"},
@@ -197,7 +212,7 @@ LEGEND = (
     ("fixture-plate", "fixture plate, fence"),
     ("bond", "tape, bond"),
     ("coating", "enamel, paint, coating"),
-    ("fixture-support", "1-2-3, parallel, jack, stop"),
+    ("fixture-support", "1-2-3, parallel, jack"),
     ("clamp", "vise jaw, work holder"),
     ("stop-rod", "work stop rod"),
     ("cutter", "tool, T-handle, edge finder"),
