@@ -192,10 +192,27 @@ def _jaws(plan: _Plan, parameters: dict) -> tuple[float, float]:
     return max(middle - half, left - 30), min(middle + half, right + 30)
 
 
-def _blank_plan(groups: Groups, plan: _Plan, roles: tuple[str, ...]) -> None:
+def _blank_plan(
+    groups: Groups, plan: _Plan, roles: tuple[str, ...]
+) -> tuple[float, float, float, float]:
+    """Draw the blank's plan box (x, y, width, height) in each role; return it."""
     box = (plan.px(0), plan.y0, plan.length * plan.scale, plan.front - plan.y0)
     for role in roles:
         groups[role].append(_rect(*box))
+    return box
+
+
+def _tape_peek(plan: _Plan, box: tuple[float, float, float, float]) -> Element:
+    """The bonded blank's tape: the blank's box run on past its right end by
+    up to ``_TAPE_PEEK`` px, or past its front edge when the plate ends with
+    the blank; clamped to the plate either way."""
+    x, y, width, height = box
+    right = min(_TAPE_PEEK, plan.px(plan.plate[1]) - (x + width))
+    if right > 0:
+        return _rect(x, y, width + right, height)
+    plate_front = plan.y0 + (plan.plate_width - plan.fence) * plan.scale
+    front = max(min(_TAPE_PEEK, plate_front - (y + height)), 0.0)
+    return _rect(x, y, width, height + front)
 
 
 def _hub(plan: _Plan, values: dict) -> tuple[Point, float]:
@@ -266,11 +283,11 @@ def _outline_plan(
     notches = [values["fence_notch_left_x_mm"], values["fence_notch_right_x_mm"]]
     bottom = _fixture(groups, plan, [], notches, parameters)
     # The blank lies on its tape, which shows only where the plate's strips
-    # run on past its right end; the blank itself is drawn as material, its
-    # long edge on the fence face and its end on the end stop.
-    box = (plan.px(0), plan.y0, plan.length * plan.scale, plan.front - plan.y0)
-    groups["bond"].append(_rect(box[0], box[1], box[2] + _TAPE_PEEK, box[3]))
-    _blank_plan(groups, plan, ("part-rest", "part-arriving"))
+    # run on past it (its right end, else its front edge, never off the
+    # plate); the blank is drawn as the waste the outline leaves round the
+    # strap, its long edge on the fence face and its end on the end stop.
+    box = _blank_plan(groups, plan, ("part-waste", "part-arriving"))
+    groups["bond"].append(_tape_peek(plan, box))
     # The outline cutter on its first pass: the fence sliver inside the right
     # notch, along +X just in front of the fence face.
     cut = _param(parameters, "outline_cutter_dia_mm") / 2 * plan.scale

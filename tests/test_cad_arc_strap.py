@@ -230,3 +230,25 @@ def test_strap_pictures_land_leaders_on_features_and_key_roles_truthfully():
     ]
     corner = max(points)
     assert any((float(x), float(y)) == pytest.approx(corner, abs=0.06) for x, y in dots)
+
+
+@pytest.mark.parametrize("plate_end_past_blank_mm", [0.0, 1.0, 50.0])
+def test_bonded_blank_tape_stays_on_the_plate_and_shows(plate_end_past_blank_mm):
+    from prechips.strap_diagrams import _blank_plan, _Plan, _tape_peek
+
+    values = _values()
+    values["plate_x_mm"] = [
+        values["plate_x_mm"][0],
+        values["blank_length_mm"] + plate_end_past_blank_mm,
+    ]
+    plan = _Plan(values, PARAMETERS)
+    box = _blank_plan({"part-waste": []}, plan, ("part-waste",))
+    _, tape, _ = _tape_peek(plan, box)
+    x, y = float(tape["x"]), float(tape["y"])
+    right = x + float(tape["width"])
+    front = y + float(tape["height"])
+    plate_front = plan.y0 + (plan.plate_width - plan.fence) * plan.scale
+    assert right <= plan.px(plan.plate[1]) + 0.01
+    assert front <= plate_front + 0.01
+    # Some tape shows beyond the blank, past its right end or its front edge.
+    assert right > box[0] + box[2] or front > box[1] + box[3]
