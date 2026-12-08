@@ -14,6 +14,7 @@ screw, clamps and supports are schematic symbols.
 from __future__ import annotations
 
 import math
+from typing import NamedTuple
 from xml.etree import ElementTree
 
 from prechips.cad import CadError, _shorthand
@@ -53,6 +54,8 @@ _SUPPORTS = {"jack": "jack", "jack_screw": "jack screw", "stand": "stand"}
 _X0_LABEL = "X0: end stop"
 _Y0_LABEL = "Y0: fence face"
 _TITLE_CLEAR = 34.0  # the highest a label's text may rise, below the title, px
+_BACK = 96.0  # the fence's back edge below the title and the back labels, px
+_KNEE = 18.0  # the supports' leader knee above the jaws, px
 _SAMPLE = 2.0  # outline sampling step along the arcs, mm
 _TAPE_PEEK = (
     20.0  # schematic tape showing past the bonded blank's right end and front edge, px
@@ -126,10 +129,10 @@ class _Plan:
         # The fence's front face (Y0), below the title and the back labels,
         # and below the supports' label row when the setup declares any: as
         # deep as that label's leader rises (see _support_label).
-        self.y0 = 96 + self.fence * self.scale
-        label = _support_label(self)
-        if label is not None:
-            self.y0 += label[3]
+        self.y0 = _BACK + self.fence * self.scale
+        self.support_label = _support_label(self)
+        if self.support_label is not None:
+            self.y0 += self.support_label.drop
         self.hub_x = _param(parameters, "hub_x_mm")
         self.hub_y = _param(parameters, "hub_y_mm")
         stations = values.get("clamp_x_mm")
@@ -183,7 +186,11 @@ def _fixture(
             _rect(plan.px(start), back, (end - start) * plan.scale, plan.y0 - back)
         )
     groups["datum"].append(_line(left, plan.y0, right, plan.y0))
-    _datum_label(groups, right, back - _JAW - 6, _Y0_LABEL, "end")
+    # Y0 names the fence face along its whole length: its label ends at the
+    # plate's right end unless the supports' leader needs that place.
+    label = plan.support_label
+    y0_end = right if label is None else label.y0_end
+    _datum_label(groups, y0_end, back - _JAW - 6, _Y0_LABEL, "end")
     groups["datum"].append(_line(plan.px(0), plan.y0, plan.px(0), plan.front))
     _datum_label(groups, plan.px(0) + 4, back - _JAW - 6, _X0_LABEL, "start")
     # The end stop stands on the plate at the blank's left end, from the
@@ -209,16 +216,24 @@ def _fixture(
     return base
 
 
-def _support_label(plan: _Plan) -> tuple[float, float, str, float] | None:
-    """The declared supports' one label: its leader's page x, the leader
-    end's height below the heads' centre, its text, and how far the plan must
-    move down for it to clear the title; None when the setup declares no
-    supports.
+class _SupportLabel(NamedTuple):
+    """Where the declared supports' one label goes (see _support_label)."""
+
+    x: float  # the leader's page x
+    dy: float  # the leader end's height below the heads' centre
+    text: str
+    drop: float  # how far the plan moves down for the label to clear the title
+    y0_end: float  # where the Y0 datum label ends, page x
+
+
+def _support_label(plan: _Plan) -> _SupportLabel | None:
+    """The declared supports' one label; None when the setup declares none.
 
     The leader rises from a support's head, its top or else either side, to
     the label row above the datum labels: the first, left to right, that
-    misses both datum labels and the X0 line. A plate whose every head is
-    hemmed in by them is refused.
+    misses both datum labels and the X0 line. When every head is hemmed in,
+    the Y0 label, which may stand anywhere along the fence, moves left of
+    the heads under it; a plate whose heads are still hemmed in is refused.
     """
     supports = declared_supports()
     if not supports:
@@ -232,41 +247,50 @@ def _support_label(plan: _Plan) -> tuple[float, float, str, float] | None:
     # The datum labels' spans, bold: a tenth wider than plain text, and the
     # X0 line the end stop's leader would otherwise run down.
     x0, right = plan.px(0), plan.px(plan.plate[1])
-    taken = [
-        (x0 + 4, x0 + 4 + len(_X0_LABEL) * CHAR * 1.1),
-        (right - len(_Y0_LABEL) * CHAR * 1.1, right),
-        (x0, x0),
-    ]
+    x0_label = (x0 + 4, x0 + 4 + len(_X0_LABEL) * CHAR * 1.1)
+    y0_width = len(_Y0_LABEL) * CHAR * 1.1
+    stations = sorted(plan.px(station) for _, station, _ in supports)
     heads = ((0.0, -_SUPPORT), (-_SUPPORT, 0.0), (_SUPPORT, 0.0))
-    for _, station, _ in sorted(supports, key=lambda support: support[1]):
-        for dx, dy in heads:
-            x = plan.px(station) + dx
-            if all(not low - 2 <= x <= high + 2 for low, high in taken):
-                break
-        else:
-            continue
-        break
-    else:
+
+    def clear(y0_end: float) -> tuple[float, float] | None:
+        taken = (x0_label, (y0_end - y0_width, y0_end), (x0, x0))
+        for station in stations:
+            for dx, dy in heads:
+                x = station + dx
+                if all(not low - 2 <= x <= high + 2 for low, high in taken):
+                    return x, dy
+        return None
+
+    y0_end = right
+    found = clear(y0_end)
+    if found is None:
+        under = [x for x in stations if x + _SUPPORT >= right - y0_width - 2]
+        if under:
+            y0_end = min(under) - _SUPPORT - 6
+            if y0_end - y0_width > x0_label[1] + 8:
+                found = clear(y0_end)
+    if found is None:
         raise CadError(
             "plate-strap: every declared support's head is hemmed in by the "
             "datum labels, where its label's leader would cross them"
         )
+    x, dy = found
     # As _callouts places one label: its centre kept on the page, its leader
     # rising by a third of how far that moves it, at least 16 px.
     width = len(text) * CHAR + 12
     centre = min(max(x, 10 + width / 2), WIDTH - 10 - width / 2)
     gap = max(16.0, min(80.0, abs(centre - x) / 3))
-    # From the leader's knee, 18 px above the jaws, the text's top stands
-    # gap + 5 + FONT higher; with the plan at its own height the knee is at 68.
-    top = 68 - gap - 5 - FONT
-    return x, dy, text, max(0.0, _TITLE_CLEAR - top)
+    # From the leader's knee the text's top stands gap + 5 + FONT higher, as
+    # _callouts places it; the plan moves down by as much as that is short.
+    top = _BACK - _JAW - _KNEE - gap - 5 - FONT
+    return _SupportLabel(x, dy, text, max(0.0, _TITLE_CLEAR - top), y0_end)
 
 
 def _supports(groups: Groups, plan: _Plan, back: float, bottom: float) -> None:
     """The supports declared under the plate's overhang: each one's head,
     hidden by the plate (dashed, unfilled) across its middle, and one label
     above the plate naming them (see _support_label)."""
-    label = _support_label(plan)
+    label = plan.support_label
     if label is None:
         return
     middle = (back + bottom) / 2
@@ -274,10 +298,14 @@ def _supports(groups: Groups, plan: _Plan, back: float, bottom: float) -> None:
         groups["fixture-support"].append(
             _el("circle", cx=plan.px(station), cy=middle, r=_SUPPORT, fill="none")
         )
-    x, dy, text, _ = label
     # A row of its own above the datum labels: the callouts below the plate
     # already fill the printed width.
-    _callouts(groups, [(x, middle + dy, [text])], back - _JAW - 18, above=True)
+    _callouts(
+        groups,
+        [(label.x, middle + label.dy, [label.text])],
+        back - _JAW - _KNEE,
+        above=True,
+    )
 
 
 def _jaws(plan: _Plan, parameters: dict) -> tuple[float, float]:

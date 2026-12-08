@@ -1114,11 +1114,16 @@ def _stations(cut: dict, beam: dict, where: str) -> list[float]:
         else:
             inside = []
         inside += _propped_candidates(beam)
-        if "plate" in beam:
+        if "plate" in beam and "bond" not in beam:
             # The part's bending peaks between its clamps and the plate's
-            # grows outward from the jaws: their sum may peak anywhere, so a
-            # plate hanging past the jaws is also sampled along the pass.
-            inside += [start + (end - start) * i / _SAMPLES for i in range(1, _SAMPLES)]
+            # grows outward from the jaws: their sum may peak anywhere past
+            # them, so each stretch of the pass past the jaws is also
+            # sampled. A bonded part bends nothing: the plate's own peaks
+            # are the candidates above.
+            low, high = beam["plate"]["jaws"]
+            for a, b in ((start, min(end, low)), (max(start, high), end)):
+                if b > a:
+                    inside += [a + (b - a) * i / _SAMPLES for i in range(1, _SAMPLES)]
         stations += [station for station in inside if start < station < end]
         key = "traverse_mm"
     else:

@@ -1081,7 +1081,7 @@ def test_supports_under_a_cantilever_carry_only_its_downward_push():
         setup["beam"]["supports"] = [jack | {"station_mm": station}]
         with pytest.raises(CheckError, match=f"support at {station} mm {message}"):
             _check(setup)
-    # A side cut's lift and cross-spindle force bend the bare cantilever.
+    # A side cut's helix lift bends the bare cantilever: the jack only pushes up.
     side = SETUP["operations"][0]["milling_cuts"][0] | {"stations_mm": 60}
     setup["operations"][0] = copy.deepcopy(SETUP["operations"][0])
     setup["operations"][0]["milling_cuts"] = [side | {"max_deflection_mm": 1e-9}]
