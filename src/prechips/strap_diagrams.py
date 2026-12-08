@@ -212,7 +212,7 @@ def _tape_peek(plan: _Plan, box: tuple[float, float, float, float]) -> Element:
     """The bonded blank's tape: the blank's box run on past its right end and
     its front edge by up to ``_TAPE_PEEK`` px each, clamped to the plate."""
     x, y, width, height = box
-    plate_front = plan.y0 + (plan.plate_width - plan.fence) * plan.scale
+    plate_front = plan.py(plan.plate_width - plan.fence)
     right = max(min(_TAPE_PEEK, plan.px(plan.plate[1]) - (x + width)), 0.0)
     front = max(min(_TAPE_PEEK, plate_front - (y + height)), 0.0)
     return _rect(x, y, width + right, height + front)
