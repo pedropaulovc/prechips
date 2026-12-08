@@ -220,7 +220,7 @@ class _SupportLabel(NamedTuple):
     """Where the declared supports' one label goes (see _support_label)."""
 
     x: float  # the leader's page x
-    dy: float  # the leader end's height below the heads' centre
+    dy: float  # the leader end's page-y offset from the heads' centre (- is above)
     text: str
     drop: float  # how far the plan moves down for the label to clear the title
     y0_end: float  # where the Y0 datum label ends, page x
