@@ -127,7 +127,7 @@ Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `
 | `gauge_capability` | Declared inspection instruments cover each measured feature's range and resolution. |
 | `lathe_holding` | Chuck grip range, unsupported stick-out (L/D), and step-turning load sections. |
 | `vise_holding` | Vise opening, parallel clearance, grip depth and fraction, centring or balance, and jaw-face rules. |
-| `milling_deflection` | Static beam bending (cantilever, pinned span, solid seat, fixture-plate clamp/tab/bond holds), drill thrust, and maker chip-load limits. |
+| `milling_deflection` | Static beam bending (cantilever, pinned span, solid seat, fixture-plate clamp/tab/bond holds; a vise-gripped plate's overhang past the jaws, propped by declared `supports`), drill thrust, and maker chip-load limits. |
 | `machine_capacity` | Axis travel, lathe swing, spindle-to-table height, and tool-change clearance. |
 | `drill_pecking` | Twist-drill L/D peck regime (none, chip-break, full retract) and maximum peck step. |
 | `turning_inserts` | Lathe insert matches its holder's ISO seat list and the operation's `turning_material` (its own, else its setup's, else the plan's). |
@@ -142,7 +142,7 @@ The demo plans (`examples/demo-*.toml`) use [`examples/shop.toml`](https://githu
 | [`demo-base-bar.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-base-bar.toml) | Multi-setup milling on a flat bar with table straps, vise + jacks, slot cutter paths, and embedded SVG diagrams. |
 | [`demo-end-bracket.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-end-bracket.toml) | Two-up balanced vise clamping, opposing-face tapping with tape flags, and generated jig diagrams. |
 | [`demo-carrier.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-carrier.toml) | Table-clamped plate on 1-2-3 blocks, reamer test coupon, and relation inspection tables. |
-| [`demo-arc-strap.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-arc-strap.toml) | Fixture-plate edge clamping and bonded-blank outline milling (`beam.hold = "plate"`). |
+| [`demo-arc-strap.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-arc-strap.toml) | Fixture-plate edge clamping and bonded-blank outline milling (`beam.hold = "plate"`), the plate's overhang past the vise jaws on jacks (`beam.supports`). |
 | [`demo-clamp-pair.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-clamp-pair.toml) | Multi-part family plan (`[[parts]]`), shared setups, per-part setups, and `--placeholder` pointer sheets. |
 | [`demo-turned-shaft.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-turned-shaft.toml) | Lathe bar/blank turning with domed ends and generated lathe setup elevations. |
 | [`demo-step-pin.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/demo-step-pin.toml) | Step turning a slender pin toward the chuck (`turning_step`). |

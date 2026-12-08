@@ -6,8 +6,9 @@ and the blank in front of it. For the faces and the hub hole edge clamps at
 the front push it against the fence; for the outline it is bonded to the
 plate and screwed down through the hub hole, the fence notched under the
 strap's tips. The strap outline, hub hole and notch extents come from the
-adapter; plate, fence and cutter sizes from authored parameters. The plate,
-fence, stop, screw and clamps are schematic symbols.
+adapter; plate, fence and cutter sizes from authored parameters; the supports
+under the plate's overhang from the setup's beam. The plate, fence, stop,
+screw, clamps and supports are schematic symbols.
 """
 
 from __future__ import annotations
@@ -16,7 +17,15 @@ import math
 from xml.etree import ElementTree
 
 from prechips.cad import CadError, _shorthand
-from prechips.cad_diagrams import Element, Layout, _cad, _el, _line, _rect
+from prechips.cad_diagrams import (
+    Element,
+    Layout,
+    _cad,
+    _el,
+    _line,
+    _rect,
+    declared_supports,
+)
 from prechips.jig_diagrams import (
     _datum_label,
     _finish,
@@ -39,6 +48,9 @@ _TITLES = {
     "inspect": "Finished strap, either face up",
 }
 _CLAMP = 16.0  # schematic edge-clamp body, px
+_SUPPORT = 9.0  # schematic support head under the plate, radius px
+_SUPPORT_ROW = 24.0  # the supports' label row above the back labels, px
+_SUPPORTS = {"jack": "jack", "jack_screw": "jack screw", "stand": "stand"}
 _SAMPLE = 2.0  # outline sampling step along the arcs, mm
 _TAPE_PEEK = (
     20.0  # schematic tape showing past the bonded blank's right end and front edge, px
@@ -109,8 +121,11 @@ class _Plan:
         self.width = _cad(values, "blank_width_mm")
         self.scale = 640 / (self.plate[1] - self.plate[0])
         self.x0 = 40 - self.plate[0] * self.scale
-        # The fence's front face (Y0), below the title and the back labels.
-        self.y0 = 96 + self.fence * self.scale
+        # The fence's front face (Y0), below the title and the back labels,
+        # and below the supports' label row when the setup declares any.
+        self.y0 = (
+            96 + _SUPPORT_ROW * bool(declared_supports()) + self.fence * self.scale
+        )
         self.hub_x = _param(parameters, "hub_x_mm")
         self.hub_y = _param(parameters, "hub_y_mm")
         stations = values.get("clamp_x_mm")
@@ -179,6 +194,7 @@ def _fixture(
         groups["clamp"].append(
             _rect(plan.px(station) - _CLAMP / 2, plan.front, _CLAMP, _CLAMP)
         )
+    _supports(groups, plan, back, bottom)
     base = bottom + _JAW
     groups["axis"] += [
         _line(left, base + 30, left + 36, base + 30),
@@ -187,6 +203,38 @@ def _fixture(
     _label(groups, left + 40, base + 35, "+X")
     _label(groups, left + 6, base + 14, "+Y")
     return base
+
+
+def _supports(groups: Groups, plan: _Plan, back: float, bottom: float) -> None:
+    """The supports declared under the plate's overhang: each one's head,
+    hidden by the plate (dashed, unfilled) across its middle, and one label
+    above the plate naming them, its leader to the first."""
+    supports = declared_supports()
+    if not supports:
+        return
+    middle = (back + bottom) / 2
+    names = []
+    for kind, station, _ in supports:
+        groups["fixture-support"].append(
+            _el("circle", cx=plan.px(station), cy=middle, r=_SUPPORT, fill="none")
+        )
+        name = _SUPPORTS.get(kind, "support")
+        if name not in names:
+            names.append(name)
+    # A row of its own above the datum labels: the callouts below the plate
+    # already fill the printed width.
+    _callouts(
+        groups,
+        [
+            (
+                plan.px(supports[0][1]),
+                middle - _SUPPORT,
+                [f"{' and '.join(names)} under the plate"],
+            )
+        ],
+        back - _JAW - 18,
+        above=True,
+    )
 
 
 def _jaws(plan: _Plan, parameters: dict) -> tuple[float, float]:

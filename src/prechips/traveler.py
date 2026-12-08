@@ -1689,6 +1689,29 @@ def used_diagrams(setup: dict, profile: Profile) -> dict[int, dict]:
     }
 
 
+def _beam_supports(beam: object, where: str) -> tuple[tuple[str, float, str], ...]:
+    """The supports a picture's beam stands under its overhang, for the
+    layouts that draw them: (kind, station mm, what it rests on) each.
+    ``milling_deflection`` validates them; a sheet rendered without that
+    check still refuses supports it cannot draw."""
+    supports = beam.get("supports", "none") if isinstance(beam, dict) else "none"
+    if supports == "none":
+        return ()
+    drawn = []
+    for item in supports if isinstance(supports, list) else [None]:
+        if not (
+            isinstance(item, dict)
+            and isinstance(item.get("kind"), str)
+            and type(item.get("station_mm")) in (int, float)
+            and isinstance(item.get("rests_on"), str)
+        ):
+            raise PlanError(
+                f"{where}: beam supports: expected kind, station_mm, rests_on"
+            )
+        drawn.append((item["kind"], float(item["station_mm"]), item["rests_on"]))
+    return tuple(drawn)
+
+
 def _diagram_html(
     diagram: dict,
     where: str,
@@ -1698,6 +1721,7 @@ def _diagram_html(
     caption: str | None = None,
     parts: dict | None = None,
     fluid: FluidToken | None = None,
+    supports: tuple[tuple[str, float, str], ...] = (),
 ) -> tuple[str, set[str]]:
     """Return a setup's or operation's picture figure and the roles it draws.
 
@@ -1718,6 +1742,7 @@ def _diagram_html(
                     parameters,
                     parts=parts,
                     fluid=fluid,
+                    supports=supports,
                 )
                 for cad, parameters in scopes
             }
@@ -2117,6 +2142,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 loaded.parts or None,
                 loaded.fluid
                 and loaded.fluid(materials.resolve("material_key", plan, setup)),
+                _beam_supports(setup.get("beam"), where),
             )
             drawn |= roles
             # The picture stands beside the setup's facts at its own width
@@ -2165,6 +2191,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     and loaded.fluid(
                         materials.resolve("material_key", plan, setup, operation)
                     ),
+                    _beam_supports(operation.get("beam", setup.get("beam")), where),
                 )
                 drawn |= roles
                 op_diagrams = True
