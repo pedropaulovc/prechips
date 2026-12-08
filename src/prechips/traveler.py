@@ -1698,17 +1698,24 @@ def _beam_supports(beam: object, where: str) -> tuple[tuple[str, float, str], ..
     if supports == "none":
         return ()
     drawn = []
-    for item in supports if isinstance(supports, list) else [None]:
+    for item in supports if isinstance(supports, list) and supports else [None]:
+        station = item.get("station_mm") if isinstance(item, dict) else None
+        try:
+            station = float(station) if type(station) in (int, float) else None
+        except OverflowError:
+            station = None
         if not (
             isinstance(item, dict)
             and isinstance(item.get("kind"), str)
-            and type(item.get("station_mm")) in (int, float)
+            and station is not None
+            and isfinite(station)
             and isinstance(item.get("rests_on"), str)
         ):
             raise PlanError(
-                f"{where}: beam supports: expected kind, station_mm, rests_on"
+                f"{where}: beam supports: expected kind, a finite station_mm and "
+                "rests_on for each"
             )
-        drawn.append((item["kind"], float(item["station_mm"]), item["rests_on"]))
+        drawn.append((item["kind"], station, item["rests_on"]))
     return tuple(drawn)
 
 
@@ -2178,10 +2185,13 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             if grouped:
                 # Setup-picture styling, plus a class of its own so setup
                 # pictures can still be counted apart.
+                op_where = (
+                    f"setup {setup_number} ({setup['title']}), Op {operation_number}"
+                    " diagram"
+                )
                 diagram, roles = _diagram_html(
                     pictures[op_index],
-                    f"setup {setup_number} ({setup['title']}), Op {operation_number}"
-                    " diagram",
+                    op_where,
                     "setup-diagram op-picture",
                     source_dir,
                     loaded.scopes(pictures[op_index], operation, setup),
@@ -2191,7 +2201,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     and loaded.fluid(
                         materials.resolve("material_key", plan, setup, operation)
                     ),
-                    _beam_supports(operation.get("beam", setup.get("beam")), where),
+                    _beam_supports(operation.get("beam", setup.get("beam")), op_where),
                 )
                 drawn |= roles
                 op_diagrams = True

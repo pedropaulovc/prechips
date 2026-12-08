@@ -1021,6 +1021,14 @@ def test_a_plate_hanging_past_the_jaws_bends_unless_supported_under_it():
     ):
         with pytest.raises(CheckError, match=re.escape(message)):
             _strap(HANGING | {"supports": [JACKS[0] | bad]}, SKIM, **hold)
+    # Two supports at one station would make a zero span.
+    twice = [JACKS[0], JACKS[0] | {"kind": "stand"}]
+    with pytest.raises(CheckError, match="two supports at -6.35 mm"):
+        _strap(HANGING | {"supports": twice}, SKIM, **hold)
+    # Overhangs that put the jaws off the plate are refused, not inverted.
+    off = dict(PLATE_HOLD, overhang_mm=[400, "rest"])
+    with pytest.raises(CheckError, match="put the jaws off the plate"):
+        _strap(HANGING | {"supports": "none"}, SKIM, vise_hold=off)
 
 
 def test_a_bonded_part_rides_on_a_hanging_plate():
@@ -1032,6 +1040,15 @@ def test_a_bonded_part_rides_on_a_hanging_plate():
     _strap(hanging | {"supports": JACKS}, SKIM, **hold)
     # Between the jaws the bond alone is judged, as before.
     _strap(hanging | {"supports": "none"}, SKIM | {"traverse_mm": [80, 220]}, **hold)
+    # There a deflection limit compares nothing and is refused; past the jaws
+    # it tightens the plate's.
+    tight = SKIM | {"max_deflection_mm": 1e-9}
+    with pytest.raises(CheckError, match="a bonded part bends nothing"):
+        _strap(
+            hanging | {"supports": JACKS}, tight | {"traverse_mm": [80, 220]}, **hold
+        )
+    with pytest.raises(CheckError, match="exceeds the finish limit 1e-09 mm"):
+        _strap(hanging | {"supports": JACKS}, tight, **hold)
 
 
 def test_supports_under_a_cantilever_carry_only_its_downward_push():
@@ -1064,3 +1081,9 @@ def test_supports_under_a_cantilever_carry_only_its_downward_push():
         setup["beam"]["supports"] = [jack | {"station_mm": station}]
         with pytest.raises(CheckError, match=f"support at {station} mm {message}"):
             _check(setup)
+    # A side cut's lift and cross-spindle force bend the bare cantilever.
+    side = SETUP["operations"][0]["milling_cuts"][0] | {"stations_mm": 60}
+    setup["operations"][0] = copy.deepcopy(SETUP["operations"][0])
+    setup["operations"][0]["milling_cuts"] = [side | {"max_deflection_mm": 1e-9}]
+    beam = dict(SETUP["beam"], clamp_mm=[142.11935, 300.79315])
+    assert bending(beam | {"supports": [jack]}) == bending(beam)

@@ -71,6 +71,8 @@ _OPTIONAL = {
 _SUPPORT_KEYS = {"kind", "station_mm", "rests_on"}
 _SUPPORT_KINDS = ("jack", "jack_screw", "stand", "other")
 _RESTS_ON = ("table", "block", "other")
+# Points sampled along a traverse on a plate hanging past the jaws.
+_SAMPLES = 64
 _BASIS_NOTE = {
     "derated": "catalogue strength, not a measured hold",
     "accepted": "the accepted strength, not a data-sheet or measured one",
@@ -317,7 +319,13 @@ def _supports(value: object, beam: dict, where: str) -> list[float]:
             if item[key] not in choices:
                 raise CheckError(f"{at}.{key}: expected {', '.join(choices)}")
         stations.append(_number(item["station_mm"], f"{at}.station_mm"))
-    return sorted(stations)
+    stations.sort()
+    for first, second in pairwise(stations):
+        if second - first <= vise.ROUNDING_MM:
+            raise CheckError(
+                f"{where}: two supports at {first:g} mm; declare each station once"
+            )
+    return stations
 
 
 def _row(
@@ -615,6 +623,11 @@ def _plate_in_jaws(
         )
     near, far = (left, right) if beam["vise_left"] == "start" else (right, left)
     jaws = (low + max(near, 0.0), high - max(far, 0.0))
+    if jaws[0] >= jaws[1]:
+        raise CheckError(
+            f"{where}: vise hold {index}'s overhangs {left:g} and {right:g} mm put "
+            f"the jaws off the plate {low:g}..{high:g} mm"
+        )
     for station in beam["props"]:
         if not low <= station <= high:
             raise CheckError(
@@ -927,7 +940,7 @@ def _hanging(
     )
     return bending, (
         f", plus the plate {bending:.3g} mm: {text} (plate I {inertia:.6g} mm^4, "
-        f"{plate['name']})"
+        f"E {plate['modulus'] / 1000:g} GPa ({plate['name']}))"
     )
 
 
@@ -1101,6 +1114,11 @@ def _stations(cut: dict, beam: dict, where: str) -> list[float]:
         else:
             inside = []
         inside += _propped_candidates(beam)
+        if "plate" in beam:
+            # The part's bending peaks between its clamps and the plate's
+            # grows outward from the jaws: their sum may peak anywhere, so a
+            # plate hanging past the jaws is also sampled along the pass.
+            inside += [start + (end - start) * i / _SAMPLES for i in range(1, _SAMPLES)]
         stations += [station for station in inside if start < station < end]
         key = "traverse_mm"
     else:
@@ -1209,7 +1227,13 @@ def _limits(
 
 
 def _bonded_cut(
-    cut: dict, kind: str, beam: dict, forces: dict, stations: list[float], where: str
+    cut: dict,
+    kind: str,
+    beam: dict,
+    forces: dict,
+    stations: list[float],
+    hangs: bool,
+    where: str,
 ) -> None:
     """Refuse a cut whose forces exceed the bond under any declared piece.
 
@@ -1217,10 +1241,12 @@ def _bonded_cut(
     of a side or slot cut acts at the piece's edge, where a rigid footing
     carries four times the mean stress (F/A plus the moment of a load at the
     edge of a rectangle), on the piece's lift area. A downward push, a
-    downcut tool's helix force included, is taken by the plate.
+    downcut tool's helix force included, is taken by the plate. A cut that
+    ``hangs`` past the vise jaws on a plate is also judged by its bending, so
+    only it may declare deflection limits.
     """
     unused = sorted({"max_deflection_mm", "finish_cut", "finish_stock_mm"} & cut.keys())
-    if unused:
+    if unused and not hangs:
         raise CheckError(
             f"{where}.{unused[0]}: a bonded part bends nothing; its cut is "
             "compared with the bond's strength, not a deflection limit"
@@ -1290,7 +1316,7 @@ def _check_cut(
         forces = {}
         if kind not in _THRUST or hangs:
             forces = _forces(cut, kind, (name, material), config, cutter, tool, where)
-        _bonded_cut(cut, kind, beam, forces, stations, where)
+        _bonded_cut(cut, kind, beam, forces, stations, hangs, where)
         if not hangs:
             return
         axes = _axes(beam, kind)
@@ -1346,6 +1372,7 @@ def _check_cut(
                     )
             except CheckError as error:
                 raise CheckError(f"{where}: {error}") from error
+            bends = deflection > 0
             hanging, text = _hanging(beam, axis, station, force, down)
             deflection += hanging
             span += text
@@ -1354,16 +1381,20 @@ def _check_cut(
             if limits[axis] is None or deflection <= limits[axis][0]:
                 continue
             if worst is None or deflection > worst[0]:
-                worst = (deflection, axis, station, span, component, inertia)
+                worst = (deflection, axis, station, span, component, inertia, bends)
     if worst is None:
         return
-    deflection, axis, station, span, component, inertia = worst
-    part = f"I {inertia:.6g} mm^4, " if inertia else ""
+    deflection, axis, station, span, component, inertia, bends = worst
+    # The part's own section and modulus are named only when it bends.
+    own = (
+        f", I {inertia:.6g} mm^4, E {material['elastic_modulus_gpa']:g} GPa ({name})"
+        if bends
+        else ""
+    )
     raise CheckError(
         f"{where}: estimated bending {deflection:.3g} mm along {axis} exceeds the "
         f"{limits[axis][1]} at station {station:.6g} mm, {span}; "
-        f"{component}, {part}E {material['elastic_modulus_gpa']:g} "
-        f"GPa ({name}); static estimate at the cut, not measured error"
+        f"{component}{own}; static estimate at the cut, not measured error"
     )
 
 

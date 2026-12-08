@@ -273,6 +273,18 @@ def test_plate_pictures_draw_the_supports_their_beam_declares():
     assert sorted(drawn)[-4:] == [2, 2, 2, 2] and sum(drawn) == 8
 
 
+@pytest.mark.parametrize("station", [float("nan"), float("inf"), 10**400, "0"])
+def test_a_support_the_pictures_cannot_place_refuses(station):
+    from prechips.traveler import PlanError, _beam_supports
+
+    # Read even with milling_deflection disabled, which would refuse them.
+    with pytest.raises(PlanError, match="finite station_mm"):
+        _beam_supports({"supports": []}, "setup")
+    support = {"kind": "jack", "station_mm": station, "rests_on": "table"}
+    with pytest.raises(PlanError, match="finite station_mm"):
+        _beam_supports({"supports": [support]}, "setup")
+
+
 # The demo's blank is 12.0 in from X0 and its plate starts at X -12.7: a
 # 317.5 mm plate ends flush with the blank's right end.
 @pytest.mark.parametrize("plate_length_mm", [317.5, 318.5, 367.5])
