@@ -261,6 +261,20 @@ def test_plate_pictures_draw_the_supports_their_beam_declares():
     assert "jack and jack screw under the plate" in words
     circles, words = heads()
     assert circles == [] and "under the plate" not in words
+    # Pads half an inch in from the plate's ends stand under the end stop's
+    # X0 line and the fence's Y0 label: the leader rises from the left head's
+    # side, clear of both, not down the X0 line.
+    ends = (("jack_screw", 0.0, "block"), ("jack", 304.8, "table"))
+    root = ElementTree.fromstring(
+        render_cad_svg(content, cad, PARAMETERS, supports=ends)
+    )
+    x0 = 40 - PARAMETERS["plate_start_x_mm"] * scale
+    # Each leader's points run label, knee, anchor: x and y space-separated.
+    tips = [
+        float(line.get("points").split()[-2]) for line in root.iter(f"{svg}polyline")
+    ]
+    assert any(abs(tip - (x0 - 9)) < 0.06 for tip in tips)
+    assert not any(abs(tip - x0) < 2 for tip in tips)
     # The demo's plate setups declare both jacks on every beam: each of its
     # four plate pictures draws them.
     html = render_traveler(load_plan(PLAN), profile=HOBBY)

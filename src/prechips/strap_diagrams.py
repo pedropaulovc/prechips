@@ -129,7 +129,7 @@ class _Plan:
         self.y0 = 96 + self.fence * self.scale
         label = _support_label(self)
         if label is not None:
-            self.y0 += label[2]
+            self.y0 += label[3]
         self.hub_x = _param(parameters, "hub_x_mm")
         self.hub_y = _param(parameters, "hub_y_mm")
         stations = values.get("clamp_x_mm")
@@ -209,14 +209,16 @@ def _fixture(
     return base
 
 
-def _support_label(plan: _Plan) -> tuple[float, str, float] | None:
-    """The declared supports' one label: its leader's page x, its text and
-    how far the plan must move down for it to clear the title; None when the
-    setup declares no supports.
+def _support_label(plan: _Plan) -> tuple[float, float, str, float] | None:
+    """The declared supports' one label: its leader's page x, the leader
+    end's height below the heads' centre, its text, and how far the plan must
+    move down for it to clear the title; None when the setup declares no
+    supports.
 
-    The leader drops from the label row above the datum labels to the first
-    support (left to right) whose leader misses both of them; a plate whose
-    every support stands under one is refused.
+    The leader rises from a support's head, its top or else either side, to
+    the label row above the datum labels: the first, left to right, that
+    misses both datum labels and the X0 line. A plate whose every head is
+    hemmed in by them is refused.
     """
     supports = declared_supports()
     if not supports:
@@ -227,20 +229,27 @@ def _support_label(plan: _Plan) -> tuple[float, str, float] | None:
         if name not in names:
             names.append(name)
     text = f"{' and '.join(names)} under the plate"
-    # The datum labels' spans, bold: a tenth wider than plain text.
-    x0, right = plan.px(0) + 4, plan.px(plan.plate[1])
+    # The datum labels' spans, bold: a tenth wider than plain text, and the
+    # X0 line the end stop's leader would otherwise run down.
+    x0, right = plan.px(0), plan.px(plan.plate[1])
     taken = [
-        (x0, x0 + len(_X0_LABEL) * CHAR * 1.1),
+        (x0 + 4, x0 + 4 + len(_X0_LABEL) * CHAR * 1.1),
         (right - len(_Y0_LABEL) * CHAR * 1.1, right),
+        (x0, x0),
     ]
+    heads = ((0.0, -_SUPPORT), (-_SUPPORT, 0.0), (_SUPPORT, 0.0))
     for _, station, _ in sorted(supports, key=lambda support: support[1]):
-        x = plan.px(station)
-        if all(not low - 4 <= x <= high + 4 for low, high in taken):
-            break
+        for dx, dy in heads:
+            x = plan.px(station) + dx
+            if all(not low - 2 <= x <= high + 2 for low, high in taken):
+                break
+        else:
+            continue
+        break
     else:
         raise CadError(
-            "plate-strap: every declared support stands under a datum label, "
-            "where its leader would cross it"
+            "plate-strap: every declared support's head is hemmed in by the "
+            "datum labels, where its label's leader would cross them"
         )
     # As _callouts places one label: its centre kept on the page, its leader
     # rising by a third of how far that moves it, at least 16 px.
@@ -250,7 +259,7 @@ def _support_label(plan: _Plan) -> tuple[float, str, float] | None:
     # From the leader's knee, 18 px above the jaws, the text's top stands
     # gap + 5 + FONT higher; with the plan at its own height the knee is at 68.
     top = 68 - gap - 5 - FONT
-    return x, text, max(0.0, _TITLE_CLEAR - top)
+    return x, dy, text, max(0.0, _TITLE_CLEAR - top)
 
 
 def _supports(groups: Groups, plan: _Plan, back: float, bottom: float) -> None:
@@ -265,10 +274,10 @@ def _supports(groups: Groups, plan: _Plan, back: float, bottom: float) -> None:
         groups["fixture-support"].append(
             _el("circle", cx=plan.px(station), cy=middle, r=_SUPPORT, fill="none")
         )
-    x, text, _ = label
+    x, dy, text, _ = label
     # A row of its own above the datum labels: the callouts below the plate
     # already fill the printed width.
-    _callouts(groups, [(x, middle - _SUPPORT, [text])], back - _JAW - 18, above=True)
+    _callouts(groups, [(x, middle + dy, [text])], back - _JAW - 18, above=True)
 
 
 def _jaws(plan: _Plan, parameters: dict) -> tuple[float, float]:
