@@ -40,6 +40,9 @@ _TITLES = {
 }
 _CLAMP = 16.0  # schematic edge-clamp body, px
 _SAMPLE = 2.0  # outline sampling step along the arcs, mm
+_TAPE_PEEK = (
+    20.0  # schematic tape showing past the bonded blank's right end and front edge, px
+)
 
 
 def _outline(values: dict) -> dict:
@@ -164,9 +167,13 @@ def _fixture(
     _datum_label(groups, right, back - _JAW - 6, "Y0: fence face", "end")
     groups["datum"].append(_line(plan.px(0), plan.y0, plan.px(0), plan.front))
     _datum_label(groups, plan.px(0) + 4, back - _JAW - 6, "X0: end stop", "start")
-    # The end stop is a block on the plate, not a clamp.
-    groups["fixture-support"].append(
-        _rect(plan.px(0) - _CLAMP, plan.y0, _CLAMP, _CLAMP)
+    # The end stop stands on the plate at the blank's left end, from the
+    # plate's left end (or a block's width, on a plate that starts at X0) to
+    # the stop face, across the blank's whole end: part of the fixture, like
+    # the fence.
+    stop = left if left < plan.px(0) else plan.px(0) - _CLAMP
+    groups["fixture-plate"].append(
+        _rect(stop, plan.y0, plan.px(0) - stop, plan.front - plan.y0)
     )
     for station in clamps:
         groups["clamp"].append(
@@ -191,10 +198,24 @@ def _jaws(plan: _Plan, parameters: dict) -> tuple[float, float]:
     return max(middle - half, left - 30), min(middle + half, right + 30)
 
 
-def _blank_plan(groups: Groups, plan: _Plan, roles: tuple[str, ...]) -> None:
+def _blank_plan(
+    groups: Groups, plan: _Plan, roles: tuple[str, ...]
+) -> tuple[float, float, float, float]:
+    """Draw the blank's plan box (x, y, width, height) in each role; return it."""
     box = (plan.px(0), plan.y0, plan.length * plan.scale, plan.front - plan.y0)
     for role in roles:
         groups[role].append(_rect(*box))
+    return box
+
+
+def _tape_peek(plan: _Plan, box: tuple[float, float, float, float]) -> Element:
+    """The bonded blank's tape: the blank's box run on past its right end and
+    its front edge by up to ``_TAPE_PEEK`` px each, clamped to the plate."""
+    x, y, width, height = box
+    plate_front = plan.py(plan.plate_width - plan.fence)
+    right = max(min(_TAPE_PEEK, plan.px(plan.plate[1]) - (x + width)), 0.0)
+    front = max(min(_TAPE_PEEK, plate_front - (y + height)), 0.0)
+    return _rect(x, y, width + right, height + front)
 
 
 def _hub(plan: _Plan, values: dict) -> tuple[Point, float]:
@@ -264,7 +285,12 @@ def _outline_plan(
         )
     notches = [values["fence_notch_left_x_mm"], values["fence_notch_right_x_mm"]]
     bottom = _fixture(groups, plan, [], notches, parameters)
-    _blank_plan(groups, plan, ("bond", "part-arriving"))
+    # The blank lies on its tape, which shows where the plate's strips run on
+    # past its right end and its front edge (never off the plate); the blank
+    # is drawn as the waste the outline leaves round the strap, its long edge
+    # on the fence face and its end on the end stop.
+    box = _blank_plan(groups, plan, ("part-waste", "part-arriving"))
+    groups["bond"].append(_tape_peek(plan, box))
     # The outline cutter on its first pass: the fence sliver inside the right
     # notch, along +X just in front of the fence face.
     cut = _param(parameters, "outline_cutter_dia_mm") / 2 * plan.scale
@@ -293,18 +319,19 @@ def _outline_plan(
         _el("circle", cx=x, cy=y, r=flange, **{"class": "part-rest"})
     )
     tip = (notch_start + notch_end) / 2
-    # The tape shows between the slot and the blank's front edge: midway
-    # across that strip, over the bottom arc 0.6 of the way out to its end.
+    # The leader lands on the blank between the slot and its front edge:
+    # midway across that strip, over the bottom arc 0.6 of the way out to its
+    # end.
     reach = -0.6 * outline["foot"][0]
     wall = outline["bottom_radius"] + _cad(values, "slot_reach_mm")
-    tape_x, slot = plan.model(
+    blank_x, slot = plan.model(
         outline, (reach, outline["centre_y"] - math.sqrt(wall**2 - reach**2))
     )
     items = [
         (
-            tape_x,
+            blank_x,
             (slot + plan.front) / 2,
-            ["tape under the whole blank,", "no edge clamps"],
+            ["blank on tape, long edge", "on the fence; no edge clamps"],
         ),
         (x, y, ["screw and washer", "at the hub hole"]),
         (

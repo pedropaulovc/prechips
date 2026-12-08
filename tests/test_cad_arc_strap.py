@@ -230,3 +230,25 @@ def test_strap_pictures_land_leaders_on_features_and_key_roles_truthfully():
     ]
     corner = max(points)
     assert any((float(x), float(y)) == pytest.approx(corner, abs=0.06) for x, y in dots)
+
+
+# The demo's blank is 12.0 in from X0 and its plate starts at X -12.7: a
+# 317.5 mm plate ends flush with the blank's right end.
+@pytest.mark.parametrize("plate_length_mm", [317.5, 318.5, 367.5])
+def test_bonded_blank_tape_stays_on_the_plate_and_shows(plate_length_mm):
+    from prechips.strap_diagrams import _blank_plan, _Plan, _tape_peek
+
+    plan = _Plan(_values(plate_length_mm=plate_length_mm), PARAMETERS)
+    groups = {"part-waste": []}
+    box = _blank_plan(groups, plan, ("part-waste",))
+    (_, blank, _), (_, tape, _) = groups["part-waste"][0], _tape_peek(plan, box)
+
+    def edges(rect):
+        x, y = float(rect["x"]), float(rect["y"])
+        return x + float(rect["width"]), y + float(rect["height"])
+
+    (blank_right, blank_front), (right, front) = edges(blank), edges(tape)
+    assert right <= plan.px(plan.plate[1]) + 0.01
+    assert front <= plan.py(plan.plate_width - plan.fence) + 0.01
+    # At least a pixel of tape shows past the blank's right end or front edge.
+    assert max(right - blank_right, front - blank_front) >= 1.0
