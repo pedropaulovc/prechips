@@ -232,6 +232,85 @@ def test_strap_pictures_land_leaders_on_features_and_key_roles_truthfully():
     assert any((float(x), float(y)) == pytest.approx(corner, abs=0.06) for x, y in dots)
 
 
+def test_plate_pictures_draw_the_supports_their_beam_declares():
+    from prechips.cad_diagrams import render_cad_svg
+    from prechips.profiles import HOBBY
+    from prechips.traveler import load_plan, render_traveler
+
+    svg = "{http://www.w3.org/2000/svg}"
+    cad = load_arc_strap(SOURCE, PARAMETERS, "arc-strap")
+    content = (ROOT / "examples/diagrams/demo-arc-strap/rough.svg").read_bytes()
+    jacks = (("jack", -6.35, "table"), ("jack_screw", 311.15, "block"))
+
+    def heads(**supports):
+        root = ElementTree.fromstring(
+            render_cad_svg(content, cad, PARAMETERS, **supports)
+        )
+        words = " ".join(text.text or "" for text in root.iter(f"{svg}text"))
+        group = root.find(f"{svg}g[@class='fixture-support']")
+        circles = [] if group is None else list(group.iter(f"{svg}circle"))
+        return circles, words
+
+    circles, words = heads(supports=jacks)
+    # Hidden under the plate: unfilled heads at each support's station, the
+    # plate drawn 640 px long from x 40.
+    scale = 640 / PARAMETERS["plate_length_mm"]
+    stations = [40 + (x - PARAMETERS["plate_start_x_mm"]) * scale for _, x, _ in jacks]
+    assert [float(c.get("cx")) for c in circles] == pytest.approx(stations, abs=0.06)
+    assert {c.get("fill") for c in circles} == {"none"}
+    assert "jack and jack screw under the plate" in words
+    circles, words = heads()
+    assert circles == [] and "under the plate" not in words
+    # Pads half an inch in from the plate's ends stand under the end stop's
+    # X0 line and the fence's Y0 label: the leader rises from the left head's
+    # side, clear of both, not down the X0 line.
+    ends = (("jack_screw", 0.0, "block"), ("jack", 304.8, "table"))
+    root = ElementTree.fromstring(
+        render_cad_svg(content, cad, PARAMETERS, supports=ends)
+    )
+    x0 = 40 - PARAMETERS["plate_start_x_mm"] * scale
+    # Each leader's points run label, knee, anchor: x and y space-separated.
+    tips = [
+        float(line.get("points").split()[-2]) for line in root.iter(f"{svg}polyline")
+    ]
+    assert any(abs(tip - (x0 - 9)) < 0.06 for tip in tips)
+    assert not any(abs(tip - x0) < 2 for tip in tips)
+    # A lone jack under the fence's Y0 label moves that label left of it.
+    right = (("jack", 304.8, "table"),)
+    root = ElementTree.fromstring(
+        render_cad_svg(content, cad, PARAMETERS, supports=right)
+    )
+    head = 40 + (304.8 - PARAMETERS["plate_start_x_mm"]) * scale
+    y0 = next(text for text in root.iter(f"{svg}text") if text.text == "Y0: fence face")
+    assert float(y0.get("x")) < head - 9
+    tips = [
+        float(line.get("points").split()[-2]) for line in root.iter(f"{svg}polyline")
+    ]
+    assert any(abs(tip - head) < 0.06 for tip in tips)
+    # The demo's plate setups declare both jacks on every beam: each of its
+    # four plate pictures draws them.
+    html = render_traveler(load_plan(PLAN), profile=HOBBY)
+    drawn = [
+        len(group)
+        for picture in re.findall(r'src="data:image/svg\+xml;base64,([^"]+)"', html)
+        for group in ElementTree.fromstring(base64.b64decode(picture)).iter(f"{svg}g")
+        if group.get("class") == "fixture-support"
+    ]
+    assert sorted(drawn)[-4:] == [2, 2, 2, 2] and sum(drawn) == 8
+
+
+@pytest.mark.parametrize("station", [float("nan"), float("inf"), 10**400, "0"])
+def test_a_support_the_pictures_cannot_place_refuses(station):
+    from prechips.traveler import PlanError, _beam_supports
+
+    # Read even with milling_deflection disabled, which would refuse them.
+    with pytest.raises(PlanError, match="finite station_mm"):
+        _beam_supports({"supports": []}, "setup")
+    support = {"kind": "jack", "station_mm": station, "rests_on": "table"}
+    with pytest.raises(PlanError, match="finite station_mm"):
+        _beam_supports({"supports": [support]}, "setup")
+
+
 # The demo's blank is 12.0 in from X0 and its plate starts at X -12.7: a
 # 317.5 mm plate ends flush with the blank's right end.
 @pytest.mark.parametrize("plate_length_mm", [317.5, 318.5, 367.5])

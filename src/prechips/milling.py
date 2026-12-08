@@ -10,7 +10,10 @@ nothing; lift and side load bend the part between the clamps, or between the
 tabs a cut-out part hangs on). A part bonded to the plate over its whole face
 bends nothing; the cut's forces are compared with the bond's shear and tensile
 strengths instead: data-sheet strengths derated by the plan, or strengths the
-shop accepts and names who accepted them. Coefficients, authored force ratios and limits
+shop accepts and names who accepted them. A plate gripped in a vise hangs past
+the jaws as a cantilever of its own, in series with the part on it, and the
+supports a setup stands under an overhang (jacks, jack screws, stands) push
+up at their stations. Coefficients, authored force ratios and limits
 live in turning.toml beside the turning data. The spindle is vertical (machine
 Z). This is a stiffness screen at the cut, not predicted dimensional error,
 chatter, clamp slip or machine compliance.
@@ -54,12 +57,22 @@ _HOLDS = {
 # overhang is measured from, and which hold when the setup re-grips. A plate
 # names the hold that grips it when the setup has several, and either the
 # clamps that hold the part down (with the tabs a cut-out part hangs on) or
-# the bond under it.
+# the bond under it. A plate that hangs past the jaws also names the seat end
+# at the hold's left overhang, its material and the supports under it.
 _VISE_LINK = {"vise_left", "vise_hold"}
 _OPTIONAL = {
-    "cantilever": _VISE_LINK,
-    "plate": {"clamps_mm", "section_mm", "tabs", "bond", "vise_hold"},
+    "cantilever": _VISE_LINK | {"supports"},
+    "plate": {"clamps_mm", "section_mm", "tabs", "bond", "plate_material", "supports"}
+    | _VISE_LINK,
 }
+# A support stands under an overhang at one station along the beam and pushes
+# up only: what it is and what it stands on are stated, never read from the
+# holding text.
+_SUPPORT_KEYS = {"kind", "station_mm", "rests_on"}
+_SUPPORT_KINDS = ("jack", "jack_screw", "stand", "other")
+_RESTS_ON = ("table", "block", "other")
+# Points sampled along a traverse on a plate hanging past the jaws.
+_SAMPLES = 64
 _BASIS_NOTE = {
     "derated": "catalogue strength, not a measured hold",
     "accepted": "the accepted strength, not a data-sheet or measured one",
@@ -262,7 +275,57 @@ def _beam(value: object, where: str) -> dict:
         if type(index) is not int or index < 1:
             raise CheckError(f"{where}.vise_hold: expected a hold number from 1")
         beam["vise_hold"] = index
+    if "plate_material" in value:
+        beam["plate_material"] = value["plate_material"]
+    if "supports" in value:
+        beam["props"] = _supports(value["supports"], beam, f"{where}.supports")
+    if hold == "cantilever" and beam.get("props"):
+        start, end = beam["extent"]
+        low, high = beam["stations"]
+        for station in beam["props"]:
+            if not start <= station <= end:
+                raise CheckError(
+                    f"{where}.supports: the support at {station:g} mm is off the "
+                    f"part {start:g}..{end:g} mm"
+                )
+            if low <= station <= high:
+                raise CheckError(
+                    f"{where}.supports: the support at {station:g} mm is inside the "
+                    f"clamp {low:g}..{high:g} mm; a support holds only an overhang"
+                )
     return beam
+
+
+def _supports(value: object, beam: dict, where: str) -> list[float]:
+    """The stations of the supports under an overhang; none for ``"none"``.
+
+    Each support states its kind, its station along the beam and what it
+    stands on; only the station enters the bending, but all three are
+    required so a support is declared as the hardware it is.
+    """
+    if value == "none":
+        return []
+    if not isinstance(value, list) or not value:
+        raise CheckError(f'{where}: expected support tables, or "none"')
+    if beam["axis"] == _SPINDLE:
+        raise CheckError(f"{where}: an upright beam has no overhang to support")
+    stations = []
+    for index, item in enumerate(value, 1):
+        at = f"{where}[{index}]"
+        if not isinstance(item, dict):
+            raise CheckError(f"{at}: expected a table")
+        _fields(item, _SUPPORT_KEYS, _SUPPORT_KEYS, at)
+        for key, choices in (("kind", _SUPPORT_KINDS), ("rests_on", _RESTS_ON)):
+            if item[key] not in choices:
+                raise CheckError(f"{at}.{key}: expected {', '.join(choices)}")
+        stations.append(_number(item["station_mm"], f"{at}.station_mm"))
+    stations.sort()
+    for first, second in pairwise(stations):
+        if second - first <= vise.ROUNDING_MM:
+            raise CheckError(
+                f"{where}: two supports at {first:g} mm; declare each station once"
+            )
+    return stations
 
 
 def _row(
@@ -422,7 +485,12 @@ def _linked_hold(
 
 
 def _vise_link(
-    beam: dict, setup: dict, setup_where: str, shop_data: dict, where: str
+    beam: dict,
+    setup: dict,
+    setup_where: str,
+    shop_data: dict,
+    config: dict,
+    where: str,
 ) -> None:
     """Refuse a beam that contradicts the vise hold it links.
 
@@ -430,23 +498,29 @@ def _vise_link(
     operation's, declares ``vise_left``: the extent end at the hold's left
     overhang, or ``"other"`` when it does not run along the jaws; its clamp
     must be that hold's grip. A plate hold's vise hold must grip the plate,
-    not the part. Only the linked hold is read and validated, at its own
-    path in the setup; ``vise_holding`` validates every hold.
+    not the part; a plate that hangs past the jaws is placed in them (see
+    :func:`_plate_in_jaws`). Only the linked hold is read and validated, at
+    its own path in the setup; ``vise_holding`` validates every hold.
     """
     mapping = beam.get("vise_left")
     if setup.get("vise_hold", "other") == "other":
-        if mapping is not None or "vise_hold" in beam:
-            key = "vise_left" if mapping is not None else "vise_hold"
-            raise CheckError(f"{where}.{key}: the setup declares no vise hold")
+        declared = ["vise_left", "vise_hold"]
+        if beam["hold"] == "plate":
+            declared += ["plate_material", "props"]
+        for key in declared:
+            if key in beam:
+                name = "supports" if key == "props" else key
+                raise CheckError(f"{where}.{name}: the setup declares no vise hold")
         return
     if beam["hold"] == "plate":
-        index, held, _ = _linked_hold(beam, setup, setup_where, shop_data, where)
+        index, held, at = _linked_hold(beam, setup, setup_where, shop_data, where)
         if held["grips"] != "plate":
             raise CheckError(
                 f"{where}: vise hold {index} grips the part, but a plate hold "
                 'seats the part on a plate; declare that hold with grips = "plate" '
                 "and the plate's sizes"
             )
+        _plate_in_jaws(beam, held, index, at, config, where)
         return
     if beam["hold"] != "cantilever":
         return
@@ -494,6 +568,85 @@ def _vise_link(
             f"{grip[0]:g}..{grip[1]:g} mm ({side} overhang {offset:g} mm measured "
             f"from the extent {'start' if at_start else 'end'}, jaw width {width:g} mm)"
         )
+
+
+def _plate_in_jaws(
+    beam: dict, held: dict, index: int, at: str, config: dict, where: str
+) -> None:
+    """Place a vise-gripped plate's jaws on the beam, with the plate's section,
+    material and the supports under its overhang.
+
+    A plate that hangs past the jaws is held only between them, on its
+    parallels: past them it is a cantilever from the jaw side, carrying the
+    part on it. Its section is the hold's (``across_jaws_mm`` wide,
+    ``part_height_mm`` thick: a plate hold's sizes are the plate's), its
+    length the seat's, which must be the hold's ``along_jaws_mm``. The beam
+    names the seat end at the hold's left overhang (``vise_left``), the
+    plate's configured material and its supports, or ``"none"``; each support
+    stands under the plate past the jaws. A plate within the jaws takes none
+    of these.
+    """
+    left, right = vise.overhangs(held, at)
+    declared = [key for key in ("vise_left", "plate_material", "props") if key in beam]
+    if max(left, right) <= vise.ROUNDING_MM:
+        if declared:
+            name = "supports" if declared[0] == "props" else declared[0]
+            raise CheckError(
+                f"{where}.{name}: vise hold {index} holds the plate within the "
+                "jaws; nothing hangs past them"
+            )
+        return
+    if len(declared) < 3:
+        raise CheckError(
+            f"{where}: vise hold {index}'s plate hangs {left:g} and {right:g} mm "
+            'past the jaws; declare vise_left ("start" or "end": the seat end at '
+            "the hold's left overhang), plate_material and supports (the jacks, "
+            'jack screws or stands under the overhang, or "none")'
+        )
+    if beam["vise_left"] not in ("start", "end"):
+        raise CheckError(
+            f'{where}.vise_left: expected "start" or "end"; a plate that hangs '
+            "past the jaws runs along them"
+        )
+    low, high = beam["stations"]
+    along = held["along_jaws_mm"]
+    if abs(high - low - along) > vise.ROUNDING_MM:
+        raise CheckError(
+            f"{where}.seat_mm: the plate {low:g}..{high:g} mm is {high - low:g} mm "
+            f"long, but vise hold {index} grips it {along:g} mm along the jaws"
+        )
+    name = beam["plate_material"]
+    material = config["materials"].get(name) if isinstance(name, str) else None
+    if material is None:
+        raise CheckError(
+            f"{where}.plate_material: {name!r} must select a configured material"
+        )
+    near, far = (left, right) if beam["vise_left"] == "start" else (right, left)
+    jaws = (low + max(near, 0.0), high - max(far, 0.0))
+    if jaws[0] >= jaws[1]:
+        raise CheckError(
+            f"{where}: vise hold {index}'s overhangs {left:g} and {right:g} mm put "
+            f"the jaws off the plate {low:g}..{high:g} mm"
+        )
+    for station in beam["props"]:
+        if not low <= station <= high:
+            raise CheckError(
+                f"{where}.supports: the support at {station:g} mm is off the plate "
+                f"{low:g}..{high:g} mm"
+            )
+        if jaws[0] <= station <= jaws[1]:
+            raise CheckError(
+                f"{where}.supports: the support at {station:g} mm is between the "
+                f"jaws {jaws[0]:g}..{jaws[1]:g} mm; a support holds only the "
+                "plate's overhang"
+            )
+    across = "y" if beam["axis"] == "x" else "x"
+    beam["plate"] = {
+        "jaws": jaws,
+        "section": {across: held["across_jaws_mm"], _SPINDLE: held["part_height_mm"]},
+        "modulus": material["elastic_modulus_gpa"] * 1000,
+        "name": name,
+    }
 
 
 def _axes(beam: dict, kind: str) -> list[str]:
@@ -720,8 +873,84 @@ def _forces(
     }
 
 
-def _deflection(beam: dict, station: float, force: float, rigidity: float):
-    """Deflection (mm) at ``station`` and the governing span's description."""
+def _propped(
+    edge: float,
+    station: float,
+    props: list[float],
+    force: float,
+    rigidity: float,
+    held: str,
+) -> tuple[float, str]:
+    """Bending (mm) under a downward load ``station`` past a held ``edge``,
+    with supports pushing up under the overhang, and its description.
+
+    With no support on that side it is a cantilever from the edge. Otherwise
+    the edge and the supports outward from it are pinned in turn: a load
+    between two is a pinned span, one past the last overhangs the span before
+    it. Pinning the held edge and ignoring the spans' continuity over each
+    support bounds the bending from above.
+    """
+    outward = 1.0 if station > edge else -1.0
+    points = [edge] + [p for p in props if (p - edge) * outward > 0][:: int(outward)]
+    reach = abs(station - edge)
+    if len(points) == 1:
+        text = f"cantilever {reach:.6g} mm from the {held} at {edge:.6g} mm"
+        return cantilever_mm(force, reach, rigidity), text
+    for near, far in pairwise(points):
+        a, b = abs(station - near), abs(far - station)
+        if abs(near - edge) <= reach <= abs(far - edge):
+            first = f"the {held}" if near == edge else "the support"
+            text = (
+                f"pinned span {a + b:.6g} mm between {first} at {near:.6g} mm and "
+                f"the support at {far:.6g} mm, load {a:.6g} mm from the first"
+            )
+            return pinned_mm(force, a, b, rigidity), text
+    near, last = points[-2:]
+    span, beyond = abs(last - near), abs(station - last)
+    text = (
+        f"overhang {beyond:.6g} mm beyond the support at {last:.6g} mm of a pinned "
+        f"span {span:.6g} mm"
+    )
+    return overhang_mm(force, beyond, span, rigidity), text
+
+
+def _hanging(
+    beam: dict, axis: str, station: float, force: float, down: bool
+) -> tuple[float, str]:
+    """The plate's own bending (mm) at ``station`` past the vise jaws, in
+    series with the part on it, and its description; none between the jaws.
+
+    The plate is held between the jaws, on its parallels, whose own give is
+    not modelled; past them it is a cantilever from the jaw side. A downward
+    push is carried by the supports under it (:func:`_propped`); lift and
+    side load bend the bare cantilever, since a support only pushes up. Load
+    along the plate's own length bends nothing.
+    """
+    plate = beam.get("plate")
+    if plate is None or axis == beam["axis"]:
+        return 0.0, ""
+    low, high = plate["jaws"]
+    if low <= station <= high:
+        return 0.0, ""
+    edge = high if station > high else low
+    inertia = section_inertia_mm4(plate["section"], axis)
+    props = beam["props"] if down else []
+    bending, text = _propped(
+        edge, station, props, force, plate["modulus"] * inertia, "jaw side"
+    )
+    return bending, (
+        f", plus the plate {bending:.3g} mm: {text} (plate I {inertia:.6g} mm^4, "
+        f"E {plate['modulus'] / 1000:g} GPa ({plate['name']}))"
+    )
+
+
+def _deflection(
+    beam: dict, station: float, force: float, rigidity: float, down: bool
+) -> tuple[float, str]:
+    """Deflection (mm) at ``station`` and the governing span's description.
+
+    ``down`` is a downward push, which the supports under a cantilever's
+    overhang carry."""
     low, high = beam["stations"]
     if beam["hold"] == "solid":
         if not low <= station <= high:
@@ -733,11 +962,8 @@ def _deflection(beam: dict, station: float, force: float, rigidity: float):
         if low <= station <= high:
             return 0.0, f"inside the clamp {low:g}..{high:g} mm"
         edge = high if station > high else low
-        length = abs(station - edge)
-        return (
-            cantilever_mm(force, length, rigidity),
-            f"cantilever {length:.6g} mm from the clamp edge at {edge:.6g} mm",
-        )
+        props = beam.get("props", []) if down else []
+        return _propped(edge, station, props, force, rigidity, "clamp edge")
     span = high - low
     if not low <= station <= high:
         edge = high if station > high else low
@@ -843,13 +1069,33 @@ def _plate_deflection(
     return bending, text
 
 
+def _propped_candidates(beam: dict) -> list[float]:
+    """Each support under an overhang and each propped span's mid-point:
+    where bending between supports peaks along a traverse."""
+    if "plate" in beam:
+        low, high = beam["plate"]["jaws"]
+    elif beam["hold"] == "cantilever":
+        low, high = beam["stations"]
+    else:
+        return []
+    props = beam.get("props", [])
+    points = []
+    for chain in (
+        [low, *(p for p in reversed(props) if p < low)],
+        [high, *(p for p in props if p > high)],
+    ):
+        points += chain[1:] + [(a + b) / 2 for a, b in pairwise(chain)]
+    return points
+
+
 def _stations(cut: dict, beam: dict, where: str) -> list[float]:
     """Evaluation points: declared stations, or a traverse's worst candidates.
 
     Along a traverse, cantilever and overhang bending grow toward its ends and
     pinned-span bending peaks at mid-span, so its ends and any mid-span point
     inside it bound the whole pass. On a plate every clamp or tab station and
-    every mid-span inside it is a candidate: tabs give most at a tab.
+    every mid-span inside it is a candidate: tabs give most at a tab. So is
+    every support under an overhang and every mid-span it makes.
     """
     declared = {"stations_mm", "traverse_mm"} & cut.keys()
     if len(declared) != 1:
@@ -867,6 +1113,17 @@ def _stations(cut: dict, beam: dict, where: str) -> list[float]:
             inside = supports + [(a + b) / 2 for a, b in pairwise(supports)]
         else:
             inside = []
+        inside += _propped_candidates(beam)
+        if "plate" in beam and "bond" not in beam:
+            # The part's bending peaks between its clamps and the plate's
+            # grows outward from the jaws: their sum may peak anywhere past
+            # them, so each stretch of the pass past the jaws is also
+            # sampled. A bonded part bends nothing: the plate's own peaks
+            # are the candidates above.
+            low, high = beam["plate"]["jaws"]
+            for a, b in ((start, min(end, low)), (max(start, high), end)):
+                if b > a:
+                    inside += [a + (b - a) * i / _SAMPLES for i in range(1, _SAMPLES)]
         stations += [station for station in inside if start < station < end]
         key = "traverse_mm"
     else:
@@ -975,7 +1232,13 @@ def _limits(
 
 
 def _bonded_cut(
-    cut: dict, kind: str, beam: dict, forces: dict, stations: list[float], where: str
+    cut: dict,
+    kind: str,
+    beam: dict,
+    forces: dict,
+    stations: list[float],
+    hangs: bool,
+    where: str,
 ) -> None:
     """Refuse a cut whose forces exceed the bond under any declared piece.
 
@@ -983,10 +1246,12 @@ def _bonded_cut(
     of a side or slot cut acts at the piece's edge, where a rigid footing
     carries four times the mean stress (F/A plus the moment of a load at the
     edge of a rectangle), on the piece's lift area. A downward push, a
-    downcut tool's helix force included, is taken by the plate.
+    downcut tool's helix force included, is taken by the plate. A cut that
+    ``hangs`` past the vise jaws on a plate is also judged by its bending, so
+    only it may declare deflection limits.
     """
     unused = sorted({"max_deflection_mm", "finish_cut", "finish_stock_mm"} & cut.keys())
-    if unused:
+    if unused and not hangs:
         raise CheckError(
             f"{where}.{unused[0]}: a bonded part bends nothing; its cut is "
             "compared with the bond's strength, not a deflection limit"
@@ -1042,37 +1307,50 @@ def _check_cut(
         raise CheckError(
             f"{where}.material: {name!r} must select a configured material"
         )
-    if "bond" in beam:
+    bonded = "bond" in beam
+    tool = context["tools"].get(operation.get("tool"))
+    if bonded:
         stations = _stations(cut, beam, where)
         cutter = _cutter(cut, kind, operation, where)
-        forces = {}
-        if kind not in _THRUST:
-            tool = context["tools"].get(operation.get("tool"))
-            forces = _forces(cut, kind, (name, material), config, cutter, tool, where)
-        _bonded_cut(cut, kind, beam, forces, stations, where)
-        return
-    axes = _axes(beam, kind)
-    # A seat only takes a downward push; every milling cut also loads it
-    # across the spindle, and side and slot cuts lift.
-    if beam["hold"] == "solid" and kind not in _THRUST:
-        raise CheckError(
-            f"{where}: a solid seat resists only the downward push of a drill or "
-            f"plunge, not a {kind} cut's cross-spindle force or lift; declare a "
-            "cantilever or between beam for this cut"
+        # A bonded part bends nothing of its own, but rides on a plate that
+        # may hang past the vise jaws.
+        jaws = beam["plate"]["jaws"] if "plate" in beam else None
+        hangs = jaws is not None and any(
+            not jaws[0] <= station <= jaws[1] for station in stations
         )
-    stations = _stations(cut, beam, where)
-    limits = _limits(cut, phase, axes, config, position, where)
-    cutter = _cutter(cut, kind, operation, where)
-    if not axes:
-        # Thrust along an upright beam compresses it; no force is needed.
-        return
-    tool = context["tools"].get(operation.get("tool"))
-    forces = _forces(cut, kind, (name, material), config, cutter, tool, where)
+        forces = {}
+        if kind not in _THRUST or hangs:
+            forces = _forces(cut, kind, (name, material), config, cutter, tool, where)
+        _bonded_cut(cut, kind, beam, forces, stations, hangs, where)
+        if not hangs:
+            return
+        axes = _axes(beam, kind)
+        limits = _limits(cut, phase, axes, config, position, where)
+    else:
+        axes = _axes(beam, kind)
+        # A seat only takes a downward push; every milling cut also loads it
+        # across the spindle, and side and slot cuts lift.
+        if beam["hold"] == "solid" and kind not in _THRUST:
+            raise CheckError(
+                f"{where}: a solid seat resists only the downward push of a drill "
+                f"or plunge, not a {kind} cut's cross-spindle force or lift; "
+                "declare a cantilever or between beam for this cut"
+            )
+        stations = _stations(cut, beam, where)
+        limits = _limits(cut, phase, axes, config, position, where)
+        cutter = _cutter(cut, kind, operation, where)
+        if not axes:
+            # Thrust along an upright beam compresses it; no force is needed.
+            return
+        forces = _forces(cut, kind, (name, material), config, cutter, tool, where)
     modulus = material["elastic_modulus_gpa"] * 1000
+    plate = beam["hold"] == "plate"
     worst = None
     for axis in axes:
         force, component = forces[_SPINDLE if axis == _SPINDLE else "across"]
-        plate = beam["hold"] == "plate"
+        # A downward push: drill and plunge thrust, end and face cuts, and a
+        # downcut's helix. Only it bears on the supports under an overhang.
+        down = axis == _SPINDLE and not forces["lifts"]
         if plate and axis == beam["axis"]:
             inertia = section_inertia_mm4(beam["tabs"]["section"], axis)
         elif "section" in beam:
@@ -1081,7 +1359,9 @@ def _check_cut(
             inertia = 0.0
         for station in stations:
             try:
-                if plate:
+                if bonded:
+                    deflection, span = 0.0, f"bonded to the {beam['seat']}"
+                elif plate:
                     deflection, span = _plate_deflection(
                         beam,
                         axis,
@@ -1089,28 +1369,37 @@ def _check_cut(
                         force,
                         modulus,
                         kind,
-                        forces.get("lifts", True),
+                        forces["lifts"],
                     )
                 else:
                     deflection, span = _deflection(
-                        beam, station, force, modulus * inertia
+                        beam, station, force, modulus * inertia, down
                     )
             except CheckError as error:
                 raise CheckError(f"{where}: {error}") from error
+            bends = deflection > 0
+            hanging, text = _hanging(beam, axis, station, force, down)
+            deflection += hanging
+            span += text
             if not math.isfinite(deflection):
                 raise CheckError(f"{where}: numerical range exceeded")
             if limits[axis] is None or deflection <= limits[axis][0]:
                 continue
             if worst is None or deflection > worst[0]:
-                worst = (deflection, axis, station, span, component, inertia)
+                worst = (deflection, axis, station, span, component, inertia, bends)
     if worst is None:
         return
-    deflection, axis, station, span, component, inertia = worst
+    deflection, axis, station, span, component, inertia, bends = worst
+    # The part's own section and modulus are named only when it bends.
+    own = (
+        f", I {inertia:.6g} mm^4, E {material['elastic_modulus_gpa']:g} GPa ({name})"
+        if bends
+        else ""
+    )
     raise CheckError(
         f"{where}: estimated bending {deflection:.3g} mm along {axis} exceeds the "
         f"{limits[axis][1]} at station {station:.6g} mm, {span}; "
-        f"{component}, I {inertia:.6g} mm^4, E {material['elastic_modulus_gpa']:g} "
-        f"GPa ({name}); static estimate at the cut, not measured error"
+        f"{component}{own}; static estimate at the cut, not measured error"
     )
 
 
@@ -1212,7 +1501,9 @@ def check(plan: LoadedPlan, config: dict) -> None:
         setup_beam = setup["beam"]
         if setup_beam != "other":
             setup_beam = _beam(setup_beam, f"{where}.beam")
-            _vise_link(setup_beam, setup, where, plan.shop_data, f"{where}.beam")
+            _vise_link(
+                setup_beam, setup, where, plan.shop_data, config, f"{where}.beam"
+            )
         for op_where, operation in numbered:
             speed = operation.get("speed_kind")
             if "tool" in operation and speed not in ("spindle", "other"):
@@ -1247,7 +1538,9 @@ def check(plan: LoadedPlan, config: dict) -> None:
             beam = setup_beam
             if "beam" in operation:
                 beam = _beam(operation["beam"], f"{op_where}.beam")
-                _vise_link(beam, setup, where, plan.shop_data, f"{op_where}.beam")
+                _vise_link(
+                    beam, setup, where, plan.shop_data, config, f"{op_where}.beam"
+                )
             # A cut's own material wins over the operation's milling_material.
             cut_context = {
                 **context,

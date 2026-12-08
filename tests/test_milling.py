@@ -640,10 +640,10 @@ def _strap(beam: dict, cut: dict, tool: dict | None = None, **setup) -> None:
     )
 
 
-def _refused(beam: dict, cut: dict) -> tuple[float, str]:
+def _refused(beam: dict, cut: dict, **setup) -> tuple[float, str]:
     """The refusal's estimated bending (mm) and its text."""
     with pytest.raises(CheckError) as caught:
-        _strap(beam, cut)
+        _strap(beam, cut, **setup)
     text = str(caught.value)
     return float(re.search(r"estimated bending ([0-9.e-]+) mm", text)[1]), text
 
@@ -911,18 +911,179 @@ def test_an_accepted_bond_is_judged_on_its_strengths_as_written():
         _strap(accepted, through)
 
 
+# The flat's 330.2 mm sub-plate, 76.2 × 6.35 mm 6061, centred in the 158.67 mm
+# jaws: 85.76 mm past the left jaw side, 85.77 past the right. In the beam's
+# frame the jaws hold 73.06..231.734 mm; the flat's ends hang about 73 mm past.
+PLATE_HOLD = dict(
+    HOLD,
+    grips="plate",
+    across_jaws_mm=76.2,
+    along_jaws_mm=330.2,
+    part_height_mm=6.35,
+    parallel_height_mm=25.4,
+    overhang_mm=[85.76, "rest"],
+)
+HANGING = PLATE | {"vise_left": "start", "plate_material": "aluminum_6061"}
+# A jack under each plate end, 6.35 mm in from it.
+JACKS = [
+    {"kind": "jack", "station_mm": -6.35, "rests_on": "table"},
+    {"kind": "jack_screw", "station_mm": 311.15, "rests_on": "block"},
+]
+
+
 def test_a_plate_in_a_vise_is_gripped_by_its_plate_not_the_part():
     cut = SLOT | {"stations_mm": 152.4}
-    # Clamped to the table: no vise hold to link.
+    # Clamped to the table: no vise hold to link, and no overhang to support.
     _strap(PLATE, cut, vise_hold="other")
-    with pytest.raises(CheckError, match="vise_hold: the setup declares no vise hold"):
-        _strap(PLATE | {"vise_hold": 1}, cut, vise_hold="other")
+    for key, value in (("vise_hold", 1), ("supports", "none")):
+        with pytest.raises(CheckError, match=f"{key}: the setup declares no vise"):
+            _strap(PLATE | {key: value}, cut, vise_hold="other")
     with pytest.raises(CheckError, match="vise hold 1 grips the part, but a plate"):
         _strap(PLATE, cut, vise_hold=dict(HOLD))
-    plate = dict(HOLD, grips="plate")
-    _strap(PLATE, cut, vise_hold=plate)
-    _strap(PLATE | {"vise_hold": 2}, cut, vise_hold=[dict(HOLD), plate])
+    # Jaws longer than the plate: nothing hangs past them, nothing to declare.
+    within = dict(PLATE_HOLD, along_jaws_mm=150, overhang_mm=[-4, "rest"])
+    _strap(PLATE, cut, vise_hold=within)
+    _strap(PLATE | {"vise_hold": 2}, cut, vise_hold=[dict(HOLD), within])
+    with pytest.raises(CheckError, match="supports: vise hold 1 holds the plate"):
+        _strap(PLATE | {"supports": "none"}, cut, vise_hold=within)
     # A cantilever cannot take its clamp from jaws that grip a plate.
     beam = copy.deepcopy(SETUP["beam"]) | {"vise_left": "start"}
     with pytest.raises(CheckError, match="vise hold 1 grips a plate, not this part"):
-        _strap(beam, cut, vise_hold=plate)
+        _strap(beam, cut, vise_hold=within)
+
+
+def test_a_plate_hanging_past_the_jaws_bends_unless_supported_under_it():
+    hold = {"vise_hold": dict(PLATE_HOLD)}
+    # The overhang must be declared: which seat end is at the left jaw, the
+    # plate's material and what stands under it, if anything.
+    with pytest.raises(CheckError, match="plate hangs 85.76 and 85.7662 mm past"):
+        _strap(PLATE, SKIM, **hold)
+    for bad, message in (
+        ({"vise_left": "other"}, 'vise_left: expected "start" or "end"'),
+        ({"plate_material": "unobtainium"}, "plate_material: 'unobtainium' must"),
+        ({"seat_mm": [0, 317.5]}, "the plate 0..317.5 mm is 317.5 mm long"),
+        ({"supports": []}, 'supports: expected support tables, or "none"'),
+    ):
+        with pytest.raises(CheckError, match=re.escape(message)):
+            _strap(HANGING | {"supports": "none"} | bad, SKIM, **hold)
+
+    # Unsupported, the finish face skim's 31 N downward push at the flat's
+    # right end bends the 6.35 mm plate 0.0353 mm, over the 0.025 mm finish
+    # limit, though the flat itself, seated on the plate, bends nothing.
+    with pytest.raises(CheckError) as caught:
+        _strap(HANGING | {"supports": "none"}, SKIM, **hold)
+    text = str(caught.value)
+    assert "exceeds the finish limit 0.025 mm at station 304.8 mm" in text
+    assert "seated on faced sub-plate, plus the plate" in text
+    assert "cantilever 73.0662 mm from the jaw side at 231.734 mm" in text
+    push = float(re.search(r"axial force ([0-9.]+) N", text)[1])
+    rigidity = 70.3e3 * section_inertia_mm4({"y": 76.2, "z": 6.35}, "z")
+    bending = float(re.search(r"estimated bending ([0-9.]+) mm", text)[1])
+    assert bending == pytest.approx(cantilever_mm(push, 73.0662, rigidity), rel=1e-2)
+    assert bending == pytest.approx(0.0353, abs=5e-4)
+
+    # A jack under each plate end carries the push, and the skim passes.
+    # Pinned from the jaw side to the jack, a drill's thrust at the flat's
+    # end (its only load, along z) bends the plate as that span.
+    supported = HANGING | {"supports": JACKS}
+    _strap(supported, SKIM, **hold)
+    drill = {"name": "end hole", "kind": "drill", "phase": "finish"}
+    drill |= {"material": "steel_1018", "cutter_dia_mm": 9.921875, "flutes": 2}
+    drill |= {"feed_per_tooth_mm": 0.05, "stations_mm": 0}
+    with pytest.raises(CheckError, match="exceeds the rough limit"):
+        _strap(HANGING | {"supports": "none"}, drill | {"phase": "rough"}, **hold)
+    bending, text = _refused(supported, drill | {"max_deflection_mm": 1e-9}, **hold)
+    assert "pinned span 79.41 mm between the jaw side at 73.06 mm and the support" in (
+        text
+    )
+    thrust = float(re.search(r"drill thrust ([0-9.e+]+) N", text)[1])
+    assert bending == pytest.approx(pinned_mm(thrust, 73.06, 6.35, rigidity), rel=1e-2)
+    # A jack only pushes up: the slot's helix lift bends the bare cantilever
+    # all the same, here 34.96 mm past the jaw at a clamp, where the flat
+    # itself does not bend.
+    lift = SLOT | {"stations_mm": 38.1, "max_deflection_mm": 1e-9}
+    alone, _ = _refused(HANGING | {"supports": "none"}, lift, **hold)
+    propped, text = _refused(supported, lift, **hold)
+    assert propped == alone and "cantilever 34.96 mm from the jaw side" in text
+
+    # A support stands under the plate's overhang, never off the plate or
+    # between the jaws.
+    for station, message in (
+        (320, "the support at 320 mm is off the plate -12.7..317.5 mm"),
+        (100, "the support at 100 mm is between the jaws 73.06..231.734 mm"),
+    ):
+        jacks = [JACKS[0] | {"station_mm": station}]
+        with pytest.raises(CheckError, match=re.escape(message)):
+            _strap(HANGING | {"supports": jacks}, SKIM, **hold)
+    for bad, message in (
+        ({"kind": "clamp"}, "kind: expected jack, jack_screw, stand, other"),
+        ({"rests_on": "air"}, "rests_on: expected table, block, other"),
+    ):
+        with pytest.raises(CheckError, match=re.escape(message)):
+            _strap(HANGING | {"supports": [JACKS[0] | bad]}, SKIM, **hold)
+    # Two supports at one station would make a zero span.
+    twice = [JACKS[0], JACKS[0] | {"kind": "stand"}]
+    with pytest.raises(CheckError, match="two supports at -6.35 mm"):
+        _strap(HANGING | {"supports": twice}, SKIM, **hold)
+    # Overhangs that put the jaws off the plate are refused, not inverted.
+    off = dict(PLATE_HOLD, overhang_mm=[400, "rest"])
+    with pytest.raises(CheckError, match="put the jaws off the plate"):
+        _strap(HANGING | {"supports": "none"}, SKIM, vise_hold=off)
+
+
+def test_a_bonded_part_rides_on_a_hanging_plate():
+    hanging = BONDED | {"vise_left": "start", "plate_material": "aluminum_6061"}
+    hold = {"vise_hold": dict(PLATE_HOLD)}
+    with pytest.raises(CheckError) as caught:
+        _strap(hanging | {"supports": "none"}, SKIM, **hold)
+    assert "bonded to the faced sub-plate, plus the plate" in str(caught.value)
+    _strap(hanging | {"supports": JACKS}, SKIM, **hold)
+    # Between the jaws the bond alone is judged, as before.
+    _strap(hanging | {"supports": "none"}, SKIM | {"traverse_mm": [80, 220]}, **hold)
+    # There a deflection limit compares nothing and is refused; past the jaws
+    # it tightens the plate's.
+    tight = SKIM | {"max_deflection_mm": 1e-9}
+    with pytest.raises(CheckError, match="a bonded part bends nothing"):
+        _strap(
+            hanging | {"supports": JACKS}, tight | {"traverse_mm": [80, 220]}, **hold
+        )
+    with pytest.raises(CheckError, match="exceeds the finish limit 1e-09 mm"):
+        _strap(hanging | {"supports": JACKS}, tight, **hold)
+
+
+def test_supports_under_a_cantilever_carry_only_its_downward_push():
+    setup = copy.deepcopy(SETUP)
+    setup["beam"].update(clamp_mm=[142.11935, 300.79315])
+    drill = setup["operations"][0]["milling_cuts"][0] | {"max_deflection_mm": 1e-9}
+    drill |= {"name": "hole", "kind": "drill", "stations_mm": 60}
+    drill |= {"cutter_dia_mm": 3.454, "feed_per_tooth_mm": 0.05}
+    for key in ("axial_doc_mm", "radial_woc_mm", "rpm", "feed_mm_min"):
+        drill.pop(key, None)
+    setup["operations"][0]["milling_cuts"] = [drill]
+    del setup["operations"][0]["rpm"]
+
+    def bending(beam):
+        setup["beam"] = beam
+        with pytest.raises(CheckError) as caught:
+            _check(setup)
+        text = str(caught.value)
+        return float(re.search(r"estimated bending ([0-9.e-]+) mm", text)[1]), text
+
+    alone, text = bending(dict(setup["beam"]))
+    assert "cantilever 82.1193 mm from the clamp edge" in text
+    jack = {"kind": "jack", "station_mm": 10, "rests_on": "table"}
+    propped, text = bending(setup["beam"] | {"supports": [jack]})
+    assert "between the clamp edge at 142.119 mm and the support at 10 mm" in text
+    # Pinned 82.12 mm from the clamp edge and 50 mm from the jack, the
+    # cantilever's a³ becomes a²b²/(a + b).
+    assert propped / alone == pytest.approx(50**2 / (82.11935 * 132.11935), rel=1e-2)
+    for station, message in ((-5, "is off the part"), (200, "is inside the clamp")):
+        setup["beam"]["supports"] = [jack | {"station_mm": station}]
+        with pytest.raises(CheckError, match=f"support at {station} mm {message}"):
+            _check(setup)
+    # A side cut's helix lift bends the bare cantilever: the jack only pushes up.
+    side = SETUP["operations"][0]["milling_cuts"][0] | {"stations_mm": 60}
+    setup["operations"][0] = copy.deepcopy(SETUP["operations"][0])
+    setup["operations"][0]["milling_cuts"] = [side | {"max_deflection_mm": 1e-9}]
+    beam = dict(SETUP["beam"], clamp_mm=[142.11935, 300.79315])
+    assert bending(beam | {"supports": [jack]}) == bending(beam)

@@ -49,6 +49,17 @@ _binding: ContextVar[tuple[CadData, dict]] = ContextVar("_binding")
 _family: ContextVar[dict | None] = ContextVar("_family", default=None)
 # The plan's fluid resolver while a layout runs, for ``{{fluid.*}}`` labels.
 _fluid: ContextVar[FluidToken | None] = ContextVar("_fluid", default=None)
+# The supports the picture's setup or operation stands under its overhang
+# (its beam's ``supports``), while a layout runs: (kind, station mm along the
+# beam, what it rests on) each.
+_supports: ContextVar[tuple[tuple[str, float, str], ...]] = ContextVar(
+    "_supports", default=()
+)
+
+
+def declared_supports() -> tuple[tuple[str, float, str], ...]:
+    """The picture's declared supports: (kind, station mm, rests on) each."""
+    return _supports.get()
 
 
 def _bound(text: str) -> str:
@@ -710,11 +721,14 @@ def render_cad_svg(
     *,
     parts: dict | None = None,
     fluid: FluidToken | None = None,
+    supports: tuple[tuple[str, float, str], ...] = (),
 ) -> bytes:
     """Return the SVG with CAD/process tokens bound and feature groups filled.
 
     ``parts`` is a family plan's part map, for an authored SVG's qualified
-    ``{{cad.PART.KEY}}`` tokens; ``fluid`` resolves ``{{fluid.*}}`` tokens."""
+    ``{{cad.PART.KEY}}`` tokens; ``fluid`` resolves ``{{fluid.*}}`` tokens;
+    ``supports`` are the beam's declared supports, for a layout that draws
+    them."""
     try:
         root = ElementTree.fromstring(content)
     except ElementTree.ParseError as error:
@@ -759,9 +773,11 @@ def render_cad_svg(
     token = _binding.set((cad, parameters))
     family = _family.set(parts)
     fluids = _fluid.set(fluid)
+    held = _supports.set(supports)
     try:
         view, groups = layout(cad.values, parameters, root)
     finally:
+        _supports.reset(held)
         _fluid.reset(fluids)
         _family.reset(family)
         _binding.reset(token)

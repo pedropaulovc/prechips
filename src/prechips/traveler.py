@@ -1689,6 +1689,36 @@ def used_diagrams(setup: dict, profile: Profile) -> dict[int, dict]:
     }
 
 
+def _beam_supports(beam: object, where: str) -> tuple[tuple[str, float, str], ...]:
+    """The supports a picture's beam stands under its overhang, for the
+    layouts that draw them: (kind, station mm, what it rests on) each.
+    ``milling_deflection`` validates them; a sheet rendered without that
+    check still refuses supports it cannot draw."""
+    supports = beam.get("supports", "none") if isinstance(beam, dict) else "none"
+    if supports == "none":
+        return ()
+    drawn = []
+    for item in supports if isinstance(supports, list) and supports else [None]:
+        station = item.get("station_mm") if isinstance(item, dict) else None
+        try:
+            station = float(station) if type(station) in (int, float) else None
+        except OverflowError:
+            station = None
+        if not (
+            isinstance(item, dict)
+            and isinstance(item.get("kind"), str)
+            and station is not None
+            and isfinite(station)
+            and isinstance(item.get("rests_on"), str)
+        ):
+            raise PlanError(
+                f"{where}: beam supports: expected kind, a finite station_mm and "
+                "rests_on for each"
+            )
+        drawn.append((item["kind"], station, item["rests_on"]))
+    return tuple(drawn)
+
+
 def _diagram_html(
     diagram: dict,
     where: str,
@@ -1698,6 +1728,7 @@ def _diagram_html(
     caption: str | None = None,
     parts: dict | None = None,
     fluid: FluidToken | None = None,
+    supports: tuple[tuple[str, float, str], ...] = (),
 ) -> tuple[str, set[str]]:
     """Return a setup's or operation's picture figure and the roles it draws.
 
@@ -1718,6 +1749,7 @@ def _diagram_html(
                     parameters,
                     parts=parts,
                     fluid=fluid,
+                    supports=supports,
                 )
                 for cad, parameters in scopes
             }
@@ -2117,6 +2149,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 loaded.parts or None,
                 loaded.fluid
                 and loaded.fluid(materials.resolve("material_key", plan, setup)),
+                _beam_supports(setup.get("beam"), where),
             )
             drawn |= roles
             # The picture stands beside the setup's facts at its own width
@@ -2152,10 +2185,13 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             if grouped:
                 # Setup-picture styling, plus a class of its own so setup
                 # pictures can still be counted apart.
+                op_where = (
+                    f"setup {setup_number} ({setup['title']}), Op {operation_number}"
+                    " diagram"
+                )
                 diagram, roles = _diagram_html(
                     pictures[op_index],
-                    f"setup {setup_number} ({setup['title']}), Op {operation_number}"
-                    " diagram",
+                    op_where,
                     "setup-diagram op-picture",
                     source_dir,
                     loaded.scopes(pictures[op_index], operation, setup),
@@ -2165,6 +2201,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     and loaded.fluid(
                         materials.resolve("material_key", plan, setup, operation)
                     ),
+                    _beam_supports(operation.get("beam", setup.get("beam")), op_where),
                 )
                 drawn |= roles
                 op_diagrams = True
