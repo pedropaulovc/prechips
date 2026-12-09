@@ -1,8 +1,14 @@
 """Tests for built-in and custom TOML rendering profiles."""
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
+from prechips import checks
+from prechips.checks import Check, Stage
 from prechips.profiles import HOBBY, PRO, ProfileError, load_profile
+from prechips.traveler import LoadedPlan
 
 
 def test_builtin_profile_check_membership():
@@ -57,3 +63,26 @@ def test_custom_profile_loads_positive_line_caps(tmp_path):
     loaded = load_profile(str(profile))
     assert loaded.max_work_lines == 6
     assert loaded.max_check_lines == 4
+
+
+def test_post_render_check_still_receives_configured_argument(monkeypatch):
+    seen: list[tuple] = []
+
+    def fake_check(*args):
+        seen.append(args)
+
+    monkeypatch.setitem(
+        checks.CHECKS,
+        "dummy_post",
+        Check(
+            module="prechips._dummy_post",
+            config="profile",
+            stage=Stage.POST_RENDER,
+        ),
+    )
+    monkeypatch.setattr(
+        checks, "import_module", lambda _name: SimpleNamespace(check=fake_check)
+    )
+    plan = LoadedPlan({}, Path("plan.toml"), None, {}, None, {})
+    checks.run("dummy_post", plan, profile=HOBBY, html="<html/>")
+    assert seen == [(plan, HOBBY, "<html/>")]

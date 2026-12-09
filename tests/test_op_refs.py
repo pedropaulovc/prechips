@@ -41,6 +41,11 @@ def _plan(
         ("As Op 10 says.", [("op", [10], [], [])]),
         ("Ops 10–30 and 40 in the vise.", [("op", [10, 30, 40], [(10, 30)], [])]),
         ("Ops 20, 30 and 40.", [("op", [20, 30, 40], [], [])]),
+        ("Ops 10, 20, and 99.", [("op", [10, 20, 99], [], [])]),
+        ("Setups 1, 2, or 9.", [("setup", [1, 2, 9], [], [])]),
+        ("Ops 10, 20-999 - face.", [("op", [10, 20, 999], [(20, 999)], [])]),
+        ("Ops 10–20, 1/4-20 bolt.", [("op", [10, 20], [(10, 20)], [])]),
+        ("Ops 10–20, 5/16-18.", [("op", [10, 20], [(10, 20)], [])]),
         ("Ops 50/60 probe each boss.", [("op", [50, 60], [], [])]),
         (
             "Ops 20 to 60 and 80 through 100.",
@@ -344,3 +349,21 @@ def test_opening_order_g_title_inheritance_and_tspan_separation(tmp_path):
     )
     with pytest.raises(CheckError, match="names an operation without a diagram"):
         check(loaded)
+
+    # Opening references separated by em-dash or middot still check the Op number.
+    loaded.data["setups"][0].pop("diagram")
+    (tmp_path / "op20.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80">'
+        '<text class="title" x="10" y="20">Setup 1 — Op 20: drill</text></svg>',
+        encoding="utf-8",
+    )
+    check(loaded)
+
+    for sep in ("—", "·", "-"):
+        (tmp_path / "op20.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80">'
+            f'<text class="title" x="10" y="20">Setup 1 {sep} Op 30: drill</text></svg>',
+            encoding="utf-8",
+        )
+        with pytest.raises(CheckError, match="opens with 'Op 30', not its own Op 20"):
+            check(loaded)

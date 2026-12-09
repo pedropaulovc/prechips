@@ -28,25 +28,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree
 
+from prechips.cad_diagrams import SVG_NS
 from prechips.checks import CheckError
+from prechips.diagram_clip import SKIPPED_SVG_TAGS
 
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
 
-_SVG_NS = "{http://www.w3.org/2000/svg}"
-_SKIPPED_SVG = frozenset(
-    {
-        "defs",
-        "symbol",
-        "clipPath",
-        "mask",
-        "pattern",
-        "marker",
-        "title",
-        "desc",
-        "style",
-    }
-)
+_SVG_PREFIX = f"{{{SVG_NS}}}"
 _POSITION_ATTRS = ("x", "y", "dx", "dy")
 
 # A measurement, thread/drill spec, or count that may follow a comma or
@@ -54,7 +43,7 @@ _POSITION_ATTRS = ("x", "y", "dx", "dy")
 # "Ops 10–20, 11/32 drill", "Ops 10–20, 1/2 in end mill", "Op 70, 1.00 out",
 # "Setups 2–3, 1-2-3 blocks", "Setup 2 and 3 holes").
 _SPEC_NOUNS = (
-    r"in\b|mm\b|[\"″-]|tpi\b|unc\b|unf\b|unef\b|taps?\b|drills?\b|reamers?\b"
+    r"in\b|mm\b|[\"″]|tpi\b|unc\b|unf\b|unef\b|taps?\b|drills?\b|reamers?\b"
     r"|end\s+mills?\b|mills?\b|bolts?\b|screws?\b|nuts?\b|studs?\b|dies?\b"
     r"|pins?\b|shanks?\b|bits?\b|bars?\b|plates?\b|stock\b|blanks?\b"
     r"|threads?\b|holes?\b|bores?\b"
@@ -63,6 +52,7 @@ _NOT_A_REF_TAIL = (
     r"(?="
     r"\.\d"
     r"|-\d+-\d+"
+    r"|/\d+-\d+"
     rf"|(?:[-/]\d+)\s*(?:{_SPEC_NOUNS})"
     r"|\s*(?:in/(?:min|rev)\b|mm\b|rpm\b|sfm\b|deg\b|°|%|tpi\b|unc\b|unf\b"
     r"|unef\b|min\b|hr\b|hrs\b|passes\b|holes\b|blanks\b|parts\b|times\b"
@@ -74,12 +64,14 @@ _NOT_A_REF_TAIL = (
 _LEAD_NUM = r"\d+(?!\w|\.\d)"
 _CONT_NUM = rf"\d+(?!\w|{_NOT_A_REF_TAIL})"
 
-# Plural references accept commas as well as ranges and conjunctions
-# ("Ops 40, 90, 100 and 110", "Setups 1–6, 9 and 12", "Ops 500/540").
+# Plural references accept commas (including Oxford ", and "/ ", or ") as well as
+# ranges and conjunctions ("Ops 40, 90, 100, and 110", "Setups 1–6, 9 and 12").
 # Singular references accept ranges and conjunctions ("Op 10–30", "Op 10/20",
 # "Setup 2 and 3") but stop at a bare comma so "Setup 2, 2 parallels" stays one.
 # Em-dash (—) is a clause separator ("Setup 2 — 1st face"), never a range dash.
-_PLURAL_CONT = rf"(?:\s*(?:,|/|&|[–-]|\b(?:and|or|to|through)\b)\s*{_CONT_NUM})"
+_PLURAL_CONT = (
+    rf"(?:\s*(?:,\s*(?:and|or)\b|,|/|&|[–-]|\b(?:and|or|to|through)\b)\s*{_CONT_NUM})"
+)
 _SINGULAR_CONT = rf"(?:\s*(?:/|&|[–-]|\b(?:and|or|to|through)\b)\s*{_CONT_NUM})"
 
 _REF_PATTERN = re.compile(
@@ -174,7 +166,7 @@ def _opening_references(
         kind = "op" if word.startswith("op") else "setup"
         numbers, ranges, backwards = _parse_body(body)
         found.append((kind, match.group(0), numbers, ranges, backwards))
-        rest = rest[match.end() :].lstrip(" ,:")
+        rest = rest[match.end() :].lstrip(" ,:—–-;·")
     return found
 
 
@@ -264,8 +256,8 @@ def _join_svg_text(element: ElementTree.Element) -> str:
     def collect(node: ElementTree.Element, *, positioned: bool = False) -> None:
         append(node.text, force_space=positioned)
         for child in node:
-            child_tag = child.tag.removeprefix(_SVG_NS)
-            if child_tag not in _SKIPPED_SVG:
+            child_tag = child.tag.removeprefix(_SVG_PREFIX)
+            if child_tag not in SKIPPED_SVG_TAGS:
                 has_pos = any(child.get(attr) is not None for attr in _POSITION_ATTRS)
                 collect(child, positioned=has_pos)
             append(child.tail)
@@ -277,15 +269,14 @@ def _join_svg_text(element: ElementTree.Element) -> str:
 def _svg_texts(svg_path: Path) -> list[tuple[str, str]]:
     """Return ``[("title" | "text", text), ...]`` from a readable local SVG file."""
     try:
-        raw = svg_path.read_text(encoding="utf-8-sig")
-        root = ElementTree.fromstring(raw)
-    except (OSError, UnicodeError, ElementTree.ParseError):
+        root = ElementTree.fromstring(svg_path.read_bytes())
+    except (OSError, ElementTree.ParseError):
         return []
     found: list[tuple[str, str]] = []
 
     def walk(element: ElementTree.Element, in_title: bool) -> None:
-        tag = element.tag.removeprefix(_SVG_NS)
-        if tag in _SKIPPED_SVG:
+        tag = element.tag.removeprefix(_SVG_PREFIX)
+        if tag in SKIPPED_SVG_TAGS:
             return
         classes = (element.get("class") or "").split()
         is_title = in_title or "title" in classes

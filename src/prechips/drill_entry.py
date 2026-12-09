@@ -76,6 +76,14 @@ class _HexCorner(Enum):
     ONLY = "only"
 
 
+class _EntryForm(Enum):
+    """How an operation declared ``drill_entry``."""
+
+    NONE = "none"
+    FLAT_SOLID = "flat_solid"
+    DECLARED = "declared"
+
+
 @dataclass(frozen=True)
 class _Context:
     tool_ids: set[str]
@@ -403,17 +411,17 @@ def _check_operation_entries(
     op_where: str,
     ctx: _Context,
     answered: set[tuple[str | None, str, str]],
-) -> tuple[dict[str | None, set[str]], bool]:
+) -> tuple[dict[str | None, set[str]], _EntryForm]:
     """Validate an operation's ``drill_entry`` field, returning per-part coverage."""
     covered_by_part: dict[str | None, set[str]] = {}
     if "drill_entry" not in operation:
-        return covered_by_part, False
+        return covered_by_part, _EntryForm.NONE
 
     normalized = _normalize_entries(operation["drill_entry"], op_where)
     if normalized == "flat_solid":
         if not operation.get("tool"):
             raise CheckError(f"{op_where}.drill_entry: requires an operation tool")
-        return covered_by_part, True
+        return covered_by_part, _EntryForm.FLAT_SOLID
 
     for e_idx, entry in enumerate(normalized, 1):
         e_where = (
@@ -439,7 +447,7 @@ def _check_operation_entries(
                 continue
             _check_feature_ref(e_where, pid, feature, condition, ctx)
             answered.add((pid, feature, condition))
-    return covered_by_part, False
+    return covered_by_part, _EntryForm.DECLARED
 
 
 def _check_hex_corner_op(
@@ -448,14 +456,14 @@ def _check_hex_corner_op(
     operation: dict,
     op_where: str,
     covered_by_part: dict[str | None, set[str]],
-    explicit_flat_solid: bool,
+    entry_form: _EntryForm,
     hex_mode: _HexCorner,
     ctx: _Context,
 ) -> None:
     """Enforce corner-ridge entry prep on twist drills in ``hex_corner`` setups."""
     if hex_mode is _HexCorner.NONE or operation.get("drilling") != "twist_drill":
         return
-    if explicit_flat_solid:
+    if entry_form is _EntryForm.FLAT_SOLID:
         if hex_mode is _HexCorner.MIXED:
             return
         raise CheckError(
@@ -504,8 +512,8 @@ def check(plan: LoadedPlan) -> None:
     part_ids = set(plan.parts)
     hazards_by_part, features_by_part = _collect_manifest_hazards(plan)
     routes = (
-        {pid: _route_ops(plan, pid) for pid in part_ids}
-        if part_ids
+        {pid: _route_ops(plan, pid) for pid in plan.parts}
+        if plan.parts
         else {None: _route_ops(plan, None)}
     )
     ctx = _Context(
@@ -525,7 +533,7 @@ def check(plan: LoadedPlan) -> None:
         for operation in setup["operations"]:
             op_num += 10
             op_where = f"{setup_where}, Op {op_num}"
-            covered_by_part, explicit_flat_solid = _check_operation_entries(
+            covered_by_part, entry_form = _check_operation_entries(
                 op_num, setup_num, setup, operation, op_where, ctx, answered
             )
             _check_hex_corner_op(
@@ -534,7 +542,7 @@ def check(plan: LoadedPlan) -> None:
                 operation,
                 op_where,
                 covered_by_part,
-                explicit_flat_solid,
+                entry_form,
                 hex_mode,
                 ctx,
             )

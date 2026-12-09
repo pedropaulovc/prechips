@@ -72,7 +72,10 @@ class Check:
     stage: Stage = Stage.PRE_RENDER
 
 
-# Enforced by both built-in profiles, in this order, after stock fit and turning.
+# Registered checks, run in this order: pre-render checks after stock fit and
+# turning, then post-render checks on the rendered HTML before writing output.
+# Checks with ``feature=None`` are enforced by both built-in profiles; checks
+# declaring a ``feature`` (e.g. ``"setup_diagrams"``) join profiles with it.
 CHECKS: dict[str, Check] = {
     "cutting_speeds": Check(
         module="prechips.speeds",
@@ -160,14 +163,13 @@ def run(
     """Run one check; a refusal names the check and its explicit opt-out."""
     check = CHECKS[name]
     module = import_module(check.module)
-    if check.stage is Stage.POST_RENDER:
-        arguments: tuple = (html,)
-    elif check.config == "turning":
-        arguments = (turning_config,)
+    arguments: list = []
+    if check.config == "turning":
+        arguments.append(turning_config)
     elif check.config == "profile":
-        arguments = (profile,)
-    else:
-        arguments = ()
+        arguments.append(profile)
+    if check.stage is Stage.POST_RENDER:
+        arguments.append(html)
     try:
         module.check(plan, *arguments)
     except CheckError as error:

@@ -10,6 +10,7 @@ from prechips.cli import main
 from prechips.profiles import HOBBY, PRO, Profile
 from prechips.traveler import LoadedPlan
 from prechips.work_lines import (
+    WorkSlot,
     _wrap_paragraph,
     _wrap_wide,
     check,
@@ -64,8 +65,8 @@ def test_count_operation_handles_plain_steps_lists_span_and_detailed():
         "instruction": "Face top.",
         "instruction_detailed": "1. Touch off Z0.\n2. Take first pass.\n3. Take finish pass.\n4. Measure thickness.",
     }
-    assert count_operation(dual, detailed=False).work == 1
-    assert count_operation(dual, detailed=True).work == 4
+    assert count_operation(dual, slot=WorkSlot.COMPACT).work == 1
+    assert count_operation(dual, slot=WorkSlot.DETAILED).work == 4
 
     # An operation with no tool and no rpm spans wider (colspan="2"), so the same
     # paragraph takes fewer lines than beside a Tool / settings cell.
@@ -243,13 +244,28 @@ def test_turning_step_and_floated_feed_contribute_to_work_lines():
     )
     assert with_step.work > without_step.work
 
-    # A floated feed on a no-tool op reduces available width on line 1.
-    text = "Touch off X0 and Y0 on the fixed jaw, then verify the indicator reads zero across the full jaw."
+    # A floated feed on a no-tool op narrows line 1 and must actually force an
+    # earlier wrap across subsequent words (not discard first_line_px after word 1).
+    assert _wrap_paragraph("alpha beta gamma delta epsilon", 200.0) == 1
+    assert (
+        _wrap_paragraph("alpha beta gamma delta epsilon", 200.0, first_line_px=80.0)
+        == 2
+    )
+    text = (
+        "Touch off X0 and Y0 on the fixed jaw, then verify the indicator reads zero "
+        "across the full length of the jaw."
+    )
     plain = count_operation({"instruction": text})
     floated = count_operation(
-        {"instruction": text, "feed": "Handwheel, slow", "fluid": "Cutting oil"}
+        {
+            "instruction": text,
+            "feed": "Handwheel, slow",
+            "fluid": "Cutting oil",
+        }
     )
-    assert floated.work >= plain.work
+    assert plain.work == 1
+    assert floated.work == 2
+    assert floated.work > plain.work
 
 
 def test_code_padding_punctuation_attachment_wide_tokens_and_blank_lines():

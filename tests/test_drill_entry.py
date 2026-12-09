@@ -740,3 +740,32 @@ def test_at_assembly_skipped_and_cleared_drill_hazards_caught_stale(tmp_path):
     manifest.write_text('[features.cleared_hole]\nkind = "hole"\n', encoding="utf-8")
     with pytest.raises(CheckError, match="cleared_hole.*no 'entry' drill hazard"):
         check(loaded)
+
+
+def test_family_plan_route_errors_preserve_parts_order(tmp_path):
+    for order in (("gamma", "alpha", "beta"), ("beta", "alpha", "gamma")):
+        manifests = {}
+        for pid in order:
+            m = tmp_path / f"{pid}.toml"
+            m.write_text('[features.h]\nkind = "hole"\n', encoding="utf-8")
+            manifests[pid] = (CadData({}, None, m), {})
+
+        family = _plan(
+            [
+                {
+                    "title": "Shared hex cross",
+                    "vise_hold": {"seating": "hex_corner"},
+                    "operations": [
+                        {
+                            "tool": "drill-bore",
+                            "drilling": "twist_drill",
+                            "speed_kind": "spindle",
+                            "instruction": "Drill all three parts.",
+                        }
+                    ],
+                }
+            ],
+            parts=manifests,
+        )
+        with pytest.raises(CheckError, match=f"part '{order[0]}'"):
+            check(family)

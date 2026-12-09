@@ -10,7 +10,7 @@ using embedded Adobe Helvetica/Helvetica-Bold advance-width metrics:
 - ``LEADER``: a ``<line>``, ``<polyline>``, ``<polygon>`` or ``<path>`` with
   class ``leader`` (or inside a ``<g class="leader">``) crossing a text box's
   interior (curves and elliptical arcs flattened to chords; exact Liang–Barsky
-  segment-vs-box test).
+  segment-vs-box test; at most one finding per ``(leader, text_box)`` pair).
 
 Individual known findings may be waived per diagram via
 ``diagram.clip_waivers = ["KIND | <text>", ...]``; stale waivers that no longer
@@ -30,21 +30,37 @@ from typing import TYPE_CHECKING
 from xml.etree import ElementTree
 
 from prechips._font_metrics import text_width
+from prechips.cad_diagrams import SVG_NS
 from prechips.checks import CheckError
 from prechips.palette import MONO_FAMILY, families
 
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
 
-_SVG_NS = "{http://www.w3.org/2000/svg}"
+_SVG_PREFIX = f"{{{SVG_NS}}}"
 _DATA_SVG_PREFIX = "data:image/svg+xml;base64,"
 _FONT_SIZE = re.compile(
     r"\s*(\d+\.?\d*|\.\d+)\s*(px|pt|%|em|rem)?\s*",
     re.IGNORECASE,
 )
-_ROOT_FONT_PX = 13.0
+_IMPORTANT = re.compile(r"\s*!important\s*$", re.IGNORECASE)
+_DEFAULT_FONT_PX = 13.0
+_UNIT_TO_PX: dict[str, float] = {
+    "": 1.0,
+    "px": 1.0,
+    "in": 96.0,
+    "cm": 96.0 / 2.54,
+    "mm": 96.0 / 25.4,
+    "pt": 96.0 / 72.0,
+    "pc": 96.0 / 6.0,
+}
+_EXTENT_LENGTH = re.compile(
+    r"\s*(\d+\.?\d*|\.\d+)\s*(px|pt|pc|mm|cm|in)?\s*",
+    re.IGNORECASE,
+)
 
-_SKIPPED = frozenset(
+# Non-rendered SVG container/metadata tags skipped during text/geometry walks.
+SKIPPED_SVG_TAGS = frozenset(
     {
         "defs",
         "symbol",
@@ -90,21 +106,44 @@ class Finding:
         return f"{self.kind} | {self.picture} | {self.text}{detail}"
 
 
+def _style_map(element: ElementTree.Element) -> dict[str, str]:
+    """Parse inline CSS ``style=`` declarations (case-insensitive, last-wins)."""
+    props: dict[str, tuple[str, bool]] = {}
+    for decl in element.get("style", "").split(";"):
+        if ":" not in decl:
+            continue
+        key, raw_val = decl.split(":", 1)
+        name = key.strip().lower()
+        is_important = bool(_IMPORTANT.search(raw_val))
+        value = _IMPORTANT.sub("", raw_val).strip()
+        if not name or not value:
+            continue
+        prev = props.get(name)
+        if prev is None or is_important or not prev[1]:
+            props[name] = (value, is_important)
+    return {name: value for name, (value, _) in props.items()}
+
+
 def _property(element: ElementTree.Element, name: str) -> str | None:
-    """Presentation property from ``style=`` before the XML attribute."""
-    style = re.search(rf"(?:^|;)\s*{name}\s*:\s*([^;]+)", element.get("style", ""))
-    value = style.group(1) if style else element.get(name)
-    return value.strip() if value is not None else None
+    """Presentation property from ``style=`` (last-wins) before the XML attribute."""
+    key = name.lower()
+    styles = _style_map(element)
+    if key in styles:
+        return styles[key]
+    value = element.get(name)
+    if value is None:
+        return None
+    cleaned = _IMPORTANT.sub("", value).strip()
+    return cleaned or None
 
 
 def _is_hidden(element: ElementTree.Element) -> bool:
-    return (
-        _property(element, "display") == "none"
-        or _property(element, "visibility") == "hidden"
-    )
+    display = (_property(element, "display") or "").lower()
+    visibility = (_property(element, "visibility") or "").lower()
+    return display == "none" or visibility == "hidden"
 
 
-def _size(element: ElementTree.Element, default: float) -> float:
+def _size(element: ElementTree.Element, default: float, root_size: float) -> float:
     raw = _property(element, "font-size")
     if not raw:
         return default
@@ -122,14 +161,15 @@ def _size(element: ElementTree.Element, default: float) -> float:
     if unit == "em":
         return default * value
     if unit == "rem":
-        return _ROOT_FONT_PX * value
+        return root_size * value
     return value
 
 
 def _bold(element: ElementTree.Element, inherited: bool) -> bool:
     weight = _property(element, "font-weight")
     if weight is not None:
-        return weight in {"bold", "bolder"} or (weight.isdigit() and int(weight) >= 600)
+        low = weight.lower()
+        return low in {"bold", "bolder"} or (low.isdigit() and int(low) >= 600)
     classes = (element.get("class") or "").split()
     if _BOLD_CLASSES.intersection(classes):
         return True
@@ -145,12 +185,12 @@ def _mono(element: ElementTree.Element, inherited: bool) -> bool:
 
 
 def _anchor(element: ElementTree.Element, inherited: str) -> str:
-    anchor = _property(element, "text-anchor")
+    anchor = (_property(element, "text-anchor") or "").lower()
     return anchor if anchor in {"start", "middle", "end"} else inherited
 
 
 def _baseline(element: ElementTree.Element, inherited: str) -> str:
-    baseline = _property(element, "dominant-baseline")
+    baseline = (_property(element, "dominant-baseline") or "").lower()
     if baseline in {
         "middle",
         "central",
@@ -238,14 +278,25 @@ def _first(value: str | None) -> float | None:
     return nums[0] if nums else None
 
 
+def _parse_length_px(value: str | None) -> float | None:
+    match = _EXTENT_LENGTH.fullmatch(value or "")
+    if not match:
+        return None
+    number = float(match.group(1))
+    if number <= 0:
+        return None
+    unit = (match.group(2) or "").lower()
+    return number * _UNIT_TO_PX[unit]
+
+
 def _nested(element: ElementTree.Element) -> _Matrix:
     """Placement of a nested ``<svg>``: ``x``/``y`` and ``viewBox`` scaling."""
     x = _first(element.get("x")) or 0.0
     y = _first(element.get("y")) or 0.0
     m: _Matrix = (1.0, 0.0, 0.0, 1.0, x, y)
     box = _numbers(element.get("viewBox", ""))
-    w = _first(element.get("width"))
-    h = _first(element.get("height"))
+    w = _parse_length_px(element.get("width"))
+    h = _parse_length_px(element.get("height"))
     if len(box) == 4 and w and h and box[2] > 0 and box[3] > 0:
         vx, vy, vw, vh = box
         sx, sy = w / vw, h / vh
@@ -338,6 +389,8 @@ def _path(d: str) -> list[list[tuple[float, float]]]:
         flags: list[float] = []
         while len(flags) < 2 and i < len(tokens) and not tokens[i].isalpha():
             digits = tokens[i].lstrip("+")
+            if not digits or digits[0] not in "01":
+                return None
             flags.append(float(digits[0]))
             rest = digits[1:]
             if rest:
@@ -444,6 +497,7 @@ def _text_boxes(
     element: ElementTree.Element,
     m: _Matrix,
     size: float,
+    root_size: float,
     bold: bool,
     mono: bool,
     anchor: str,
@@ -461,7 +515,9 @@ def _text_boxes(
         if not text:
             return
         width = text_width(text, sz, bold=bld, mono=mn)
-        run["pieces"].append((run["advance"], width, position[1], sz, base, text))
+        run["pieces"].append(
+            (run["advance"], width, position[1], sz, bld, mn, base, text)
+        )
         run["advance"] += width
         position[0] += width
 
@@ -474,7 +530,7 @@ def _text_boxes(
         base: str,
         first: bool,
     ) -> None:
-        sz = _size(node, sz)
+        sz = _size(node, sz, root_size)
         bld = _bold(node, bld)
         mn = _mono(node, mn)
         anc = _anchor(node, anc)
@@ -492,18 +548,33 @@ def _text_boxes(
         runs[-1]["advance"] += dx
         piece(node.text, sz, bld, mn, base)
         for child in node:
-            if child.tag.removeprefix(_SVG_NS) == "tspan":
+            if child.tag.removeprefix(_SVG_PREFIX) == "tspan" and not _is_hidden(child):
                 visit(child, sz, bld, mn, anc, base, False)
             piece(child.tail, sz, bld, mn, base)
 
     visit(element, size, bold, mono, anchor, baseline, True)
     boxes: list[tuple[float, float, float, float, str]] = []
     for run in runs:
-        shift = {"end": -run["advance"], "middle": -run["advance"] / 2}.get(
+        # Trim trailing whitespace (e.g. multi-line XML indentation) before
+        # computing anchor shift and x1.
+        while run["pieces"]:
+            offset, _w, y, sz, bld, mn, base, text = run["pieces"][-1]
+            trimmed = text.rstrip()
+            if not trimmed:
+                run["pieces"].pop()
+                continue
+            if trimmed != text:
+                new_w = text_width(trimmed, sz, bold=bld, mono=mn)
+                run["pieces"][-1] = (offset, new_w, y, sz, bld, mn, base, trimmed)
+            break
+        if not run["pieces"]:
+            continue
+        run_advance = max(p[0] + p[1] for p in run["pieces"])
+        shift = {"end": -run_advance, "middle": -run_advance / 2}.get(
             run["anchor"], 0.0
         )
         lines: dict[float, list] = {}
-        for offset, width, y, sz, base, text in run["pieces"]:
+        for offset, width, y, sz, _bld, _mn, base, text in run["pieces"]:
             lines.setdefault(round(y, 3), []).append((offset, width, sz, base, text))
         for y, pieces in lines.items():
             string = "".join(p[4] for p in pieces).strip()
@@ -529,11 +600,12 @@ def _walk(
     root: ElementTree.Element,
 ) -> tuple[
     list[tuple[float, float, float, float, str]],
-    list[tuple[float, float, float, float]],
+    list[list[tuple[float, float, float, float]]],
 ]:
-    """Collect deduplicated text boxes and leader segments in root coordinates."""
+    """Collect deduplicated text boxes and per-element leader segment groups."""
     boxes: dict[tuple, tuple[float, float, float, float, str]] = {}
-    leaders: list[tuple[float, float, float, float]] = []
+    leaders: list[list[tuple[float, float, float, float]]] = []
+    root_size = _size(root, _DEFAULT_FONT_PX, _DEFAULT_FONT_PX)
 
     def visit(
         element: ElementTree.Element,
@@ -546,32 +618,37 @@ def _walk(
         leader: bool,
         top: bool,
     ) -> None:
-        tag = element.tag.removeprefix(_SVG_NS)
-        if tag in _SKIPPED or _is_hidden(element):
+        tag = element.tag.removeprefix(_SVG_PREFIX)
+        if tag in SKIPPED_SVG_TAGS or _is_hidden(element):
             return
         if tag == "svg" and not top:
             m = _multiply(m, _nested(element))
         m = _multiply(m, _transform(element.get("transform", "")))
         leader = leader or "leader" in (element.get("class") or "").split()
         if tag == "text":
-            for box in _text_boxes(element, m, size, bold, mono, anchor, baseline):
+            for box in _text_boxes(
+                element, m, size, root_size, bold, mono, anchor, baseline
+            ):
                 boxes[(round(box[0], 1), round(box[1], 1), box[4])] = box
             return
-        size = _size(element, size)
+        size = root_size if top else _size(element, size, root_size)
         bold = _bold(element, bold)
         mono = _mono(element, mono)
         anchor = _anchor(element, anchor)
         baseline = _baseline(element, baseline)
         if leader:
+            segments: list[tuple[float, float, float, float]] = []
             for points in _leader_polylines(tag, element):
                 placed = [_apply(m, x, y) for x, y in points]
-                leaders.extend(
+                segments.extend(
                     (*p, *q) for p, q in itertools.pairwise(placed) if p != q
                 )
+            if segments:
+                leaders.append(segments)
         for child in element:
             visit(child, m, size, bold, mono, anchor, baseline, leader, False)
 
-    visit(root, _IDENTITY, 13.0, False, False, "start", "alphabetic", False, True)
+    visit(root, _IDENTITY, root_size, False, False, "start", "alphabetic", False, True)
     return list(boxes.values()), leaders
 
 
@@ -604,17 +681,14 @@ def _crosses(
 
 
 def _extent(root: ElementTree.Element) -> tuple[float, float, float, float] | None:
-    """The picture's ``viewBox``, or ``(0, 0, width, height)`` when numeric."""
+    """The picture's ``viewBox``, or ``(0, 0, width, height)`` in CSS px."""
     box = _numbers(root.get("viewBox", ""))
     if len(box) == 4 and box[2] > 0 and box[3] > 0:
         return box[0], box[1], box[2], box[3]
-    length = r"\s*(\d+\.?\d*|\.\d+)\s*(px)?\s*"
-    width = re.fullmatch(length, root.get("width", ""), re.IGNORECASE)
-    height = re.fullmatch(length, root.get("height", ""), re.IGNORECASE)
-    if width and height:
-        w, h = float(width.group(1)), float(height.group(1))
-        if w > 0 and h > 0:
-            return 0.0, 0.0, w, h
+    w = _parse_length_px(root.get("width"))
+    h = _parse_length_px(root.get("height"))
+    if w is not None and h is not None:
+        return 0.0, 0.0, w, h
     return None
 
 
@@ -651,17 +725,20 @@ def svg_findings(svg: str | bytes, picture: str) -> list[Finding]:
             and first[1] < second[3]
             and second[1] < first[3]
         ]
-    for x1, y1, x2, y2 in leaders:
-        found += [
-            Finding(
-                "LEADER",
-                picture,
-                box[4],
-                f"({x1:.0f},{y1:.0f})->({x2:.0f},{y2:.0f})",
+    for segments in leaders:
+        for box in boxes:
+            hit = next((seg for seg in segments if _crosses(*seg, box)), None)
+            if hit is None:
+                continue
+            x1, y1, x2, y2 = hit
+            found.append(
+                Finding(
+                    "LEADER",
+                    picture,
+                    box[4],
+                    f"({x1:.0f},{y1:.0f})->({x2:.0f},{y2:.0f})",
+                )
             )
-            for box in boxes
-            if _crosses(x1, y1, x2, y2, box)
-        ]
     return found
 
 
@@ -670,7 +747,7 @@ class _EmbeddedSvgParser(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.found: list[tuple[str, str]] = []
+        self.found: list[tuple[str, bytes]] = []
         self._key_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -686,15 +763,15 @@ class _EmbeddedSvgParser(HTMLParser):
         if not src.startswith(_DATA_SVG_PREFIX):
             return
         raw = base64.b64decode(src.removeprefix(_DATA_SVG_PREFIX))
-        self.found.append((attr_map.get("alt") or "", raw.decode("utf-8-sig")))
+        self.found.append((attr_map.get("alt") or "", raw))
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "figure" and self._key_depth > 0:
             self._key_depth -= 1
 
 
-def embedded_svgs(sheet_html: str) -> list[tuple[str, str]]:
-    """Extract ``(alt, svg_text)`` for each non-legend embedded SVG image."""
+def embedded_svgs(sheet_html: str) -> list[tuple[str, bytes]]:
+    """Extract ``(alt, svg_bytes)`` for each non-legend embedded SVG image."""
     parser = _EmbeddedSvgParser()
     parser.feed(sheet_html)
     parser.close()
