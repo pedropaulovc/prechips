@@ -84,6 +84,196 @@ def test_iter_references_parses_ranges_and_ignores_measurements(text, expected):
     assert parsed == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # External-traveler references are ignored.
+        ("DWG-22's traveler (Setup 7 or 8) sends the drum back.", []),
+        ("If the DWG-22 arbor's traveler (Setup 7) asks for a larger bore.", []),
+        (
+            (
+                "Finished by its own traveler through its Setup 11 "
+                "(all but its two 2-56 taps, which its Setup 13 cuts after Setup 4 here)."
+            ),
+            [("setup", [4], [], [])],
+        ),
+        (
+            (
+                "The block (from its traveler's Setup 11, the arbor's traveler's "
+                "Setup 7, and DWG-01's traveler's Op 40) lies on parallels."
+            ),
+            [],
+        ),
+        ("Make another block by its traveler (to its Setup 11) and rerun.", []),
+        ("Send the block back to its own traveler (PART-02, Setup 13).", []),
+        ("Follow their Setup 11, their own Op 90, and its Op 200.", []),
+        ("Check that traveler's Op 200 and another traveler (Setup 5).", []),
+        ("The mate's traveler (Ops 10–30) and the clips' traveler (Setup 4).", []),
+        ("The PART-03 traveler (Setups 3–5) and PART-03 traveler's Op 40.", []),
+        (
+            (
+                "DWG-22’s traveler (Setup 7), that traveler’s Op 200, "
+                "and the clips’ traveler (Setup 4)."
+            ),
+            [],
+        ),
+        ("That gear is made again (its traveler, Setups 1–3).", []),
+        (
+            "To PART-03's traveler, Setups 3-5, then back here (Setup 13).",
+            [("setup", [13], [], [])],
+        ),
+        ("Pair pilot (PART-03 traveler, Setups 3-5).", []),
+        (
+            "It goes back to its own traveler, then Op 430 again.",
+            [("op", [430], [], [])],
+        ),
+        (
+            "By its traveler (Setup 11, after Setup 99 here) and then Setup 88.",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        # Local references remain checked.
+        (
+            "Setup 1's Op 99 and this setup's Op 88.",
+            [("setup", [1], [], []), ("op", [99], [], []), ("op", [88], [], [])],
+        ),
+        (
+            "this traveler's Setup 99 and the traveler's Setup 88.",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        (
+            "this traveler, Setup 99 and the traveler, Op 88.",
+            [("setup", [99], [], []), ("op", [88], [], [])],
+        ),
+        (
+            "Write L on the traveler (Setup 99 grips it) and this traveler (Setup 88).",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        (
+            "this part's traveler (Setup 99) and this part's traveler's Op 88.",
+            [("setup", [99], [], []), ("op", [88], [], [])],
+        ),
+        (
+            "Check (Setup 99) and (see Setup 88).",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        (
+            "Fits Setup 99 and hits Op 88.",
+            [("setup", [99], [], []), ("op", [88], [], [])],
+        ),
+        (
+            "The in-process traveler (Setup 99) and 'as-is' traveler (Setup 88).",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        ("Its Setup 11 (and Setup 99).", [("setup", [99], [], [])]),
+    ],
+)
+def test_iter_references_external_traveler_scoping(text, expected):
+    parsed = [
+        (kind, numbers, ranges, backwards)
+        for kind, _raw, numbers, ranges, backwards in iter_references(text)
+    ]
+    assert parsed == expected
+
+
+def test_external_traveler_references_pass_check(tmp_path):
+    (tmp_path / "s1.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80">'
+        '<text class="title" x="10" y="20">Setup 1: pair at PART-03 '
+        "(its traveler, Setups 3–5)</text>"
+        '<text x="10" y="50">Then to PART-03\'s traveler, Setups 3–5, '
+        "and back to Setup 2.</text></svg>",
+        encoding="utf-8",
+    )
+    loaded = _plan(
+        [
+            {
+                "title": "One",
+                "holding": "From its traveler's Setup 11 (see its Setup 11's picture).",
+                "diagram": {"file": "s1.svg", "alt": "Setup 1 view."},
+                "operations": [
+                    {
+                        "instruction": (
+                            "If DWG-22's traveler (Setup 7 or 8) or the DWG-22 "
+                            "arbor's traveler (Setup 7) asks, ream. "
+                            "See DWG-22's traveler (Setup 9's picture)."
+                        )
+                    },
+                    {
+                        "instruction": (
+                            "Send back to its own traveler (PART-02, Setup 13), "
+                            "another traveler (Setup 5), or mate's traveler (Ops 50–90). "
+                            "Follow that traveler's Op 200 and their Setup 11."
+                        ),
+                        "inspection": "Make another by its traveler (to its Setup 11).",
+                    },
+                ],
+            },
+            {"title": "Two", "operations": [{"instruction": "Deburr."}]},
+        ],
+        notes=[
+            {
+                "title": "Pair",
+                "rows": [
+                    [
+                        "Pair",
+                        (
+                            "Finished by its own traveler through its Setup 11 "
+                            "(all but its two taps, which its Setup 13 cuts after Setup 2 here)."
+                        ),
+                    ]
+                ],
+            }
+        ],
+        path=tmp_path / "plan.toml",
+    )
+    check(loaded)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_fragment"),
+    [
+        (
+            (
+                "Finished by its own traveler through its Setup 11 "
+                "(all but its two taps, which its Setup 13 cuts after Setup 99 here)."
+            ),
+            "names Setup 99",
+        ),
+        (
+            "Make another by its traveler (Setup 11, after Setup 99 here).",
+            "names Setup 99",
+        ),
+        ("By its traveler (Setup 11), then run Setup 99.", "names Setup 99"),
+        ("Follow this traveler's Setup 99.", "names Setup 99"),
+        ("Follow the traveler's Setup 99.", "names Setup 99"),
+        ("See this traveler (Setup 99).", "names Setup 99"),
+        ("Write L on the traveler (Setup 99 grips it).", "names Setup 99"),
+        ("See this part's traveler (Setup 99).", "names Setup 99"),
+        ("Repeat Setup 1's Op 99.", "names Op 99"),
+        ("Repeat this setup's Op 99.", "names Op 99"),
+        ("Check (Setup 99) before finishing.", "names Setup 99"),
+        ("Check (see Setup 99) before finishing.", "names Setup 99"),
+        (
+            "Follow this traveler's Setup 2's picture.",
+            "names a setup without a diagram",
+        ),
+        (
+            "Compare by its traveler (Setup 11, see Setup 2's picture here).",
+            "names a setup without a diagram",
+        ),
+    ],
+)
+def test_local_references_near_external_traveler_still_refuse(text, expected_fragment):
+    loaded = _plan(
+        [
+            {"title": "One", "operations": [{"instruction": text}]},
+            {"title": "Two", "operations": [{"instruction": "Deburr."}]},
+        ]
+    )
+    with pytest.raises(CheckError, match=re.escape(expected_fragment)):
+        check(loaded)
+
+
 def test_valid_op_and_setup_references_pass():
     loaded = _plan(
         [

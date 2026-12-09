@@ -15,9 +15,14 @@ every later number, while prose references ("as Op 120 says", "Ops 10–30",
   ``<g class="... title ...">``) whose opening ``Setup <M>`` / ``Op <N>``
   disagrees with its own setup or operation.
 
-Explicit references to another document (e.g. ``DWG-01's Op 30`` or
-``its own traveler's Op 30``) are ignored. Unreadable or missing SVG files are
-left to ``setup_diagrams`` / rendering when diagrams are enabled.
+Explicit references scoped to another document or traveler (e.g.
+``DWG-01's Op 30``, ``its Setup 11``, ``their Op 20``,
+``that traveler's Op 200``, ``DWG-02's traveler (Setup 7 or 8)``,
+``its own traveler (PART-02, Setup 13)``, ``its traveler, Setups 1–3``) are
+ignored, while local references (including ``this traveler's Setup 1``,
+``on the traveler (Setup 2)``, and ``Setup 4 here``) remain checked.
+Unreadable or missing SVG files are left to ``setup_diagrams`` / rendering
+when diagrams are enabled.
 """
 
 from __future__ import annotations
@@ -100,21 +105,108 @@ _BODY_TOKEN = re.compile(
     re.IGNORECASE,
 )
 
-# Reference to another traveler/drawing, e.g. "DWG-01's Op 30" or
-# "its own traveler's Op 30".
-_FOREIGN_CODE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+['’]s\s+$")
-_FOREIGN_DOC = re.compile(
-    r"\b(?:other|another|its\s+own|separate|mating|partner|companion)\s+"
-    r"(?:traveler|sheet|plan|part|drawing)['’]s\s+$",
+# Part/drawing code such as "DWG-01" or "PART-02-A" (case-sensitive so
+# lowercase hyphenated prose like "in-process" never matches).
+_PART_CODE = r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+"
+
+# Determiners and adjectives that point to another document/traveler rather
+# than the current plan.
+_FOREIGN_DET = (
+    r"\b(?:other|another|that|those|different|external"
+    r"|its(?:\s+own)?|their(?:\s+own)?|separate|mating|partner|companion)"
+)
+
+# Possessive owner preceding a document noun, e.g. "DWG-22's", "arbor's",
+# "clips'". Checked against _LOCAL_DET_BEFORE so "this part's traveler" stays
+# local while "the arbor's traveler" and "DWG-22's traveler" are foreign.
+_OWNER_POSSESSIVE = (
+    r"(?P<owner>(?<!['’-])\b[A-Za-z][A-Za-z0-9_-]*(?:['’]s|s['’]))(?:\s+own)?"
+)
+_LOCAL_DET_BEFORE = re.compile(r"\b(?:this|these|our|my|your)\s+$", re.IGNORECASE)
+
+# External qualifier directly preceding "traveler" (or another document noun).
+# Bare "the traveler" and "this traveler" do not match, so local prose such as
+# "write L on the traveler (Setup 2 grips it)" and "this traveler's Setup 9"
+# stays checked.
+_EXTERNAL_QUAL = rf"(?:{_FOREIGN_DET}|{_OWNER_POSSESSIVE}|(?-i:{_PART_CODE}))"
+
+_DOC_POSSESSIVE = (
+    r"(?:(?:traveler|sheet|plan|part|drawing)['’]s"
+    r"|(?:travelers|sheets|plans|parts|drawings)['’])"
+)
+
+# Reference directly scoped to another part, document, or traveler:
+# - "DWG-01's Op 30"
+# - "its Setup 11", "its own Op 20", "their Setup 11"
+# - "its traveler's Setup 11", "that traveler's Op 200", "another sheet's Setup 9"
+# - "the arbor's traveler's Setup 7", "PART-02 traveler's Op 40"
+# - "its traveler, Setups 1–3", "DWG-03's traveler, Setup 3"
+_FOREIGN_CODE = re.compile(rf"{_PART_CODE}['’]s\s+$")
+_FOREIGN_PRONOUN = re.compile(r"\b(?:its|their)\s+(?:own\s+)?$", re.IGNORECASE)
+_FOREIGN_DOC_POSSESSIVE = re.compile(
+    rf"{_EXTERNAL_QUAL}\s+{_DOC_POSSESSIVE}\s+$",
     re.IGNORECASE,
 )
+_FOREIGN_TRAVELER_COMMA = re.compile(
+    rf"{_EXTERNAL_QUAL}\s+travelers?,\s+$",
+    re.IGNORECASE,
+)
+
+# Non-nested parenthetical directly following an external traveler mention,
+# e.g. "DWG-22's traveler (Setup 7 or 8)", "the arbor's traveler (Setup 7)",
+# "by its traveler (to its Setup 11)", "its own traveler (PART-02, Setup 13)".
+_FOREIGN_TRAVELER_PAREN = re.compile(
+    rf"{_EXTERNAL_QUAL}\s+travelers?\s*(?P<paren>\([^()]*\))",
+    re.IGNORECASE,
+)
+
+# Explicit local qualifier ("Setup 4 here", "Setup 4's picture here") that
+# keeps a reference checked inside an external-traveler parenthetical.
+_LOCAL_HERE = re.compile(r"(?:['’]s\s+picture)?\s+here\b", re.IGNORECASE)
 
 # "Op 80's picture", "Setup 2’s picture".
 _PICTURE_REF = re.compile(r"\b(op|setup)\s+(\d+)['’]s\s+picture\b", re.IGNORECASE)
 
 
-def _is_foreign(prefix: str) -> bool:
-    return bool(_FOREIGN_CODE.search(prefix) or _FOREIGN_DOC.search(prefix))
+def _is_local_owner(match: re.Match[str], text: str) -> bool:
+    return match.group("owner") is not None and bool(
+        _LOCAL_DET_BEFORE.search(text[: match.start()])
+    )
+
+
+def _foreign_paren_spans(text: str) -> list[tuple[int, int]]:
+    if "(" not in text:
+        return []
+    spans: list[tuple[int, int]] = []
+    for match in _FOREIGN_TRAVELER_PAREN.finditer(text):
+        if _is_local_owner(match, text):
+            continue
+        spans.append(match.span("paren"))
+    return spans
+
+
+def _is_foreign_prefix(prefix: str) -> bool:
+    if _FOREIGN_CODE.search(prefix) or _FOREIGN_PRONOUN.search(prefix):
+        return True
+    for pattern in (_FOREIGN_DOC_POSSESSIVE, _FOREIGN_TRAVELER_COMMA):
+        match = pattern.search(prefix)
+        if match is None or _is_local_owner(match, prefix):
+            continue
+        return True
+    return False
+
+
+def _is_foreign(
+    text: str,
+    start: int,
+    end: int,
+    paren_spans: list[tuple[int, int]],
+) -> bool:
+    if _is_foreign_prefix(text[:start]):
+        return True
+    if _LOCAL_HERE.match(text, end):
+        return False
+    return any(p_start <= start and end <= p_end for p_start, p_end in paren_spans)
 
 
 def _parse_body(
@@ -152,8 +244,11 @@ def iter_references(
 
     ``kind`` is ``"op"`` or ``"setup"``.
     """
+    paren_spans: list[tuple[int, int]] | None = None
     for match in _REF_PATTERN.finditer(text):
-        if _is_foreign(text[: match.start()]):
+        if paren_spans is None:
+            paren_spans = _foreign_paren_spans(text)
+        if _is_foreign(text, match.start(), match.end(), paren_spans):
             continue
         word = (match.group("plural") or match.group("singular") or "").lower()
         body = match.group("pbody") if match.group("plural") else match.group("sbody")
@@ -344,8 +439,11 @@ def _check_picture_refs(
     own_op: int | None,
     findings: list[str],
 ) -> None:
+    paren_spans: list[tuple[int, int]] | None = None
     for match in _PICTURE_REF.finditer(text):
-        if _is_foreign(text[: match.start()]):
+        if paren_spans is None:
+            paren_spans = _foreign_paren_spans(text)
+        if _is_foreign(text, match.start(), match.end(), paren_spans):
             continue
         kind_word = match.group(1)
         number = int(match.group(2))
