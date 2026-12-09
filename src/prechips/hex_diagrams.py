@@ -311,7 +311,7 @@ def _cross(groups: Groups, values: dict, parameters: dict) -> Layout:
         _el("circle", cx=x0 + station, cy=y0 + wide / 2, r=bore / scale * s / 2)
     )
     groups["datum"].append(_line(x0, y0 - 30, x0, y0 + wide + 30))
-    _datum_label(groups, x0 + 5, y0 + wide + 42, "X0: bottom end", "start")
+    _datum_label(groups, x0 - 5, y0 + wide + 42, "X0: bottom end", "end")
     _dimension(
         groups,
         x0,

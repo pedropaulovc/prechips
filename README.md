@@ -113,9 +113,9 @@ uv run prechips standing SHOP --out out/standing.html [--identifier ID] [--revis
 
 ## Profiles and checks
 
-Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `detailed_instructions`), `enforce` (any subset of the check names; enforcing `setup_diagrams` also requires `setup_diagrams` in `features`), and an optional `turning_config` path relative to the profile file. See [`examples/comparison/profile.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/comparison/profile.toml) for a minimal example.
+Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `detailed_instructions`), `enforce` (any subset of the check names; enforcing `setup_diagrams` or `diagram_clipping` also requires `setup_diagrams` in `features`), an optional `turning_config` path relative to the profile file, and optional `max_work_lines` / `max_check_lines` positive-integer printed line caps. See [`examples/comparison/profile.toml`](https://github.com/pedropaulovc/prechips/blob/main/examples/comparison/profile.toml) for a minimal example.
 
-`pro` enforces every check except `setup_diagrams`; `hobby` enforces all 14. Any check can be turned off individually with `--disable-check <name>`.
+`pro` enforces every check except `setup_diagrams` and `diagram_clipping`; `hobby` enforces all 18. Any check can be turned off individually with `--disable-check <name>`.
 
 | Check | What it checks |
 | --- | --- |
@@ -133,6 +133,10 @@ Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `
 | `drill_pecking` | Twist-drill L/D peck regime (none, chip-break, full retract), maximum peck step, and tool flute-length reach. |
 | `turning_inserts` | Lathe insert matches its holder's ISO seat list and the operation's `turning_material` (its own, else its setup's, else the plan's). |
 | `availability` | Used tools, holders, inserts, gauges, shop bonds (`beam.bond.ref`), cutting fluids, and stock exist and are recorded in the shop inventory; unused plan tools are refused. |
+| `op_references` | `Op <N>` / `Setup <M>` cross-references (ranges, lists, picture references, and SVG title/alt openings) in plan prose and readable local SVG diagrams name existing operations, setups, and diagrams. |
+| `drill_entry` | Verifies declared `drill_entry` mitigations (`spotted`, `flat`, `drilled_first`, `plugged`, `milled`, `accepted`, `flat_solid`), CAD manifest `drill_hazards` coverage, and entry preparation before twist drills in `seating = "hex_corner"` vise setups. |
+| `work_lines` | Enforces optional `max_work_lines` and `max_check_lines` printed line limits configured in shop `[limits]` or a custom profile TOML (passes silently when unconfigured). |
+| `diagram_clipping` | Pure-Python SVG check (enforced by `hobby`, requires `setup_diagrams` in `features`) catching missing picture extents, text clipping past `viewBox`, overlapping text labels, leader-on-text crossings, and stale per-diagram `clip_waivers`. |
 
 ## Examples
 
