@@ -126,7 +126,7 @@ Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `
 | `indexing` | Dividing-head direct or plate hole-circle calculations and angular tolerance. |
 | `gauge_capability` | Declared inspection instruments cover each measured feature's range and resolution. |
 | `lathe_holding` | Chuck grip range, unsupported stick-out (L/D), and step-turning load sections. |
-| `vise_holding` | Vise opening, parallel clearance, grip depth and fraction, centring or balance, and jaw-face rules. |
+| `vise_holding` | Vise opening, parallel clearance (flat or hex-corner seating), grip depth and fraction, centring or balance, and jaw-face rules for parts, plates, or fixtures. |
 | `milling_deflection` | Static beam bending (cantilever, pinned span, solid seat, fixture-plate clamp/tab/bond holds; a vise-gripped plate's overhang past the jaws, propped by declared `supports`), drill thrust, and maker chip-load limits. |
 | `machine_capacity` | Axis travel, lathe swing, spindle-to-table height, and tool-change clearance. |
 | `drill_pecking` | Twist-drill L/D peck regime (none, chip-break, full retract) and maximum peck step. |

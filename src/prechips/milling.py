@@ -496,9 +496,10 @@ def _vise_link(
 
     Every cantilever in a milling-vise setup, the setup's own or an
     operation's, declares ``vise_left``: the extent end at the hold's left
-    overhang, or ``"other"`` when it does not run along the jaws; its clamp
-    must be that hold's grip. A plate hold's vise hold must grip the plate,
-    not the part; a plate that hangs past the jaws is placed in them (see
+    overhang, or ``"other"`` when it does not run along the jaws (or the vise
+    grips a fixture rather than the part); its clamp must be that hold's grip.
+    A plate hold's vise hold must grip the plate, not the part or another
+    fixture; a plate that hangs past the jaws is placed in them (see
     :func:`_plate_in_jaws`). Only the linked hold is read and validated, at
     its own path in the setup; ``vise_holding`` validates every hold.
     """
@@ -515,8 +516,9 @@ def _vise_link(
     if beam["hold"] == "plate":
         index, held, at = _linked_hold(beam, setup, setup_where, shop_data, where)
         if held["grips"] != "plate":
+            what = "the part" if held["grips"] == "part" else f"a {held['grips']}"
             raise CheckError(
-                f"{where}: vise hold {index} grips the part, but a plate hold "
+                f"{where}: vise hold {index} grips {what}, but a plate hold "
                 'seats the part on a plate; declare that hold with grips = "plate" '
                 "and the plate's sizes"
             )
@@ -537,6 +539,11 @@ def _vise_link(
         raise CheckError(
             f"{where}.vise_left: vise hold {index} grips a plate, not this part; "
             'declare a plate hold, or vise_left = "other"'
+        )
+    if held["grips"] == "fixture":
+        raise CheckError(
+            f"{where}.vise_left: vise hold {index} grips a fixture, not this part; "
+            'declare vise_left = "other"'
         )
     left, right = vise.overhangs(held, at)
     width = shop.fact(held["vise"], "jaw_width_mm")
