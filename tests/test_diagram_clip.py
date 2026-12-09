@@ -290,3 +290,69 @@ def test_clip_waivers_validation_and_pro_profile_skips_diagrams(tmp_path):
         == 0
     )
     assert out.exists()
+
+
+def test_relative_font_sizes_percent_and_em_resolve_against_inherited():
+    # 85% of 12px = 10.2px fits inside 120px width (would clip if parsed as 85px).
+    pct_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40" font-size="12">'
+        '<text x="10" y="24" font-size="85%">Fits nicely</text></svg>'
+    )
+    assert svg_findings(pct_svg, "pct") == []
+
+    # 2.5em of 12px = 30px clips past 100px width (would pass if parsed as 2.5px).
+    em_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50" font-size="12">'
+        '<text x="10" y="36" font-size="2.5em">Wide em text</text></svg>'
+    )
+    found = svg_findings(em_svg, "em")
+    assert any(item.kind == "CLIP" and item.text == "Wide em text" for item in found)
+
+    # Unsupported units fall back to inherited default size.
+    fallback_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40" font-size="12">'
+        '<text x="10" y="24" font-size="10vw">Fallback</text></svg>'
+    )
+    assert svg_findings(fallback_svg, "vw") == []
+
+
+def test_picture_key_alt_prefix_and_utf8_bom_svg_are_handled(tmp_path):
+    profile = tmp_path / "clip.toml"
+    profile.write_text(
+        'name = "Clip"\nfeatures = ["setup_diagrams"]\n'
+        'enforce = ["setup_diagrams", "diagram_clipping"]\n',
+        encoding="utf-8",
+    )
+    # Setup diagram uses a palette role (triggering <figure class="picture-key">
+    # legend emission) while its own alt starts with "Picture key".
+    keyway_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60" '
+        'width="200" height="60" font-family="Arial" font-size="12">'
+        '<rect class="part-kept" x="10" y="10" width="40" height="20"/>'
+        '<text x="60" y="24">Keyway</text></svg>'
+    )
+    (tmp_path / "keyway.svg").write_text(keyway_svg, encoding="utf-8")
+    # Operation diagram has a UTF-8 BOM, explicit font-family, and no palette
+    # roles so traveler.py embeds the raw BOM-prefixed bytes verbatim.
+    bare_bom = (
+        '\ufeff<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60" '
+        'width="200" height="60" font-family="Arial" font-size="12">'
+        '<text x="10" y="24">Plain BOM</text></svg>'
+    )
+    (tmp_path / "bom.svg").write_bytes(bare_bom.encode("utf-8"))
+    plan = tmp_path / "plan.toml"
+    plan.write_text(
+        'title = "Keyway"\npart = "DEMO"\nrevision = "A"\n'
+        'material = "Al"\nstock = "Bar"\n'
+        '[[tools]]\nid = "em"\ndescription = "End mill"\n'
+        '[[setups]]\ntitle = "Keyway"\nmachine = "Mill"\n'
+        'diagram = { file = "keyway.svg", alt = "Picture keyway cut in Setup 1." }\n'
+        '[[setups.operations]]\ntool = "em"\ninstruction = "Cut keyway."\n'
+        'diagram = { file = "bom.svg", alt = "Picture key dimensions." }\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "traveler.html"
+    assert (
+        main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)]) == 0
+    )
+    assert out.exists()

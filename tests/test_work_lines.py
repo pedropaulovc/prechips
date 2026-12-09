@@ -9,7 +9,13 @@ from prechips.checks import CheckError
 from prechips.cli import main
 from prechips.profiles import HOBBY, PRO, Profile
 from prechips.traveler import LoadedPlan
-from prechips.work_lines import check, count_operation, measure
+from prechips.work_lines import (
+    _wrap_paragraph,
+    _wrap_wide,
+    check,
+    count_operation,
+    measure,
+)
 
 
 def _plan(operations: list[dict], *, limits: dict | None = None) -> LoadedPlan:
@@ -244,3 +250,45 @@ def test_turning_step_and_floated_feed_contribute_to_work_lines():
         {"instruction": text, "feed": "Handwheel, slow", "fluid": "Cutting oil"}
     )
     assert floated.work >= plain.work
+
+
+def test_code_padding_punctuation_attachment_wide_tokens_and_blank_lines():
+    # 1. Multi-word code span adds padding once for the span, not once per word.
+    cmd = "`G10 L20 P1 X0 Y0 Z0 A0 B0`"
+    assert _wrap_paragraph(cmd, 240.0) == 1
+
+    # 2. Adjacent punctuation stays attached to inline markup and never orphans.
+    # Measure width just wide enough for "aaaa **X0**," vs forcing "**X0**," onto line 2;
+    # neither should ever split into 3 lines with "," orphaned.
+    for width in (60.0, 75.0, 90.0, 120.0):
+        assert _wrap_paragraph("aaa **X0**,", width) <= 2
+        assert _wrap_paragraph("aaa `G54`.", width) <= 2
+
+    # 3. Wide unbreakable token overflow: exact multiples and narrower first_line_px.
+    assert _wrap_wide(100.0, 100.0, 100.0) == (0, 100.0)
+    assert _wrap_wide(200.0, 100.0, 100.0) == (1, 100.0)
+    assert _wrap_wide(201.0, 100.0, 100.0) == (2, 1.0)
+    # first_line_px=50, full_width=100, token=150 -> fits in 2 lines (50 + 100), not 4.
+    assert _wrap_wide(150.0, 50.0, 100.0) == (1, 100.0)
+    assert _wrap_wide(160.0, 50.0, 100.0) == (2, 10.0)
+
+    # 4. Blank lines in pre-wrap instructions, lists, steps, and inspections count.
+    blank_instr = count_operation(
+        {"tool": "em", "instruction": "Para 1.\n\nPara 2.", "inspection": "A.\n\nB."}
+    )
+    assert blank_instr.work == 3
+    assert blank_instr.check == 3
+
+    # A single trailing newline does not add an extra visual line.
+    trailing_nl = count_operation({"tool": "em", "instruction": "One line.\n"})
+    assert trailing_nl.work == 1
+
+    # Blank line between list items counts as a gap; leading/trailing blanks do not.
+    gap_list = count_operation({"tool": "em", "instruction": "\n* First\n\n* Second\n"})
+    assert gap_list.work == 3
+
+    # Blank line inside a step counts.
+    blank_step = count_operation(
+        {"tool": "em", "steps": [{"kind": "action", "text": "Part 1.\n\nPart 2."}]}
+    )
+    assert blank_step.work == 3

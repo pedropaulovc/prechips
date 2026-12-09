@@ -20,12 +20,12 @@ occur are refused so waiver lists only shrink.
 from __future__ import annotations
 
 import base64
-import html
 import itertools
 import math
 import re
 from collections import Counter
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree
 
@@ -37,10 +37,12 @@ if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
 
 _SVG_NS = "{http://www.w3.org/2000/svg}"
-_IMG_TAG = re.compile(r"<img\b[^>]*>")
-_DATA_SVG = re.compile(r'src="data:image/svg\+xml;base64,([^"]+)"')
-_ALT_ATTR = re.compile(r'alt="([^"]*)"')
-_KEY_ALT_PREFIX = "Picture key"
+_DATA_SVG_PREFIX = "data:image/svg+xml;base64,"
+_FONT_SIZE = re.compile(
+    r"\s*(\d+\.?\d*|\.\d+)\s*(px|pt|%|em|rem)?\s*",
+    re.IGNORECASE,
+)
+_ROOT_FONT_PX = 13.0
 
 _SKIPPED = frozenset(
     {
@@ -103,13 +105,25 @@ def _is_hidden(element: ElementTree.Element) -> bool:
 
 
 def _size(element: ElementTree.Element, default: float) -> float:
-    raw = _property(element, "font-size") or ""
-    match = re.match(r"(\d+\.?\d*|\.\d+)\s*(pt|px)?", raw, re.IGNORECASE)
+    raw = _property(element, "font-size")
+    if not raw:
+        return default
+    match = _FONT_SIZE.fullmatch(raw)
     if not match:
         return default
     value = float(match.group(1))
+    if value <= 0:
+        return default
     unit = (match.group(2) or "").lower()
-    return value * (4.0 / 3.0) if unit == "pt" else value
+    if unit == "pt":
+        return value * (4.0 / 3.0)
+    if unit == "%":
+        return default * (value / 100.0)
+    if unit == "em":
+        return default * value
+    if unit == "rem":
+        return _ROOT_FONT_PX * value
+    return value
 
 
 def _bold(element: ElementTree.Element, inherited: bool) -> bool:
@@ -604,9 +618,10 @@ def _extent(root: ElementTree.Element) -> tuple[float, float, float, float] | No
     return None
 
 
-def svg_findings(svg: str, picture: str) -> list[Finding]:
+def svg_findings(svg: str | bytes, picture: str) -> list[Finding]:
     """Return every ``CLIP``, ``TEXT``, and ``LEADER`` finding for one SVG."""
-    root = ElementTree.fromstring(svg)
+    payload = svg.lstrip("\ufeff") if isinstance(svg, str) else svg
+    root = ElementTree.fromstring(payload)
     boxes, leaders = _walk(root)
     extent = _extent(root)
     if extent is None:
@@ -650,19 +665,40 @@ def svg_findings(svg: str, picture: str) -> list[Finding]:
     return found
 
 
+class _EmbeddedSvgParser(HTMLParser):
+    """Collect embedded SVG ``<img>`` payloads outside ``<figure class="picture-key">``."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[tuple[str, str]] = []
+        self._key_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        if tag == "figure":
+            classes = (attr_map.get("class") or "").split()
+            if self._key_depth > 0 or "picture-key" in classes:
+                self._key_depth += 1
+            return
+        if tag != "img" or self._key_depth > 0:
+            return
+        src = attr_map.get("src") or ""
+        if not src.startswith(_DATA_SVG_PREFIX):
+            return
+        raw = base64.b64decode(src.removeprefix(_DATA_SVG_PREFIX))
+        self.found.append((attr_map.get("alt") or "", raw.decode("utf-8-sig")))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "figure" and self._key_depth > 0:
+            self._key_depth -= 1
+
+
 def embedded_svgs(sheet_html: str) -> list[tuple[str, str]]:
     """Extract ``(alt, svg_text)`` for each non-legend embedded SVG image."""
-    found: list[tuple[str, str]] = []
-    for tag in _IMG_TAG.findall(sheet_html):
-        data = _DATA_SVG.search(tag)
-        if not data:
-            continue
-        alt_match = _ALT_ATTR.search(tag)
-        alt = html.unescape(alt_match.group(1)) if alt_match else ""
-        if alt.startswith(_KEY_ALT_PREFIX):
-            continue
-        found.append((alt, base64.b64decode(data.group(1)).decode("utf-8")))
-    return found
+    parser = _EmbeddedSvgParser()
+    parser.feed(sheet_html)
+    parser.close()
+    return parser.found
 
 
 def _declared_diagrams(plan: dict) -> list[tuple[str, dict]]:

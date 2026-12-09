@@ -394,15 +394,10 @@ def fact(record_: dict, field: str):
 
 def limit(shop: dict, key: str) -> float:
     """Return one shop-wide limit from ``[limits]``."""
-    limits = shop.get("limits", {})
-    if not isinstance(limits, dict):
-        raise CheckError("shop.limits: expected a table")
-    unknown = limits.keys() - _LIMITS.keys()
-    if unknown:
-        raise CheckError(f"shop.limits: unknown field(s): {', '.join(sorted(unknown))}")
-    if key not in limits:
+    value = optional_limit(shop, key)
+    if value is None:
         raise CheckError(f"shop.limits.{key}: required but not declared")
-    return _LIMITS[key](limits[key], f"shop.limits.{key}")
+    return value
 
 
 def optional_limit(shop: dict, key: str) -> float | int | None:

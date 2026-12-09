@@ -636,17 +636,21 @@ def _step_thousandths(length_mm: float) -> int:
     return floor(length_mm / 25.4 * 1000 + 1e-9)
 
 
-def _turning_step_html(length_mm: float) -> str:
-    """The step length the turning screen used, as the machinist's limit.
+def turning_step_text(length_mm: float) -> str:
+    """The step length the turning screen used, in markdown, as the machinist's limit.
 
     Inches, like every length on the sheet, rounded down so the printed limit
-    never exceeds the screened one.
+    never exceeds the screened one. Shared with ``work_lines``.
     """
     inches = f"{_step_thousandths(length_mm) / 1000:.3f}".removeprefix("0")
     return (
-        f'<div class="text"><strong>Steps:</strong> at most {inches} in, toward '
-        "the chuck; rough and finish each step before the next.</div>"
+        f"**Steps:** at most {inches} in, toward the chuck; "
+        "rough and finish each step before the next."
     )
+
+
+def _turning_step_html(length_mm: float) -> str:
+    return f'<div class="text">{_inline(turning_step_text(length_mm))}</div>'
 
 
 def _shop_toml(file: Path) -> dict:
@@ -1578,15 +1582,15 @@ code { font-family: """
 """
 )
 
-_CODE = re.compile(r"`([^`\n]+)`")
-_BOLD = re.compile(r"\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*")
+INLINE_CODE = _CODE = re.compile(r"`([^`\n]+)`")
+INLINE_BOLD = _BOLD = re.compile(r"\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*")
 # Emphasis opens before a word character and never closes after "(", so
 # footnote marks such as "(*)" stay literal; it may close after other
 # punctuation ("*Note:*").
-_EM = re.compile(r"(?<![*\w])\*(?=\w)(.+?)(?<=[^\s*(])\*(?![*\w])")
+INLINE_EM = _EM = re.compile(r"(?<![*\w])\*(?=\w)(.+?)(?<=[^\s*(])\*(?![*\w])")
 # Bullets use "* " (asterisk, space), which emphasis cannot open. "- " never
 # makes a list, so a minus-sign tolerance line always prints as typed.
-_ITEM = re.compile(r"(\d+)\. (.*)|\* (.*)")
+LIST_ITEM = _ITEM = re.compile(r"(\d+)\. (.*)|\* (.*)")
 # A blank line beside a list: the list's block edges would swallow it.
 _GAP = '<div class="gap"></div>'
 

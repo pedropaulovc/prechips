@@ -559,3 +559,184 @@ def test_plugged_via_earlier_op_and_family_part_routing(tmp_path):
     family.data["setups"][0]["operations"][1]["drill_entry"]["part"] = "back"
     with pytest.raises(CheckError, match="Op 20 does not serve part 'back'"):
         check(family)
+
+
+def test_plugged_honors_operation_level_uses():
+    # Plug declared in operation.uses on the drilling op itself passes.
+    on_drill = _plan(
+        [
+            {
+                "title": "Plug on drill op",
+                "operations": [
+                    {
+                        "tool": "drill-pin",
+                        "drilling": "twist_drill",
+                        "uses": ["plug"],
+                        "instruction": "Drill through plug.",
+                        "drill_entry": {
+                            "condition": "side",
+                            "mitigation": "plugged",
+                            "plug": "plug",
+                        },
+                    }
+                ],
+            }
+        ]
+    )
+    check(on_drill)
+
+    # Plug declared in an earlier operation's uses in the same setup passes.
+    on_earlier = _plan(
+        [
+            {
+                "title": "Plug on earlier op",
+                "operations": [
+                    {"uses": ["plug"], "instruction": "Seat brass plug in bore."},
+                    {
+                        "tool": "drill-pin",
+                        "drilling": "twist_drill",
+                        "instruction": "Drill through plug.",
+                        "drill_entry": {
+                            "condition": "side",
+                            "mitigation": "plugged",
+                            "plug": "plug",
+                        },
+                    },
+                ],
+            }
+        ]
+    )
+    check(on_earlier)
+
+
+def test_hex_corner_part_scoping_and_mixed_multi_hold_setups():
+    # Mixed flat + hex_corner re-grip setup allows flat_solid for a flat-hold drill.
+    mixed = _plan(
+        [
+            {
+                "title": "Re-grip",
+                "vise_hold": [{"seating": "flat"}, {"seating": "hex_corner"}],
+                "operations": [
+                    {
+                        "tool": "drill-bore",
+                        "drilling": "twist_drill",
+                        "speed_kind": "spindle",
+                        "instruction": "Drill on flat hold.",
+                        "drill_entry": "flat_solid",
+                    }
+                ],
+            }
+        ]
+    )
+    check(mixed)
+
+    # All-hex_corner re-grip setup still refuses flat_solid.
+    all_hex = _plan(
+        [
+            {
+                "title": "Double hex",
+                "vise_hold": [{"seating": "hex_corner"}, {"seating": "hex_corner"}],
+                "operations": [
+                    {
+                        "tool": "drill-bore",
+                        "drilling": "twist_drill",
+                        "speed_kind": "spindle",
+                        "instruction": "Drill.",
+                        "drill_entry": "flat_solid",
+                    }
+                ],
+            }
+        ]
+    )
+    with pytest.raises(CheckError, match='cannot declare drill_entry = "flat_solid"'):
+        check(all_hex)
+
+    # Family plan: a spot drill scoped to part "front" must NOT satisfy "back".
+    family_hex = _plan(
+        [
+            {
+                "title": "Shared hex cross",
+                "vise_hold": {"seating": "hex_corner"},
+                "operations": [
+                    {
+                        "part": "front",
+                        "tool": "spot",
+                        "drilling": "none",
+                        "speed_kind": "spindle",
+                        "instruction": "Spot front only.",
+                    },
+                    {
+                        "tool": "drill-bore",
+                        "drilling": "twist_drill",
+                        "speed_kind": "spindle",
+                        "instruction": "Drill both parts.",
+                    },
+                ],
+            }
+        ],
+        parts={
+            "front": (CadData({}, None, Path("front.toml")), {}),
+            "back": (CadData({}, None, Path("back.toml")), {}),
+        },
+    )
+    with pytest.raises(
+        CheckError, match=r"Op 20 \(part 'back'\): twist drill in a hex_corner"
+    ):
+        check(family_hex)
+
+    # Even with a front-only drill_entry mitigation, back is still unmitigated.
+    family_hex.data["setups"][0]["operations"][1]["drill_entry"] = {
+        "part": "front",
+        "condition": "entry",
+        "mitigation": "spotted",
+        "spot": "spot",
+    }
+    with pytest.raises(
+        CheckError, match=r"Op 20 \(part 'back'\): twist drill in a hex_corner"
+    ):
+        check(family_hex)
+
+
+def test_at_assembly_skipped_and_cleared_drill_hazards_caught_stale(tmp_path):
+    # at_assembly = true holes are not machined in the traveler, so skipped.
+    manifest = tmp_path / "part.toml"
+    manifest.write_text(
+        '[features.assy_tap]\nkind = "threaded_hole"\nat_assembly = true\n'
+        'drill_hazards = ["side"]\n'
+        '[features.cleared_hole]\nkind = "hole"\ndrill_hazards = []\n',
+        encoding="utf-8",
+    )
+    cad = CadData({}, None, manifest)
+    loaded = _plan(
+        [
+            {
+                "title": "Drill",
+                "operations": [
+                    {"tool": "spot", "drilling": "none", "instruction": "Spot."},
+                    {
+                        "tool": "drill-pin",
+                        "drilling": "twist_drill",
+                        "instruction": "Drill.",
+                    },
+                ],
+            }
+        ],
+        cad=cad,
+    )
+    check(loaded)
+
+    # Stale declaration referencing cleared_hole (drill_hazards = []) refuses
+    # even though part_hazards is empty.
+    loaded.data["setups"][0]["operations"][1]["drill_entry"] = {
+        "feature": "cleared_hole",
+        "condition": "entry",
+        "mitigation": "spotted",
+        "spot": "spot",
+    }
+    with pytest.raises(CheckError, match="cleared_hole.*no 'entry' drill hazard"):
+        check(loaded)
+
+    # Removing drill_hazards altogether from the manifest still catches stale refs.
+    manifest.write_text('[features.cleared_hole]\nkind = "hole"\n', encoding="utf-8")
+    with pytest.raises(CheckError, match="cleared_hole.*no 'entry' drill hazard"):
+        check(loaded)

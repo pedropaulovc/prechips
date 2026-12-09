@@ -11,8 +11,9 @@ every later number, while prose references ("as Op 120 says", "Ops 10–30",
 - Any ``Op <N>'s picture`` or ``Setup <M>'s picture`` reference that names an
   operation or setup without a diagram, or refers to itself inside its own
   diagram.
-- Any diagram ``alt`` or SVG ``<text class="... title ...">`` whose opening
-  ``Setup <M>`` / ``Op <N>`` disagrees with its own setup or operation.
+- Any diagram ``alt`` or SVG ``<text class="... title ...">`` (including inside
+  ``<g class="... title ...">``) whose opening ``Setup <M>`` / ``Op <N>``
+  disagrees with its own setup or operation.
 
 Explicit references to another document (e.g. ``DWG-01's Op 30`` or
 ``its own traveler's Op 30``) are ignored. Unreadable or missing SVG files are
@@ -46,39 +47,51 @@ _SKIPPED_SVG = frozenset(
         "style",
     }
 )
+_POSITION_ATTRS = ("x", "y", "dx", "dy")
 
-# A measurement or count that may follow a comma or conjunction without being
-# another op/setup number (e.g. "Ops 10–20, 1/2 in end mill", "Op 70, 1.00 out",
+# A measurement, thread/drill spec, or count that may follow a comma or
+# conjunction without being another op/setup number (e.g. "Ops 10–20, 4-40 tap",
+# "Ops 10–20, 11/32 drill", "Ops 10–20, 1/2 in end mill", "Op 70, 1.00 out",
 # "Setups 2–3, 1-2-3 blocks", "Setup 2 and 3 holes").
+_SPEC_NOUNS = (
+    r"in\b|mm\b|[\"″-]|tpi\b|unc\b|unf\b|unef\b|taps?\b|drills?\b|reamers?\b"
+    r"|end\s+mills?\b|mills?\b|bolts?\b|screws?\b|nuts?\b|studs?\b|dies?\b"
+    r"|pins?\b|shanks?\b|bits?\b|bars?\b|plates?\b|stock\b|blanks?\b"
+    r"|threads?\b|holes?\b|bores?\b"
+)
 _NOT_A_REF_TAIL = (
     r"(?="
     r"\.\d"
     r"|-\d+-\d+"
-    r"|/\d+\s*(?:in\b|mm\b|[\"″-])"
+    rf"|(?:[-/]\d+)\s*(?:{_SPEC_NOUNS})"
     r"|\s*(?:in/(?:min|rev)\b|mm\b|rpm\b|sfm\b|deg\b|°|%|tpi\b|unc\b|unf\b"
-    r"|min\b|hr\b|hrs\b|passes\b|holes\b|blanks\b|parts\b|times\b|pcs\b"
-    r"|pieces\b|parallels\b|blocks\b|clamps\b|straps\b|screws\b|pins\b"
-    r"|flutes\b|jaws\b|x\b|×)"
+    r"|unef\b|min\b|hr\b|hrs\b|passes\b|holes\b|blanks\b|parts\b|times\b"
+    r"|pcs\b|pieces\b|parallels\b|blocks\b|clamps\b|straps\b|screws\b|pins\b"
+    r"|flutes\b|jaws\b|taps?\b|drills?\b|reamers?\b|bolts?\b|nuts?\b|studs?\b"
+    r"|dies?\b|x\b|×)"
     r")"
 )
-_NUM = rf"\d+(?!\d|{_NOT_A_REF_TAIL})"
+_LEAD_NUM = r"\d+(?!\w|\.\d)"
+_CONT_NUM = rf"\d+(?!\w|{_NOT_A_REF_TAIL})"
 
 # Plural references accept commas as well as ranges and conjunctions
 # ("Ops 40, 90, 100 and 110", "Setups 1–6, 9 and 12", "Ops 500/540").
 # Singular references accept ranges and conjunctions ("Op 10–30", "Op 10/20",
 # "Setup 2 and 3") but stop at a bare comma so "Setup 2, 2 parallels" stays one.
-_PLURAL_CONT = rf"(?:\s*(?:,|/|&|[–—-]|\b(?:and|or|to|through)\b)\s*{_NUM})"
-_SINGULAR_CONT = rf"(?:\s*(?:/|&|[–—-]|\b(?:and|or|to|through)\b)\s*{_NUM})"
+# Em-dash (—) is a clause separator ("Setup 2 — 1st face"), never a range dash.
+_PLURAL_CONT = rf"(?:\s*(?:,|/|&|[–-]|\b(?:and|or|to|through)\b)\s*{_CONT_NUM})"
+_SINGULAR_CONT = rf"(?:\s*(?:/|&|[–-]|\b(?:and|or|to|through)\b)\s*{_CONT_NUM})"
 
 _REF_PATTERN = re.compile(
-    rf"\b(?P<plural>ops|setups)\s+(?P<pbody>\d+(?!\d|\.\d){_PLURAL_CONT}*)"
-    rf"|\b(?P<singular>op|setup)\s+(?P<sbody>\d+(?!\d|\.\d){_SINGULAR_CONT}*)",
+    rf"\b(?P<plural>ops|setups)\s+(?P<pbody>{_LEAD_NUM}{_PLURAL_CONT}*)"
+    rf"|\b(?P<singular>op|setup)\s+(?P<sbody>{_LEAD_NUM}{_SINGULAR_CONT}*)",
     re.IGNORECASE,
 )
 
-# Range token inside a matched reference body ("10–30", "10 to 30", "10 through 30").
-_RANGE = re.compile(
-    r"(\d+)\s*(?:[–—-]|\b(?:to|through)\b)\s*(\d+)",
+# Single-pass tokenizer for ranges ("10–30", "10 to 30", "10 through 30") and
+# standalone numbers in strict left-to-right order.
+_BODY_TOKEN = re.compile(
+    r"(?P<low>\d+)\s*(?:[–-]|\b(?:to|through)\b)\s*(?P<high>\d+)|(?P<single>\d+)",
     re.IGNORECASE,
 )
 
@@ -102,7 +115,7 @@ def _is_foreign(prefix: str) -> bool:
 def _parse_body(
     body: str,
 ) -> tuple[list[int], list[tuple[int, int]], list[tuple[int, int]]]:
-    """Return ``(endpoints_and_singles, ranges, reversed_ranges)`` from a body.
+    """Return ``(ordered_numbers, ranges, reversed_ranges)`` in left-to-right order.
 
     Because valid op numbers (10, 20, ...) and setup numbers (1, 2, ...) are
     contiguous arithmetic progressions, checking endpoints and range bounds is
@@ -111,8 +124,12 @@ def _parse_body(
     numbers: list[int] = []
     ranges: list[tuple[int, int]] = []
     backwards: list[tuple[int, int]] = []
-    for low_s, high_s in _RANGE.findall(body):
-        low, high = int(low_s), int(high_s)
+    for match in _BODY_TOKEN.finditer(body):
+        single = match.group("single")
+        if single is not None:
+            numbers.append(int(single))
+            continue
+        low, high = int(match.group("low")), int(match.group("high"))
         if low > high:
             backwards.append((low, high))
             continue
@@ -120,8 +137,6 @@ def _parse_body(
         numbers.append(low)
         if high != low:
             numbers.append(high)
-    remainder = _RANGE.sub(" ", body)
-    numbers.extend(int(token) for token in re.findall(r"\d+", remainder))
     return numbers, ranges, backwards
 
 
@@ -230,30 +245,59 @@ def _printed_plan_texts(plan: dict) -> Iterator[tuple[str, str]]:
                 yield f"{o_where}.diagram.alt", op_diagram["alt"]
 
 
+def _join_svg_text(element: ElementTree.Element) -> str:
+    """Join text inside a ``<text>`` element without fusing separate ``<tspan>`` runs."""
+    pieces: list[str] = []
+
+    def append(fragment: str | None, *, force_space: bool = False) -> None:
+        if not fragment:
+            return
+        if (
+            pieces
+            and not pieces[-1][-1].isspace()
+            and not fragment[0].isspace()
+            and (force_space or (pieces[-1][-1].isalnum() and fragment[0].isalnum()))
+        ):
+            pieces.append(" ")
+        pieces.append(fragment)
+
+    def collect(node: ElementTree.Element, *, positioned: bool = False) -> None:
+        append(node.text, force_space=positioned)
+        for child in node:
+            child_tag = child.tag.removeprefix(_SVG_NS)
+            if child_tag not in _SKIPPED_SVG:
+                has_pos = any(child.get(attr) is not None for attr in _POSITION_ATTRS)
+                collect(child, positioned=has_pos)
+            append(child.tail)
+
+    collect(element)
+    return "".join(pieces).strip()
+
+
 def _svg_texts(svg_path: Path) -> list[tuple[str, str]]:
     """Return ``[("title" | "text", text), ...]`` from a readable local SVG file."""
     try:
-        raw = svg_path.read_text(encoding="utf-8")
+        raw = svg_path.read_text(encoding="utf-8-sig")
         root = ElementTree.fromstring(raw)
     except (OSError, UnicodeError, ElementTree.ParseError):
         return []
     found: list[tuple[str, str]] = []
 
-    def walk(element: ElementTree.Element) -> None:
+    def walk(element: ElementTree.Element, in_title: bool) -> None:
         tag = element.tag.removeprefix(_SVG_NS)
         if tag in _SKIPPED_SVG:
             return
+        classes = (element.get("class") or "").split()
+        is_title = in_title or "title" in classes
         if tag == "text":
-            classes = (element.get("class") or "").split()
-            kind = "title" if "title" in classes else "text"
-            text = "".join(element.itertext()).strip()
+            text = _join_svg_text(element)
             if text:
-                found.append((kind, text))
+                found.append(("title" if is_title else "text", text))
             return
         for child in element:
-            walk(child)
+            walk(child, is_title)
 
-    walk(root)
+    walk(root, False)
     return found
 
 

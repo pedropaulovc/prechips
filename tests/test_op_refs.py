@@ -50,6 +50,12 @@ def _plan(
         ("Op 70, 1.00 out.", [("op", [70], [], [])]),
         ("Setup 2, 2 parallels on the bed.", [("setup", [2], [], [])]),
         ("Ops 10–20, 1/2 in end mill.", [("op", [10, 20], [(10, 20)], [])]),
+        ("Ops 10–20, 4-40 tap.", [("op", [10, 20], [(10, 20)], [])]),
+        ("Ops 10–20, 11/32 drill.", [("op", [10, 20], [(10, 20)], [])]),
+        ("Setup 2 — 1st face.", [("setup", [2], [], [])]),
+        ("Op 10 and 2nd pass.", [("op", [10], [], [])]),
+        ("Setup 1 — 304L stainless.", [("setup", [1], [], [])]),
+        ("Ops 20 and 30–40.", [("op", [20, 30, 40], [(30, 40)], [])]),
         ("Setups 2–3, 1-2-3 blocks.", [("setup", [2, 3], [(2, 3)], [])]),
         ("Op 10, 6 in/min feed.", [("op", [10], [], [])]),
         ("Op 10.5 is ignored as a decimal.", []),
@@ -269,3 +275,72 @@ def test_checks_run_wraps_error_with_opt_out():
     loaded = _plan([{"title": "One", "operations": [{"instruction": "See Op 90."}]}])
     with pytest.raises(CheckError, match="--disable-check op_references"):
         checks.run("op_references", loaded)
+
+
+def test_opening_order_g_title_inheritance_and_tspan_separation(tmp_path):
+    # Op 20 diagram opening with "Ops 20 and 30–40" keeps left-to-right order
+    # (numbers[0] == 20) and passes; Op 30 opening with "Ops 10 and 30–40"
+    # refuses because numbers[0] == 10 != 30.
+    (tmp_path / "op20.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80">'
+        '<g class="title"><text x="10" y="20">Ops 20 and 30–40: drill</text></g>'
+        '<text x="10" y="50"><tspan>After Setup 2</tspan>'
+        '<tspan dy="14">1/2 in mill</tspan></text></svg>',
+        encoding="utf-8",
+    )
+    (tmp_path / "op30.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80">'
+        '<g class="title"><text x="10" y="20">Ops 10 and 30–40: bad</text></g>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    loaded = _plan(
+        [
+            {
+                "title": "Main",
+                "operations": [
+                    {"instruction": "Spot."},
+                    {
+                        "instruction": "Drill 1.",
+                        "diagram": {"file": "op20.svg", "alt": "Drill 1."},
+                    },
+                    {"instruction": "Drill 2."},
+                    {"instruction": "Drill 3."},
+                ],
+            },
+            {"title": "Finish", "operations": [{"instruction": "Deburr."}]},
+        ],
+        path=tmp_path / "plan.toml",
+    )
+    check(loaded)
+
+    # Attaching op30.svg (inside <g class="title">) to Op 30 refuses.
+    loaded.data["setups"][0]["operations"][2]["diagram"] = {
+        "file": "op30.svg",
+        "alt": "Drill 2.",
+    }
+    with pytest.raises(
+        CheckError, match="opens with 'Ops 10 and 30–40', not its own Op 30"
+    ):
+        check(loaded)
+
+    # <g class="title"> on a setup diagram also checks opening Setup number.
+    loaded.data["setups"][0]["operations"][2].pop("diagram")
+    (tmp_path / "s1.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80">'
+        '<g class="title"><text x="10" y="20">Setup 2: shifted</text></g></svg>',
+        encoding="utf-8",
+    )
+    loaded.data["setups"][0]["diagram"] = {"file": "s1.svg", "alt": "Setup view."}
+    with pytest.raises(CheckError, match="opens with 'Setup 2', not its own Setup 1"):
+        check(loaded)
+
+    # Adjacent unpositioned tspans for possessives stay intact ("Op 20's picture").
+    (tmp_path / "s1.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80">'
+        '<text x="10" y="20"><tspan>See Op 30</tspan><tspan>\'s picture</tspan></text>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    with pytest.raises(CheckError, match="names an operation without a diagram"):
+        check(loaded)

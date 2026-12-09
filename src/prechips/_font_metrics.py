@@ -293,22 +293,6 @@ _MONO_WIDTH = 570
 _ZERO_CATEGORIES = frozenset({"Mn", "Me", "Cf"})
 
 
-def char_width_em(char: str, *, bold: bool = False, mono: bool = False) -> float:
-    """Advance width of one character in em units."""
-    code = ord(char)
-    if unicodedata.category(char) in _ZERO_CATEGORIES:
-        return 0.0
-    if mono:
-        return _MONO_WIDTH / 1000.0
-    if 32 <= code <= 126:
-        table = _ASCII_BOLD if bold else _ASCII_REGULAR
-        return table[code - 32] / 1000.0
-    extra = _EXTRA_BOLD if bold else _EXTRA_REGULAR
-    if char in extra:
-        return extra[char] / 1000.0
-    return (611 if bold else 556) / 1000.0
-
-
 def text_width(
     text: str, size: float, *, bold: bool = False, mono: bool = False
 ) -> float:

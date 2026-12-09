@@ -12,13 +12,20 @@ advance-width metrics — no browser subprocess required.
 
 from __future__ import annotations
 
+import math
 import re
-from math import floor
 from typing import TYPE_CHECKING, NamedTuple
 
 from prechips import shop as shop_records
 from prechips._font_metrics import text_width
 from prechips.checks import CheckError
+from prechips.traveler import (
+    INLINE_BOLD,
+    INLINE_CODE,
+    INLINE_EM,
+    LIST_ITEM,
+    turning_step_text,
+)
 
 if TYPE_CHECKING:
     from prechips.profiles import Profile
@@ -28,7 +35,7 @@ if TYPE_CHECKING:
 _BODY_PX = 7.5 * 96.0
 _FONT_PX = 10.5 * (4.0 / 3.0)
 _CODE_FONT_PX = 0.95 * _FONT_PX
-_CODE_PAD_PX = 0.30 * _CODE_FONT_PX
+_CODE_HALF_PAD_PX = 0.15 * _CODE_FONT_PX
 _CELL_PAD_LR = 0.05 * 96.0
 _NORMAL_WORK_PX = 0.65 * _BODY_PX - 2.0 * _CELL_PAD_LR
 _SPAN_WORK_PX = 0.94 * _BODY_PX - _CELL_PAD_LR
@@ -36,10 +43,7 @@ _LIST_INDENT_PX = 0.22 * 96.0
 _STEP_RULE_PAD_PX = 0.05 * 96.0
 _FLOAT_MARGIN_PX = 0.15 * 96.0
 
-_CODE = re.compile(r"`([^`\n]+)`")
-_BOLD = re.compile(r"\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*")
-_EM = re.compile(r"(?<![*\w])\*(?=\w)(.+?)(?<=[^\s*(])\*(?![*\w])")
-_ITEM = re.compile(r"(\d+)\. (.*)|\* (.*)")
+_Piece = tuple[str, bool, int | None]  # (text, bold, code_span_id)
 
 
 class OpLines(NamedTuple):
@@ -50,44 +54,85 @@ class OpLines(NamedTuple):
     check: int
 
 
-def _inline_tokens(text: str) -> list[tuple[str, bool, bool]]:
-    """Split markup into ``(word_or_space, bold, mono)`` tokens."""
-    spans: list[tuple[str, bool, bool]] = []
-    parts = _CODE.split(text)
-    for index, part in enumerate(parts):
+def _styled_spans(text: str) -> list[_Piece]:
+    """Split inline markup into ``(chunk, bold, code_id)`` runs."""
+    spans: list[_Piece] = []
+    next_code_id = 1
+    for index, part in enumerate(INLINE_CODE.split(text)):
         if not part:
             continue
         if index % 2:
-            spans.append((part, False, True))
+            spans.append((part, False, next_code_id))
+            next_code_id += 1
             continue
         pos = 0
-        for bold_match in _BOLD.finditer(part):
+        for bold_match in INLINE_BOLD.finditer(part):
             if bold_match.start() > pos:
-                plain = _EM.sub(r"\1", part[pos : bold_match.start()])
-                spans.append((plain, False, False))
-            spans.append((_EM.sub(r"\1", bold_match.group(1)), True, False))
+                plain = INLINE_EM.sub(r"\1", part[pos : bold_match.start()])
+                spans.append((plain, False, None))
+            spans.append((INLINE_EM.sub(r"\1", bold_match.group(1)), True, None))
             pos = bold_match.end()
         if pos < len(part):
-            spans.append((_EM.sub(r"\1", part[pos:]), False, False))
+            spans.append((INLINE_EM.sub(r"\1", part[pos:]), False, None))
+    return spans
 
-    tokens: list[tuple[str, bool, bool]] = []
-    for chunk, bold, mono in spans:
-        if mono:
-            # Split inside a long code span on spaces while keeping code padding.
-            pieces = re.findall(r"\S+|\s+", chunk)
-            for piece in pieces:
-                tokens.append((piece, bold, True))
-            continue
+
+def _clusters(text: str) -> list[tuple[bool, list[_Piece]]]:
+    """Group inline runs into ``(is_space, pieces)`` breakable units.
+
+    Adjacent non-whitespace fragments from neighboring style spans (such as
+    ``**X0**,`` or `` `G54`.``) stay in one indivisible word cluster so
+    trailing punctuation cannot wrap onto its own line.
+    """
+    units: list[tuple[bool, list[_Piece]]] = []
+    for chunk, bold, code_id in _styled_spans(text):
         for piece in re.findall(r"\S+|\s+", chunk):
-            tokens.append((piece, bold, False))
-    return tokens
+            is_space = not piece.strip()
+            item: _Piece = (piece, bold, code_id)
+            if units and units[-1][0] == is_space:
+                units[-1][1].append(item)
+            else:
+                units.append((is_space, [item]))
+    return units
 
 
-def _token_width(token: str, bold: bool, mono: bool) -> float:
-    if mono:
-        w = text_width(token, _CODE_FONT_PX, mono=True)
-        return w + (_CODE_PAD_PX if token.strip() else 0.0)
-    return text_width(token, _FONT_PX, bold=bold)
+def _piece_width(text: str, bold: bool, code_id: int | None) -> float:
+    if code_id is not None:
+        return text_width(text, _CODE_FONT_PX, mono=True)
+    return text_width(text, _FONT_PX, bold=bold)
+
+
+def _measure_pieces(
+    pieces: list[_Piece], open_code: int | None
+) -> tuple[float, int | None]:
+    """Measure ``pieces`` starting from ``open_code``; return ``(width, end_code)``.
+
+    Applies ``_CODE_HALF_PAD_PX`` once on entering a ``<code>`` span and once on
+    leaving it, matching CSS ``padding: 0 0.15em`` and ``box-decoration-break: clone``.
+    """
+    total = 0.0
+    cur = open_code
+    for text, bold, code_id in pieces:
+        if code_id != cur:
+            if cur is not None:
+                total += _CODE_HALF_PAD_PX
+            if code_id is not None:
+                total += _CODE_HALF_PAD_PX
+            cur = code_id
+        total += _piece_width(text, bold, code_id)
+    return total, cur
+
+
+def _wrap_wide(
+    width: float, first_limit: float, full_width: float
+) -> tuple[int, float]:
+    """Wrap one unbreakable cluster wider than ``first_limit`` across lines."""
+    if width <= first_limit + 1e-6:
+        return 0, width
+    remaining = width - first_limit
+    added = max(1, math.ceil(remaining / full_width - 1e-9))
+    used = remaining - (added - 1) * full_width
+    return added, used
 
 
 def _wrap_paragraph(
@@ -96,53 +141,95 @@ def _wrap_paragraph(
     """Count wrapped visual lines of one nonempty paragraph under ``pre-wrap``."""
     if not text.strip():
         return 0
-    tokens = _inline_tokens(text)
-    if not tokens:
+    units = _clusters(text)
+    if not units:
         return 0
     limit = width_px if first_line_px is None else max(40.0, first_line_px)
     lines = 1
     current = 0.0
-    for token, bold, mono in tokens:
-        is_space = not token.strip()
-        w = _token_width(token, bold, mono)
+    open_code: int | None = None
+    for is_space, pieces in units:
         if is_space:
+            w, open_code = _measure_pieces(pieces, open_code)
             current += w
             continue
+        w, end_code = _measure_pieces(pieces, open_code)
+        right_pad = _CODE_HALF_PAD_PX if end_code is not None else 0.0
         if current == 0.0:
-            if w <= limit:
-                current = w
-                continue
-            # An unbreakable word wider than the line wraps across lines.
-            extra = int(w // limit)
-            rem = w - extra * limit
-            lines += extra
+            added, used = _wrap_wide(w + right_pad, limit, width_px)
+            lines += added
             limit = width_px
-            current = rem
+            current = max(0.0, used - right_pad)
+            open_code = end_code
             continue
-        if current + w <= limit + 1e-6:
+        if current + w + right_pad <= limit + 1e-6:
             current += w
+            open_code = end_code
             continue
+        # Start a new line; any open code span clones its padding at the wrap.
         lines += 1
         limit = width_px
-        if w <= limit:
-            current = w
-        else:
-            extra = int(w // limit)
-            lines += extra
-            current = w - extra * limit
+        fresh_w, fresh_end = _measure_pieces(pieces, None)
+        fresh_right = _CODE_HALF_PAD_PX if fresh_end is not None else 0.0
+        added, used = _wrap_wide(fresh_w + fresh_right, limit, width_px)
+        lines += added
+        current = max(0.0, used - fresh_right)
+        open_code = fresh_end
     return lines
 
 
-def _step_thousandths(length_mm: float) -> int:
-    return floor(length_mm / 25.4 * 1000 + 1e-9)
+def _count_prewrap_lines(
+    text: str, width_px: float, *, first_line_px: float | None = None
+) -> int:
+    """Count visual lines of ``text`` rendered under ``white-space: pre-wrap``."""
+    raw_lines = text.split("\n")
+    if len(raw_lines) > 1 and not raw_lines[-1]:
+        raw_lines = raw_lines[:-1]
+    total = 0
+    first_px = first_line_px
+    for line in raw_lines:
+        if line.strip():
+            total += _wrap_paragraph(line, width_px, first_line_px=first_px)
+        else:
+            total += 1
+        first_px = None
+    return total
 
 
-def _turning_step_text(length_mm: float) -> str:
-    inches = f"{_step_thousandths(length_mm) / 1000:.3f}".removeprefix("0")
-    return (
-        f"**Steps:** at most {inches} in, toward the chuck; "
-        "rough and finish each step before the next."
-    )
+def _count_rich_lines(text: str, cell_width: float, float_w: float) -> int:
+    """Count visual lines of an instruction field (plain text and/or ``1.``/``*`` lists)."""
+    raw_lines = text.split("\n")
+    matches = [LIST_ITEM.fullmatch(line) for line in raw_lines]
+    if not any(matches):
+        first_px = cell_width - float_w if float_w else None
+        return _count_prewrap_lines(text, cell_width, first_line_px=first_px)
+
+    # Trim leading/trailing blank lines around lists to match traveler._rich().
+    start = 0
+    while start < len(raw_lines) and not raw_lines[start].strip():
+        start += 1
+    end = len(raw_lines)
+    while end > start and not raw_lines[end - 1].strip():
+        end -= 1
+
+    total = 0
+    first_block = True
+    for line, item in zip(raw_lines[start:end], matches[start:end], strict=True):
+        if item is not None:
+            body = item.group(2) if item.group(1) else item.group(3)
+            avail = cell_width - _LIST_INDENT_PX
+            first_px = avail - float_w if first_block and float_w else None
+            total += _wrap_paragraph(body, avail, first_line_px=first_px)
+            first_block = False
+            continue
+        if not line.strip():
+            total += 1
+            first_block = False
+            continue
+        first_px = cell_width - float_w if first_block and float_w else None
+        total += _wrap_paragraph(line, cell_width, first_line_px=first_px)
+        first_block = False
+    return total
 
 
 def _float_width(operation: dict, spans: bool, cell_width: float) -> float:
@@ -152,7 +239,9 @@ def _float_width(operation: dict, spans: bool, cell_width: float) -> float:
     if not parts:
         return 0.0
     combined = "; ".join(str(p) for p in parts)
-    raw = sum(_token_width(tok, bld, mn) for tok, bld, mn in _inline_tokens(combined))
+    raw, end_code = _measure_pieces(_styled_spans(combined), None)
+    if end_code is not None:
+        raw += _CODE_HALF_PAD_PX
     return min(0.5 * cell_width, raw) + _FLOAT_MARGIN_PX
 
 
@@ -172,10 +261,10 @@ def count_operation(
     )
 
     work_lines = 0
-    first_block = True
     if steps_key in operation:
         steps = operation[steps_key]
         base_indent = 0.0 if len(steps) == 1 else _LIST_INDENT_PX
+        first_block = True
         for step in steps:
             kind = step["kind"]
             prefix = (
@@ -192,32 +281,22 @@ def count_operation(
             )
             avail = cell_width - base_indent - extra
             first_px = avail - float_w if first_block and float_w else None
-            for para in f"{prefix}{step['text']}".split("\n"):
-                work_lines += _wrap_paragraph(para, avail, first_line_px=first_px)
-                first_px = None
+            work_lines += _count_prewrap_lines(
+                f"{prefix}{step['text']}", avail, first_line_px=first_px
+            )
             first_block = False
     else:
-        for line in operation[text_key].split("\n"):
-            item = _ITEM.fullmatch(line)
-            if item is not None:
-                body = item.group(2) if item.group(1) else item.group(3)
-                avail = cell_width - _LIST_INDENT_PX
-                first_px = avail - float_w if first_block and float_w else None
-                work_lines += _wrap_paragraph(body, avail, first_line_px=first_px)
-                first_block = False
-            elif line.strip():
-                first_px = cell_width - float_w if first_block and float_w else None
-                work_lines += _wrap_paragraph(line, cell_width, first_line_px=first_px)
-                first_block = False
+        work_lines += _count_rich_lines(operation[text_key], cell_width, float_w)
 
     if "turning_step" in operation:
-        step_text = _turning_step_text(operation["turning_step"]["length_mm"])
+        step_text = turning_step_text(operation["turning_step"]["length_mm"])
         work_lines += _wrap_paragraph(step_text, cell_width)
 
     check_lines = 0
     if "inspection" in operation:
-        for para in f"**Check:** {operation['inspection']}".split("\n"):
-            check_lines += _wrap_paragraph(para, cell_width)
+        check_lines = _count_prewrap_lines(
+            f"**Check:** {operation['inspection']}", cell_width
+        )
 
     return OpLines(op_number, work_lines, check_lines)
 
