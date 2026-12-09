@@ -84,6 +84,371 @@ def test_iter_references_parses_ranges_and_ignores_measurements(text, expected):
     assert parsed == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # External-traveler references are ignored.
+        ("DWG-22's traveler (Setup 7 or 8) sends the drum back.", []),
+        ("If the DWG-22 arbor's traveler (Setup 7) asks for a larger bore.", []),
+        (
+            (
+                "Finished by its own traveler through its Setup 11 "
+                "(all but its two 2-56 taps, which its Setup 13 cuts after Setup 4 here)."
+            ),
+            [("setup", [4], [], [])],
+        ),
+        (
+            (
+                "The block (from its traveler's Setup 11, the arbor's traveler's "
+                "Setup 7, and DWG-01's traveler's Op 40) lies on parallels."
+            ),
+            [],
+        ),
+        ("Make another block by its traveler (to its Setup 11) and rerun.", []),
+        ("Send the block back to its own traveler (PART-02, Setup 13).", []),
+        (
+            (
+                "Other parts run their traveler: follow their Setup 11, their own Op 90, "
+                "and its Op 200."
+            ),
+            [],
+        ),
+        ("PART-02: its Op 200 and its Setup 11 run first.", []),
+        (
+            (
+                "PART-03's Setup 3 only, then its Op 140 depth check and its Setup 5 "
+                "pair mark; its Setup 4 is skipped. Then Setup 2 here."
+            ),
+            [("setup", [2], [], [])],
+        ),
+        ("Check that traveler's Op 200 and another traveler (Setup 5).", []),
+        ("The mate's traveler (Ops 10–30) and the clips' traveler (Setup 4).", []),
+        ("See 'note', then the clips' traveler (Setup 4).", []),
+        ("The PART-03 traveler (Setups 3–5) and PART-03 traveler's Op 40.", []),
+        (
+            (
+                "DWG-22’s traveler (Setup 7), that traveler’s Op 200, "
+                "and the clips’ traveler (Setup 4)."
+            ),
+            [],
+        ),
+        ("That gear is made again (its traveler, Setups 1–3).", []),
+        (
+            "To PART-03's traveler, Setups 3-5, then back here (Setup 13).",
+            [("setup", [13], [], [])],
+        ),
+        ("Pair pilot (PART-03 traveler, Setups 3-5).", []),
+        (
+            "It goes back to its own traveler, then Op 430 again.",
+            [("op", [430], [], [])],
+        ),
+        (
+            "By its traveler (Setup 11, after Setup 99 here) and then Setup 88.",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        # Nested parentheses inside external-traveler parentheticals.
+        ("DWG-22's traveler (Setup 7 (rough) or 8).", []),
+        ("Send to its own traveler (PART-02 (rev B), Setup 13).", []),
+        ("The arbor's traveler (see note (A), Setup 7).", []),
+        (
+            "DWG-22's traveler (Setup 7 (rough), after Setup 99 here) and Setup 88.",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        # Chained external refs and "<CODE>'s own".
+        ("DWG-03's traveler, Setup 3 and Op 40.", []),
+        ("DWG-03's traveler, Setup 3, Op 40.", []),
+        ("its traveler's Setup 3 and Op 40.", []),
+        ("DWG-01's Setup 3, Op 40.", []),
+        ("DWG-01's own Op 30.", []),
+        ("DWG-01's Setup 3 and Op 99 here.", [("op", [99], [], [])]),
+        # Inline markdown around external and local tokens.
+        ("`DWG-22`'s traveler (Setup 7) and its **traveler** (Setup 8).", []),
+        (
+            "By its traveler (Setup 11, after **Setup 99** here).",
+            [("setup", [99], [], [])],
+        ),
+        (
+            "By its traveler (Setup 11, see `Setup 99` here).",
+            [("setup", [99], [], [])],
+        ),
+        ("**this** part's traveler (Setup 99).", [("setup", [99], [], [])]),
+        # Cross-line local determiners, foreign nouns after "our", phrase boundaries.
+        ("Use this\nDWG-22's traveler (Setup 7).", []),
+        ("Send this to DWG-22's traveler (Setup 7).", []),
+        ("our partner's traveler (Setup 99) and our mate's traveler (Setup 7).", []),
+        ("this mating part's traveler (Setup 7).", []),
+        # External sheet/plan document nouns (while "part" stays excluded).
+        (
+            (
+                "another sheet (Setup 5), DWG-22's sheet (Setup 7), "
+                "its own sheet, Setups 1–3, and its own plan (Setup 11)."
+            ),
+            [],
+        ),
+        ("Fit the mating part (Setup 99).", [("setup", [99], [], [])]),
+        (
+            "Write L on the sheet (Setup 99 zeroes from them).",
+            [("setup", [99], [], [])],
+        ),
+        # Local references remain checked (multi-word names, bare codes, pronouns).
+        (
+            "Setup 1's Op 99 and this setup's Op 88.",
+            [("setup", [1], [], []), ("op", [99], [], []), ("op", [88], [], [])],
+        ),
+        (
+            "this traveler's Setup 99 and the traveler's Setup 88.",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        (
+            "this traveler, Setup 99 and the traveler, Op 88.",
+            [("setup", [99], [], []), ("op", [88], [], [])],
+        ),
+        (
+            "Write L on the traveler (Setup 99 grips it) and this traveler (Setup 88).",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        (
+            "this part's traveler (Setup 99) and this part's traveler's Op 88.",
+            [("setup", [99], [], []), ("op", [88], [], [])],
+        ),
+        (
+            "this base bar's traveler (Setup 99) and this base bar's traveler's Setup 88.",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        (
+            "our end bracket's traveler, Setup 99 and this same part's traveler (Setup 88).",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        ("this-part's traveler (Setup 99).", [("setup", [99], [], [])]),
+        (
+            (
+                "this PART-03 traveler (Setup 99), this DEMO-1 traveler's Setup 88, "
+                "our DEMO-1 traveler, Setup 77, and this DEMO-1's Op 66."
+            ),
+            [
+                ("setup", [99], [], []),
+                ("setup", [88], [], []),
+                ("setup", [77], [], []),
+                ("op", [66], [], []),
+            ],
+        ),
+        (
+            "Run Setup 1 and its Op 99.",
+            [("setup", [1], [], []), ("op", [99], [], [])],
+        ),
+        (
+            "In Setup 1, skip its Ops 20–99.",
+            [("setup", [1], [], []), ("op", [20, 99], [(20, 99)], [])],
+        ),
+        (
+            "Setups 1–2 and their Ops 90–100.",
+            [("setup", [1, 2], [(1, 2)], []), ("op", [90, 100], [(90, 100)], [])],
+        ),
+        ("Redo its Ops 30–10.", [("op", [], [], [(30, 10)])]),
+        (
+            "Each front goes through its Setup 99; both halves finish in their Setup 88.",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        (
+            "Follow PART-02's traveler, then run Setup 1 and its Op 99.",
+            [("setup", [1], [], []), ("op", [99], [], [])],
+        ),
+        (
+            "Follow PART-02's traveler. In this traveler, run its Setup 99.",
+            [("setup", [99], [], [])],
+        ),
+        ("For this DEMO-1, run its Setup 99.", [("setup", [99], [], [])]),
+        # Quoted phrases ending in s', contractions, ALL-CAPS prose, leading hyphens.
+        (
+            (
+                "The 'as is' traveler (Setup 99), the 'first pass' traveler (Setup 88), "
+                "the 'two parts' traveler (Setup 77), and the ‘two parts’ traveler (Setup 66)."
+            ),
+            [
+                ("setup", [99], [], []),
+                ("setup", [88], [], []),
+                ("setup", [77], [], []),
+                ("setup", [66], [], []),
+            ],
+        ),
+        (
+            "Here's traveler (Setup 99) and that's traveler (Setup 88).",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        (
+            (
+                "IN-PROCESS TRAVELER (SETUP 99), AS-IS TRAVELER (SETUP 88), "
+                "TWO-STAGE TRAVELER (SETUP 77), ONE-PIECE TRAVELER, SETUP 66, "
+                "and non-PART-03 traveler (Setup 55)."
+            ),
+            [
+                ("setup", [99], [], []),
+                ("setup", [88], [], []),
+                ("setup", [77], [], []),
+                ("setup", [66], [], []),
+                ("setup", [55], [], []),
+            ],
+        ),
+        (
+            "Check (Setup 99) and (see Setup 88).",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        (
+            "Fits Setup 99 and hits Op 88.",
+            [("setup", [99], [], []), ("op", [88], [], [])],
+        ),
+        (
+            "The in-process traveler (Setup 99) and 'as-is' traveler (Setup 88).",
+            [("setup", [99], [], []), ("setup", [88], [], [])],
+        ),
+        ("PART-02: its Setup 11 (and Setup 99).", [("setup", [99], [], [])]),
+    ],
+)
+def test_iter_references_external_traveler_scoping(text, expected):
+    parsed = [
+        (kind, numbers, ranges, backwards)
+        for kind, _raw, numbers, ranges, backwards in iter_references(text)
+    ]
+    assert parsed == expected
+
+
+def test_external_traveler_references_pass_check(tmp_path):
+    (tmp_path / "s1.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 80">'
+        '<text class="title" x="10" y="20">Setup 1: pair at PART-03 '
+        "(its traveler, Setups 3–5)</text>"
+        '<text x="10" y="50">Then to PART-03\'s traveler, Setups 3–5, '
+        "and back to Setup 2.</text></svg>",
+        encoding="utf-8",
+    )
+    loaded = _plan(
+        [
+            {
+                "title": "One",
+                "holding": "From its traveler's Setup 11 (see its Setup 11's picture).",
+                "diagram": {"file": "s1.svg", "alt": "Setup 1 view."},
+                "operations": [
+                    {
+                        "instruction": (
+                            "If `DWG-22`'s traveler (Setup 7 (rough) or 8) or the DWG-22 "
+                            "arbor's traveler (Setup 7) asks, ream. "
+                            "See DWG-22's traveler (Setup 7 (rough) or Setup 2's picture)."
+                        )
+                    },
+                    {
+                        "instruction": (
+                            "Send back to its own traveler (PART-02 (rev B), Setup 13), "
+                            "another sheet (Setup 5), or our mate's traveler (Ops 50–90). "
+                            "Follow that traveler's Op 200, DWG-01's own Op 90, "
+                            "DWG-03's traveler, Setup 3 and Op 40, and their Setup 11."
+                        ),
+                        "inspection": "Make another by its traveler (to its Setup 11).",
+                    },
+                ],
+            },
+            {"title": "Two", "operations": [{"instruction": "Deburr."}]},
+        ],
+        notes=[
+            {
+                "title": "Pair",
+                "rows": [
+                    [
+                        "Pair",
+                        (
+                            "Finished by its own traveler through its Setup 11 "
+                            "(all but its two taps, which its Setup 13 cuts after Setup 2 here)."
+                        ),
+                    ]
+                ],
+            }
+        ],
+        path=tmp_path / "plan.toml",
+    )
+    check(loaded)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_fragment"),
+    [
+        (
+            (
+                "Finished by its own traveler through its Setup 11 "
+                "(all but its two taps, which its Setup 13 cuts after Setup 99 here)."
+            ),
+            "names Setup 99",
+        ),
+        (
+            "Make another by its traveler (Setup 11, after Setup 99 here).",
+            "names Setup 99",
+        ),
+        (
+            "Make another by its traveler (Setup 11, after **Setup 99** here).",
+            "names Setup 99",
+        ),
+        (
+            "Make another by its traveler (Setup 11, see `Setup 99` here).",
+            "names Setup 99",
+        ),
+        ("By its traveler (Setup 11), then run Setup 99.", "names Setup 99"),
+        ("Follow this traveler's Setup 99.", "names Setup 99"),
+        ("Follow the traveler's Setup 99.", "names Setup 99"),
+        ("See this traveler (Setup 99).", "names Setup 99"),
+        ("Write L on the traveler (Setup 99 grips it).", "names Setup 99"),
+        ("See this part's traveler (Setup 99).", "names Setup 99"),
+        ("See **this** part's traveler (Setup 99).", "names Setup 99"),
+        ("See this base bar's traveler (Setup 99).", "names Setup 99"),
+        ("See this base bar's traveler's Setup 99.", "names Setup 99"),
+        ("See our end bracket's traveler, Setup 99.", "names Setup 99"),
+        ("See this-part's traveler (Setup 99).", "names Setup 99"),
+        ("See this PART-03 traveler (Setup 99).", "names Setup 99"),
+        ("See this DEMO-1 traveler's Setup 99.", "names Setup 99"),
+        ("Run Setup 1 and its Op 99.", "names Op 99"),
+        ("In Setup 1, skip its Ops 20–99.", "names Op 99"),
+        ("Setups 1–2 and their Ops 90–100.", "names Op 90"),
+        (
+            "See Setup 1 and its Op 20's picture.",
+            "names an operation without a diagram",
+        ),
+        ("Redo its Ops 30–10.", "reversed range (30 to 10)"),
+        ("Each front goes through its Setup 99.", "names Setup 99"),
+        ("Both halves finish in their Setup 99.", "names Setup 99"),
+        ("Follow PART-02's traveler, then run Setup 1 and its Op 99.", "names Op 99"),
+        ("The 'as is' traveler (Setup 99).", "names Setup 99"),
+        ("The 'first pass' traveler (Setup 99).", "names Setup 99"),
+        ("The 'two parts' traveler (Setup 99).", "names Setup 99"),
+        ("Here's traveler (Setup 99).", "names Setup 99"),
+        ("IN-PROCESS TRAVELER (SETUP 99).", "names Setup 99"),
+        ("TWO-STAGE TRAVELER (SETUP 99).", "names Setup 99"),
+        ("non-PART-03 traveler (Setup 99).", "names Setup 99"),
+        ("Repeat Setup 1's Op 99.", "names Op 99"),
+        ("Repeat this setup's Op 99.", "names Op 99"),
+        ("Check (Setup 99) before finishing.", "names Setup 99"),
+        ("Check (see Setup 99) before finishing.", "names Setup 99"),
+        (
+            "Follow this traveler's Setup 2's picture.",
+            "names a setup without a diagram",
+        ),
+        (
+            "Compare by its traveler (Setup 11, see Setup 2's picture here).",
+            "names a setup without a diagram",
+        ),
+        (
+            "Compare by its traveler (Setup 11, see **Setup 2's picture** here).",
+            "names a setup without a diagram",
+        ),
+    ],
+)
+def test_local_references_near_external_traveler_still_refuse(text, expected_fragment):
+    loaded = _plan(
+        [
+            {"title": "One", "operations": [{"instruction": text}]},
+            {"title": "Two", "operations": [{"instruction": "Deburr."}]},
+        ]
+    )
+    with pytest.raises(CheckError, match=re.escape(expected_fragment)):
+        check(loaded)
+
+
 def test_valid_op_and_setup_references_pass():
     loaded = _plan(
         [

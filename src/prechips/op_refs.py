@@ -15,9 +15,16 @@ every later number, while prose references ("as Op 120 says", "Ops 10–30",
   ``<g class="... title ...">``) whose opening ``Setup <M>`` / ``Op <N>``
   disagrees with its own setup or operation.
 
-Explicit references to another document (e.g. ``DWG-01's Op 30`` or
-``its own traveler's Op 30``) are ignored. Unreadable or missing SVG files are
-left to ``setup_diagrams`` / rendering when diagrams are enabled.
+Explicit references scoped to another document or traveler (e.g.
+``DWG-01's Op 30``, ``DWG-01's own Op 30``, ``DWG-01's Setup 3, Op 40``,
+``that traveler's Op 200``, ``DWG-02's traveler (Setup 7 or 8)``,
+``its own traveler (PART-02, Setup 13)``, ``its traveler, Setups 1–3``, or
+``its Setup 11`` / ``their Op 20`` following an external traveler/part mention)
+are ignored, while local references (including ``this traveler's Setup 1``,
+``this base bar's traveler (Setup 2)``, ``on the traveler (Setup 2)``,
+``Setup 1 and its Op 20``, and ``Setup 4 here``) remain checked.
+Unreadable or missing SVG files are left to ``setup_diagrams`` / rendering
+when diagrams are enabled.
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ from xml.etree import ElementTree
 from prechips.cad_diagrams import SVG_NS
 from prechips.checks import CheckError
 from prechips.diagram_clip import SKIPPED_SVG_TAGS
+from prechips.traveler import INLINE_BOLD, INLINE_CODE, INLINE_EM
 
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
@@ -100,21 +108,395 @@ _BODY_TOKEN = re.compile(
     re.IGNORECASE,
 )
 
-# Reference to another traveler/drawing, e.g. "DWG-01's Op 30" or
-# "its own traveler's Op 30".
-_FOREIGN_CODE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+['’]s\s+$")
-_FOREIGN_DOC = re.compile(
-    r"\b(?:other|another|its\s+own|separate|mating|partner|companion)\s+"
-    r"(?:traveler|sheet|plan|part|drawing)['’]s\s+$",
+# Part/drawing code such as "DWG-01", "DEMO-1", or "PART-02-A": case-sensitive,
+# requires at least one digit in the hyphenated suffix so ALL-CAPS prose like
+# "IN-PROCESS" or "TWO-STAGE" never matches, and guarded against a leading
+# hyphen or quote so "non-PART-03" stays local.
+_PART_CODE = r"(?<!['‘’-])\b[A-Z]{2,}(?=-[A-Z0-9-]*\d)(?:-[A-Z0-9]+)+(?![A-Za-z0-9-])"
+
+# Determiners and adjectives that point to another document/traveler rather
+# than the current plan.
+_FOREIGN_DET = (
+    r"\b(?:other|another|that|those|different|external"
+    r"|its(?:\s+own)?|their(?:\s+own)?|separate|mating|partner|companion)"
+)
+
+# Possessive owner preceding a document noun, e.g. "DWG-22's", "arbor's",
+# "clips'". Validated by _is_external_match to reject contractions, closing
+# single quotes on quoted phrases, and local owners ("this base bar's").
+_OWNER_POSSESSIVE = (
+    r"(?P<owner>(?<!['‘’-])\b[A-Za-z][A-Za-z0-9_-]*(?:['’]s|s['’]))(?:\s+own)?"
+)
+
+# Same-line local determiner with up to four intervening non-punctuation words
+# (e.g. "this base bar's", "our end bracket's", "this DEMO-1 traveler").
+_LOCAL_DET_BEFORE = re.compile(
+    r"\b(?:this|these|our|my|your)"
+    r"(?P<between>(?:[ \t]+[A-Za-z0-9_-]+){0,4})[ \t]+$",
     re.IGNORECASE,
 )
+_LOCAL_HYPHEN_OWNER = re.compile(r"^(?:this|these|our|my|your)-", re.IGNORECASE)
+
+# Common "'s" contractions that must never match as possessive owners.
+_CONTRACTIONS = frozenset(
+    {
+        "here's",
+        "there's",
+        "it's",
+        "that's",
+        "what's",
+        "where's",
+        "when's",
+        "who's",
+        "how's",
+        "let's",
+    }
+)
+
+# Nouns and modifiers that denote an external part even after "our"/"this"
+# (e.g. "our partner's traveler", "our mate's traveler", "this mating part's").
+_FOREIGN_RELATION_WORDS = frozenset(
+    {
+        "other",
+        "others",
+        "another",
+        "separate",
+        "different",
+        "external",
+        "mating",
+        "mate",
+        "mates",
+        "partner",
+        "partners",
+        "companion",
+        "companions",
+    }
+)
+
+# Clause/phrase boundaries that stop a leading "this"/"our" from reaching across
+# into a separate noun phrase (e.g. "Send this to DWG-22's traveler (Setup 7)").
+_PHRASE_BREAKERS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "that",
+        "those",
+        "its",
+        "their",
+        "to",
+        "of",
+        "in",
+        "on",
+        "at",
+        "by",
+        "for",
+        "from",
+        "with",
+        "into",
+        "onto",
+        "through",
+        "after",
+        "before",
+        "under",
+        "over",
+        "against",
+        "between",
+        "as",
+        "and",
+        "or",
+        "but",
+        "than",
+        "then",
+        "if",
+        "when",
+        "while",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "being",
+        "been",
+        "has",
+        "have",
+        "had",
+        "can",
+        "may",
+        "must",
+        "will",
+        "shall",
+        "should",
+        "would",
+        "do",
+        "does",
+        "did",
+    }
+)
+
+# External qualifier directly preceding a document noun. Bare "the traveler"
+# and "this traveler" do not match, so local prose such as "write L on the
+# traveler (Setup 2 grips it)" and "this traveler's Setup 9" stays checked.
+_EXTERNAL_QUAL = rf"(?:{_FOREIGN_DET}|{_OWNER_POSSESSIVE}|(?P<code>(?-i:{_PART_CODE})))"
+
+_DOC_SCOPE_NOUN = r"(?:travelers?|sheets?|plans?)"
+_DOC_POSSESSIVE = (
+    r"(?:(?:traveler|sheet|plan|part|drawing)['’]s"
+    r"|(?:travelers|sheets|plans|parts|drawings)['’])"
+)
+
+# Direct external prefixes immediately preceding an Op/Setup reference:
+# - "DWG-01's Op 30", "DWG-01's own Op 30"
+# - "its traveler's Setup 11", "that traveler's Op 200", "another sheet's Setup 9"
+# - "the arbor's traveler's Setup 7", "PART-02 traveler's Op 40"
+# - "its traveler, Setups 1–3", "DWG-03's traveler, Setup 3", "its own sheet, Setups 1–3"
+_FOREIGN_CODE = re.compile(rf"(?P<code>{_PART_CODE})(?i:['’]s\s+(?:own\s+)?)$")
+_FOREIGN_DOC_POSSESSIVE = re.compile(
+    rf"{_EXTERNAL_QUAL}\s+{_DOC_POSSESSIVE}\s+$",
+    re.IGNORECASE,
+)
+_FOREIGN_DOC_COMMA = re.compile(
+    rf"{_EXTERNAL_QUAL}\s+{_DOC_SCOPE_NOUN},\s+$",
+    re.IGNORECASE,
+)
+
+# Third-person possessive directly before Op/Setup; treated as foreign only
+# when an external document/part context precedes it in the same text (and, for
+# Op references, no local Setup intervened more recently).
+_FOREIGN_PRONOUN = re.compile(r"\b(?:its|their)\s+(?:own\s+)?$", re.IGNORECASE)
+
+# Mentions that establish an external document/part context for later bare
+# "its"/"their" Setup/Op references in the same text.
+_EXTERNAL_PART_DET = (
+    r"\b(?:other|another|separate|different|external|mating|partner|companion)"
+)
+_EXTERNAL_CONTEXT = re.compile(
+    rf"{_EXTERNAL_QUAL}\s+{_DOC_SCOPE_NOUN}\b"
+    rf"|{_EXTERNAL_PART_DET}\s+(?:parts?|drawings?)\b"
+    rf"|(?P<ctx_code>(?-i:{_PART_CODE}))\b",
+    re.IGNORECASE,
+)
+_LOCAL_DOC_RESET = re.compile(
+    r"\b(?:this|our|my|your)\s+(?:traveler|sheet|plan)\b",
+    re.IGNORECASE,
+)
+
+# Opening of a parenthetical directly following an external document mention;
+# balanced-parenthesis scanning in _foreign_paren_spans finds its closing ")".
+_FOREIGN_DOC_PAREN_OPEN = re.compile(
+    rf"{_EXTERNAL_QUAL}\s+{_DOC_SCOPE_NOUN}\s*\(",
+    re.IGNORECASE,
+)
+
+# Separator between paired external references sharing one leading prefix,
+# e.g. "DWG-03's traveler, Setup 3 and Op 40", "DWG-01's Setup 3, Op 40".
+_CHAIN_CONNECTOR = re.compile(
+    r"(?:,\s*(?:and|or)\b|,|\s+(?:and|or)\b|['’]s)\s+|\s*/\s*",
+    re.IGNORECASE,
+)
+
+# Explicit local qualifier ("Setup 4 here", "Setup 4's picture here") that
+# keeps a reference checked inside an external parenthetical or chained ref.
+_LOCAL_HERE = re.compile(r"(?:['’]s\s+picture)?\s+here\b", re.IGNORECASE)
 
 # "Op 80's picture", "Setup 2’s picture".
 _PICTURE_REF = re.compile(r"\b(op|setup)\s+(\d+)['’]s\s+picture\b", re.IGNORECASE)
 
 
-def _is_foreign(prefix: str) -> bool:
-    return bool(_FOREIGN_CODE.search(prefix) or _FOREIGN_DOC.search(prefix))
+def _strip_inline_markup(text: str) -> str:
+    """Strip traveler inline ``**bold**``, ``*em*`` and `` `code` `` delimiters."""
+    if "`" not in text and "*" not in text:
+        return text
+    parts = INLINE_CODE.split(text)
+    for index, part in enumerate(parts):
+        if index % 2:
+            continue
+        parts[index] = INLINE_EM.sub(r"\1", INLINE_BOLD.sub(r"\1", part))
+    return "".join(parts)
+
+
+def _has_open_single_quote(prefix: str) -> bool:
+    """True when ``prefix`` ends inside an unclosed single-quoted phrase."""
+    in_quote = False
+    for idx, ch in enumerate(prefix):
+        if ch == "‘":
+            in_quote = True
+            continue
+        if ch == "’":
+            next_is_word = idx + 1 < len(prefix) and prefix[idx + 1].isalnum()
+            if in_quote and not next_is_word:
+                in_quote = False
+            continue
+        if ch != "'":
+            continue
+        prev_is_word = idx > 0 and prefix[idx - 1].isalnum()
+        next_ch = prefix[idx + 1] if idx + 1 < len(prefix) else ""
+        if not in_quote:
+            if (
+                not prev_is_word
+                and next_ch
+                and not next_ch.isspace()
+                and next_ch not in ",.;:)]}\"'’"
+            ):
+                in_quote = True
+        elif not next_ch.isalnum():
+            in_quote = False
+    return in_quote
+
+
+def _has_local_det_before(prefix: str) -> bool:
+    """True when ``prefix`` ends with a same-line local determiner noun phrase."""
+    match = _LOCAL_DET_BEFORE.search(prefix)
+    if match is None:
+        return False
+    between = match.group("between").lower().split()
+    return not any(
+        word in _PHRASE_BREAKERS or word in _FOREIGN_RELATION_WORDS for word in between
+    )
+
+
+def _is_external_match(match: re.Match[str], text: str) -> bool:
+    """True when a matched qualifier/code genuinely names an external part or doc."""
+    groups = match.groupdict()
+    owner = groups.get("owner")
+    code = groups.get("code") or groups.get("ctx_code")
+    if owner is not None:
+        normalized = owner.lower().replace("’", "'")
+        if normalized in _CONTRACTIONS or _LOCAL_HYPHEN_OWNER.match(owner):
+            return False
+        if owner[-1] in "'’" and _has_open_single_quote(text[: match.start()]):
+            return False
+        stem = normalized[:-2] if normalized.endswith("'s") else normalized[:-1]
+        if stem in _FOREIGN_RELATION_WORDS:
+            return True
+    return not (
+        (owner is not None or code is not None)
+        and _has_local_det_before(text[: match.start()])
+    )
+
+
+def _matching_paren_end(text: str, open_idx: int) -> int | None:
+    """End index (exclusive) of the balanced ``(...)`` starting at ``open_idx``."""
+    depth = 0
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return idx + 1
+    return None
+
+
+def _foreign_paren_spans(text: str) -> list[tuple[int, int]]:
+    if "(" not in text:
+        return []
+    spans: list[tuple[int, int]] = []
+    for match in _FOREIGN_DOC_PAREN_OPEN.finditer(text):
+        if not _is_external_match(match, text):
+            continue
+        open_idx = match.end() - 1
+        close_end = _matching_paren_end(text, open_idx)
+        if close_end is not None:
+            spans.append((open_idx, close_end))
+    return spans
+
+
+def _external_context_ends(text: str) -> list[int]:
+    return [
+        match.end()
+        for match in _EXTERNAL_CONTEXT.finditer(text)
+        if _is_external_match(match, text)
+    ]
+
+
+def _has_direct_foreign_prefix(prefix: str) -> bool:
+    for pattern in (_FOREIGN_CODE, _FOREIGN_DOC_POSSESSIVE, _FOREIGN_DOC_COMMA):
+        match = pattern.search(prefix)
+        if match is not None and _is_external_match(match, prefix):
+            return True
+    return False
+
+
+def _has_contextual_pronoun_prefix(
+    prefix: str,
+    is_op: bool,
+    ext_context_ends: list[int],
+    local_doc_ends: list[int],
+    last_local_setup_end: int | None,
+) -> bool:
+    if not _FOREIGN_PRONOUN.search(prefix):
+        return False
+    start = len(prefix)
+    ext_end = max((pos for pos in ext_context_ends if pos <= start), default=None)
+    if ext_end is None:
+        return False
+    if any(ext_end < pos <= start for pos in local_doc_ends):
+        return False
+    return not (
+        is_op and last_local_setup_end is not None and last_local_setup_end > ext_end
+    )
+
+
+def _local_ref_matches(plain: str) -> list[re.Match[str]]:
+    """Return every local ``_REF_PATTERN`` match in markup-stripped ``plain``."""
+    raw_matches = list(_REF_PATTERN.finditer(plain))
+    if not raw_matches:
+        return []
+    paren_spans = _foreign_paren_spans(plain)
+    ext_context_ends = _external_context_ends(plain)
+    local_doc_ends = [match.end() for match in _LOCAL_DOC_RESET.finditer(plain)]
+    local_matches: list[re.Match[str]] = []
+    last_local_setup_end: int | None = None
+    last_prefix_foreign_end: int | None = None
+
+    for match in raw_matches:
+        start, end = match.start(), match.end()
+        word = (match.group("plural") or match.group("singular") or "").lower()
+        is_op = word.startswith("op")
+        prefix = plain[:start]
+
+        if _has_direct_foreign_prefix(prefix) or _has_contextual_pronoun_prefix(
+            prefix, is_op, ext_context_ends, local_doc_ends, last_local_setup_end
+        ):
+            last_prefix_foreign_end = end
+            continue
+
+        if _LOCAL_HERE.match(plain, end):
+            last_prefix_foreign_end = None
+            local_matches.append(match)
+            if not is_op:
+                last_local_setup_end = end
+            continue
+
+        if last_prefix_foreign_end is not None and _CHAIN_CONNECTOR.fullmatch(
+            plain[last_prefix_foreign_end:start]
+        ):
+            last_prefix_foreign_end = end
+            continue
+
+        last_prefix_foreign_end = None
+        if any(p_start <= start and end <= p_end for p_start, p_end in paren_spans):
+            continue
+
+        local_matches.append(match)
+        if not is_op:
+            last_local_setup_end = end
+
+    return local_matches
+
+
+def _iter_local_picture_refs(text: str) -> Iterator[re.Match[str]]:
+    """Yield every local ``Op <N>'s picture`` / ``Setup <M>'s picture`` match."""
+    plain = _strip_inline_markup(text)
+    picture_matches = list(_PICTURE_REF.finditer(plain))
+    if not picture_matches:
+        return
+    local_starts = {match.start() for match in _local_ref_matches(plain)}
+    for match in picture_matches:
+        if match.start() in local_starts:
+            yield match
 
 
 def _parse_body(
@@ -152,9 +534,7 @@ def iter_references(
 
     ``kind`` is ``"op"`` or ``"setup"``.
     """
-    for match in _REF_PATTERN.finditer(text):
-        if _is_foreign(text[: match.start()]):
-            continue
+    for match in _local_ref_matches(_strip_inline_markup(text)):
         word = (match.group("plural") or match.group("singular") or "").lower()
         body = match.group("pbody") if match.group("plural") else match.group("sbody")
         kind = "op" if word.startswith("op") else "setup"
@@ -344,9 +724,7 @@ def _check_picture_refs(
     own_op: int | None,
     findings: list[str],
 ) -> None:
-    for match in _PICTURE_REF.finditer(text):
-        if _is_foreign(text[: match.start()]):
-            continue
+    for match in _iter_local_picture_refs(text):
         kind_word = match.group(1)
         number = int(match.group(2))
         is_op = kind_word.lower() == "op"
