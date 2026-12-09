@@ -224,14 +224,17 @@ _RECORDS = {
         "swing_over_bed_mm": _positive,
         "swing_over_cross_slide_mm": _positive,
         "between_centres_mm": _positive,
+        "spindle_bore_mm": _positive,
         "worm_ratio": _count,
         "plate_holes": _plates,
         "direct_index_positions": _count,
     },
     "workholding": {
         "kind": _choice("chuck", "collet", "vise"),
+        "jaws": _choice("three_scroll", "four_scroll", "four_independent"),
         "grip_range_mm": _pair,
         "grip_sizes_mm": _sizes,
+        "through_bore_mm": _positive,
         "body_diameter_mm": _positive,
         "body_length_mm": _positive,
         "jaw_width_mm": _positive,
@@ -309,9 +312,18 @@ def record(shop: dict, section: str, key: object, where: str) -> dict:
         raise CheckError(
             f"{name}.rpm_range_settings: expected one per rpm_ranges entry"
         )
-    charted = {"feed_chart", "feed_chart_fallback", "thread_chart"} & result.keys()
-    if charted and result.get("kind") != "lathe":
-        raise CheckError(f'{name}.{min(charted)}: requires kind = "lathe"')
+    lathe_only = {
+        "feed_chart",
+        "feed_chart_fallback",
+        "thread_chart",
+        "spindle_bore_mm",
+    } & result.keys()
+    if lathe_only and result.get("kind") != "lathe":
+        raise CheckError(f'{name}.{min(lathe_only)}: requires kind = "lathe"')
+    if "jaws" in result and result.get("kind") != "chuck":
+        raise CheckError(f'{name}.jaws: requires kind = "chuck"')
+    if "through_bore_mm" in result and result.get("kind") not in {"chuck", "collet"}:
+        raise CheckError(f'{name}.through_bore_mm: requires kind = "chuck" or "collet"')
     if section == "gauges":
         _validate_gauge(result, name)
     result["where"] = name

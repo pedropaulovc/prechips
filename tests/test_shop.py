@@ -383,6 +383,53 @@ def test_gauge_records_validate_kinds_units_and_discrete_sizes():
             record(data, "gauges", key, "op 10")
 
 
+def test_lathe_bore_chuck_jaws_and_through_bore_record_validation():
+    data = {
+        "machines": {
+            "lathe": {"kind": "lathe", "spindle_bore_mm": 38.1},
+            "mill_bore": {"kind": "mill", "spindle_bore_mm": 38.1},
+            "bad_bore": {"kind": "lathe", "spindle_bore_mm": 0},
+        },
+        "workholding": {
+            "four_jaw": {
+                "kind": "chuck",
+                "jaws": "four_independent",
+                "through_bore_mm": 44.45,
+            },
+            "collet": {"kind": "collet", "through_bore_mm": 20.0},
+            "collet_jaws": {"kind": "collet", "jaws": "four_independent"},
+            "vise_jaws": {"kind": "vise", "jaws": "three_scroll"},
+            "vise_bore": {"kind": "vise", "through_bore_mm": 20.0},
+            "bad_jaws": {"kind": "chuck", "jaws": "six_jaw"},
+            "bad_bore": {"kind": "chuck", "through_bore_mm": -1.0},
+        },
+    }
+    assert fact(record(data, "machines", "lathe", "s1"), "spindle_bore_mm") == 38.1
+    four_jaw = record(data, "workholding", "four_jaw", "s1")
+    assert fact(four_jaw, "jaws") == "four_independent"
+    assert fact(four_jaw, "through_bore_mm") == 44.45
+    assert fact(record(data, "workholding", "collet", "s1"), "through_bore_mm") == 20.0
+    for section, key, message in (
+        ("machines", "mill_bore", 'spindle_bore_mm: requires kind = "lathe"'),
+        ("machines", "bad_bore", "spindle_bore_mm: expected a positive number"),
+        ("workholding", "collet_jaws", 'jaws: requires kind = "chuck"'),
+        ("workholding", "vise_jaws", 'jaws: requires kind = "chuck"'),
+        (
+            "workholding",
+            "vise_bore",
+            'through_bore_mm: requires kind = "chuck" or "collet"',
+        ),
+        (
+            "workholding",
+            "bad_jaws",
+            "jaws: expected three_scroll or four_scroll or four_independent",
+        ),
+        ("workholding", "bad_bore", "through_bore_mm: expected a positive number"),
+    ):
+        with pytest.raises(CheckError, match=re.escape(message)):
+            record(data, section, key, "s1")
+
+
 def test_status_and_stock_refs_mark_what_is_not_on_hand(tmp_path):
     text = PLAN.replace(
         'stock = "Authored blank"',

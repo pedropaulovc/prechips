@@ -1,8 +1,10 @@
-"""Lathe workholding: grip capacity and unsupported stick-out per setup."""
+"""Lathe workholding: grip capacity, through-bore clearance and unsupported
+stick-out per setup."""
 
 from __future__ import annotations
 
-from math import inf, isfinite
+from dataclasses import dataclass
+from math import hypot, inf, isclose, isfinite
 from typing import TYPE_CHECKING
 
 from prechips import shop
@@ -12,13 +14,26 @@ from prechips.turning import step_sequence
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
 
-_NUMBERS = (
-    "grip_diameter_mm",
-    "stock_diameter_mm",
-    "stickout_mm",
-    "minimum_diameter_mm",
+_REQUIRED = frozenset({"chuck", "stickout_mm", "minimum_diameter_mm", "support"})
+_ALLOWED = _REQUIRED | frozenset(
+    {
+        "grips",
+        "grip_diameter_mm",
+        "grip_section_mm",
+        "stock_diameter_mm",
+        "stock_section_mm",
+        "packing_mm",
+        "load_diameter_mm",
+        "rear",
+    }
 )
-_SUPPORTS = {"none", "tailstock", "steady_rest"}
+_SUPPORTS = ("none", "tailstock", "steady_rest")
+# What the chuck jaws grip: the part directly, a round split bush surrounding
+# it, or a mandrel / arbor / backing plate / fixture carrying it.
+_GRIPS = ("part", "split_bush", "mandrel")
+# How far the rear of the held work extends behind the jaws: not past them,
+# into the chuck's through-bore, or on through the lathe's spindle bore.
+_REARS = ("none", "chuck", "spindle")
 # turning_support.kind -> the lathe_hold.support it implies.
 _TURNING_SUPPORT = {
     "chuck_only": "none",
@@ -31,15 +46,298 @@ def setup_label(index: int, setup: dict) -> str:
     return f"setup {index} ({setup.get('title', 'untitled')})"
 
 
+@dataclass(frozen=True)
+class _Round:
+    diameter: float
+
+    @property
+    def minimum(self) -> float:
+        return self.diameter
+
+    @property
+    def enclosing(self) -> float:
+        return self.diameter
+
+
+@dataclass(frozen=True)
+class _Rect:
+    a: float
+    b: float
+    enclosing: float
+
+    @property
+    def minimum(self) -> float:
+        return min(self.a, self.b)
+
+    @property
+    def pair(self) -> tuple[float, float]:
+        return (self.a, self.b)
+
+
+def _diagonal(a: float, b: float, where: str) -> float:
+    value = hypot(a, b)
+    if not isfinite(value):
+        raise CheckError(f"{where}: numerical range exceeded")
+    return value
+
+
+def _in_range(value: float, low: float, high: float) -> bool:
+    return (
+        low <= value <= high
+        or isclose(value, low, rel_tol=1e-9, abs_tol=1e-9)
+        or isclose(value, high, rel_tol=1e-9, abs_tol=1e-9)
+    )
+
+
+def _section(value: object, where: str) -> _Rect:
+    """A square or rectangular cross-section [a, b] in mm, both positive."""
+    if not isinstance(value, list) or len(value) != 2:
+        raise CheckError(f"{where}: expected [a, b] in mm")
+    a = positive_mm(value[0], f"{where}[1]")
+    b = positive_mm(value[1], f"{where}[2]")
+    return _Rect(a, b, _diagonal(a, b, where))
+
+
+def _parse_stock(value: dict, grips: str, where: str) -> _Round | _Rect:
+    has_dia = "stock_diameter_mm" in value
+    has_sec = "stock_section_mm" in value
+    if has_dia and has_sec:
+        raise CheckError(
+            f"{where}: declare stock_diameter_mm or stock_section_mm, not both"
+        )
+    if not has_dia and not has_sec:
+        if grips == "split_bush":
+            raise CheckError(f"{where}: missing field(s): stock_diameter_mm")
+        raise CheckError(f"{where}: declare stock_diameter_mm or stock_section_mm")
+    if has_sec:
+        if grips == "split_bush":
+            raise CheckError(
+                f"{where}.stock_section_mm: a split bush holds round stock "
+                "(stock_diameter_mm)"
+            )
+        return _section(value["stock_section_mm"], f"{where}.stock_section_mm")
+    return _Round(positive_mm(value["stock_diameter_mm"], f"{where}.stock_diameter_mm"))
+
+
+def _parse_grip(
+    value: dict,
+    grips: str,
+    stock: _Round | _Rect,
+    where: str,
+) -> _Round | _Rect:
+    has_dia = "grip_diameter_mm" in value
+    has_sec = "grip_section_mm" in value
+    if has_dia and has_sec:
+        raise CheckError(
+            f"{where}: declare grip_diameter_mm or grip_section_mm, not both"
+        )
+    if grips == "split_bush":
+        if has_sec:
+            raise CheckError(
+                f"{where}.grip_section_mm: a split bush is round (grip_diameter_mm)"
+            )
+        if not has_dia:
+            raise CheckError(f"{where}: missing field(s): grip_diameter_mm")
+        return _Round(
+            positive_mm(value["grip_diameter_mm"], f"{where}.grip_diameter_mm")
+        )
+    if grips == "mandrel":
+        if not has_dia and not has_sec:
+            raise CheckError(
+                f"{where}: grips mandrel requires grip_diameter_mm or grip_section_mm"
+            )
+        if has_dia:
+            return _Round(
+                positive_mm(value["grip_diameter_mm"], f"{where}.grip_diameter_mm")
+            )
+        return _section(value["grip_section_mm"], f"{where}.grip_section_mm")
+    if isinstance(stock, _Round):
+        if has_sec:
+            raise CheckError(
+                f"{where}.grip_section_mm: rectangular grip requires "
+                "stock_section_mm or grips = mandrel"
+            )
+        if not has_dia:
+            raise CheckError(f"{where}: missing field(s): grip_diameter_mm")
+        return _Round(
+            positive_mm(value["grip_diameter_mm"], f"{where}.grip_diameter_mm")
+        )
+    if has_dia:
+        raise CheckError(
+            f"{where}.grip_diameter_mm: rectangular stock_section_mm uses "
+            "grip_section_mm (or omit it to grip stock_section_mm)"
+        )
+    if not has_sec:
+        return stock
+    section = _section(value["grip_section_mm"], f"{where}.grip_section_mm")
+    g_low, g_high = sorted(section.pair)
+    s_low, s_high = sorted(stock.pair)
+    if g_low > s_low or g_high > s_high:
+        raise CheckError(
+            f"{where}: grip_section_mm {section.a:g} × {section.b:g} mm "
+            f"exceeds stock_section_mm {stock.a:g} × {stock.b:g} mm"
+        )
+    return section
+
+
+def _grip_swing(grip: _Round | _Rect, packing: float, where: str) -> float:
+    if packing == 0.0:
+        return grip.enclosing
+    if isinstance(grip, _Round):
+        swing = grip.diameter + 2 * packing
+        if not isfinite(swing):
+            raise CheckError(f"{where}.packing_mm: numerical range exceeded")
+        return swing
+    return _diagonal(
+        grip.a + 2 * packing,
+        grip.b + 2 * packing,
+        f"{where}.packing_mm",
+    )
+
+
+def _swing_label(
+    grips: str,
+    stock: _Round | _Rect,
+    grip: _Round | _Rect,
+    grip_swing: float,
+    packing: float,
+) -> tuple[float, str]:
+    swing = max(stock.enclosing, grip_swing)
+    if grip_swing > stock.enclosing:
+        if grips == "split_bush":
+            return swing, f"split-bush swing Ø{swing:g} mm"
+        if grips == "mandrel":
+            if isinstance(grip, _Rect) and packing == 0.0:
+                label = (
+                    f"mandrel swing Ø{swing:g} mm ({grip.a:g} × {grip.b:g} mm diagonal)"
+                )
+                return swing, label
+            return swing, f"mandrel swing Ø{swing:g} mm"
+        return swing, f"work swing Ø{swing:g} mm"
+    if isinstance(stock, _Round):
+        return swing, f"stock Ø{swing:g} mm"
+    label = f"stock swing Ø{swing:g} mm ({stock.a:g} × {stock.b:g} mm diagonal)"
+    return swing, label
+
+
+def _rear_geometry(
+    grips: str,
+    stock: _Round | _Rect,
+    grip: _Round | _Rect,
+) -> tuple[float, str]:
+    profile = grip if grips == "mandrel" else stock
+    if isinstance(profile, _Round):
+        return profile.diameter, f"Ø{profile.diameter:g} mm"
+    return (
+        profile.enclosing,
+        f"Ø{profile.enclosing:g} mm ({profile.a:g} × {profile.b:g} mm diagonal)",
+    )
+
+
+def _check_sizes(
+    grips: str,
+    stock: _Round | _Rect,
+    grip: _Round | _Rect,
+    minimum: float,
+    where: str,
+) -> None:
+    if grips == "part":
+        if isinstance(stock, _Round):
+            largest = max(grip.minimum, minimum)
+            if stock.diameter < largest:
+                raise CheckError(
+                    f"{where}: stock_diameter_mm {stock.diameter:g} "
+                    f"mm is smaller than grip or minimum diameter {largest:g} mm"
+                )
+            return
+        if minimum > stock.minimum:
+            raise CheckError(
+                f"{where}: minimum_diameter_mm {minimum:g} mm exceeds "
+                f"the smaller stock flat {stock.minimum:g} mm"
+            )
+        return
+    if grips == "split_bush":
+        if minimum >= grip.minimum:
+            raise CheckError(
+                f"{where}: minimum_diameter_mm {minimum:g} mm must be "
+                f"smaller than split-bush grip_diameter_mm {grip.minimum:g} mm"
+            )
+        if minimum > stock.minimum:
+            raise CheckError(
+                f"{where}: stock_diameter_mm {stock.minimum:g} mm is smaller "
+                f"than minimum_diameter_mm {minimum:g} mm"
+            )
+        return
+    if minimum > stock.minimum:
+        raise CheckError(
+            f"{where}: minimum_diameter_mm {minimum:g} mm exceeds "
+            f"stock size {stock.minimum:g} mm"
+        )
+    if minimum > grip.minimum:
+        raise CheckError(
+            f"{where}: minimum_diameter_mm {minimum:g} mm exceeds "
+            f"mandrel grip size {grip.minimum:g} mm"
+        )
+
+
+def _parse_load(
+    value: dict,
+    grips: str,
+    stock: _Round | _Rect,
+    grip: _Round | _Rect,
+    minimum: float,
+    support: str,
+    where: str,
+) -> float:
+    load = positive_mm(value["load_diameter_mm"], f"{where}.load_diameter_mm")
+    if support != "none":
+        raise CheckError(
+            f"{where}.load_diameter_mm: a step-turned hold is unsupported (support none)"
+        )
+    if grips == "split_bush":
+        if load >= grip.minimum:
+            raise CheckError(
+                f"{where}.load_diameter_mm: must be smaller than "
+                f"split-bush grip_diameter_mm {grip.minimum:g} mm"
+            )
+        if stock.minimum >= grip.minimum:
+            if load < minimum:
+                raise CheckError(
+                    f"{where}.load_diameter_mm: expected at least "
+                    f"minimum_diameter_mm ({minimum:g} mm) and smaller than "
+                    f"split-bush grip_diameter_mm ({grip.minimum:g} mm)"
+                )
+            return load
+        if not minimum <= load <= stock.minimum:
+            raise CheckError(
+                f"{where}.load_diameter_mm: expected between "
+                f"minimum_diameter_mm ({minimum:g} mm) and {stock.minimum:g} mm"
+            )
+        return load
+    upper = min(grip.minimum, stock.minimum) if grips == "mandrel" else stock.minimum
+    if not minimum <= load <= upper:
+        if grips == "part" and isinstance(stock, _Round):
+            raise CheckError(
+                f"{where}.load_diameter_mm: expected between "
+                "minimum_diameter_mm and stock_diameter_mm"
+            )
+        raise CheckError(
+            f"{where}.load_diameter_mm: expected between "
+            f"minimum_diameter_mm ({minimum:g} mm) and {upper:g} mm"
+        )
+    return load
+
+
 def hold(shop_data: dict, setup: dict, where: str) -> dict | None:
     """Return a lathe setup's validated hold, or None when not applicable.
 
     Non-lathe setups and the explicit ``lathe_hold = "other"`` opt-out return
     None; a lathe setup without ``lathe_hold`` is refused. The returned table
-    has float numbers and ``chuck`` resolved to its shop workholding record.
+    has float numbers, derived swing/rear envelopes, and ``chuck`` resolved to
+    its shop workholding record.
     """
     kind = setup.get("machine_kind")
-    if kind not in {"lathe", "other"}:
+    if kind not in ("lathe", "other"):
         raise CheckError(f"{where}: machine_kind must declare lathe or other")
     if kind == "other":
         if "lathe_hold" in setup:
@@ -52,59 +350,89 @@ def hold(shop_data: dict, setup: dict, where: str) -> dict | None:
         return None
     if not isinstance(value, dict):
         raise CheckError(f'{where}.lathe_hold: expected "other" or a table')
-    expected = {"chuck", "support", *_NUMBERS}
-    unknown = value.keys() - expected - {"load_diameter_mm"}
+    hold_where = f"{where}.lathe_hold"
+    unknown = value.keys() - _ALLOWED
     if unknown:
         raise CheckError(
-            f"{where}.lathe_hold: unknown field(s): {', '.join(sorted(unknown))}"
+            f"{hold_where}: unknown field(s): {', '.join(sorted(unknown))}"
         )
-    missing = expected - value.keys()
+    missing = _REQUIRED - value.keys()
     if missing:
         raise CheckError(
-            f"{where}.lathe_hold: missing field(s): {', '.join(sorted(missing))}"
+            f"{hold_where}: missing field(s): {', '.join(sorted(missing))}"
         )
-    result = {}
-    for key in _NUMBERS:
-        number = value[key]
-        if type(number) not in (int, float) or not isfinite(number) or number <= 0:
-            raise CheckError(f"{where}.lathe_hold.{key}: expected a positive number")
-        result[key] = float(number)
-    if value["support"] not in _SUPPORTS:
+    grips = value.get("grips", "part")
+    if grips not in _GRIPS:
+        raise CheckError(f"{hold_where}.grips: expected part, split_bush or mandrel")
+    rear = value.get("rear", "none")
+    if rear not in _REARS:
+        raise CheckError(f"{hold_where}.rear: expected none, chuck or spindle")
+    support = value["support"]
+    if support not in _SUPPORTS:
         raise CheckError(
-            f"{where}.lathe_hold.support: expected none, tailstock or steady_rest"
+            f"{hold_where}.support: expected none, tailstock or steady_rest"
         )
-    result["support"] = value["support"]
-    largest = max(result["grip_diameter_mm"], result["minimum_diameter_mm"])
-    if result["stock_diameter_mm"] < largest:
-        raise CheckError(
-            f"{where}.lathe_hold: stock_diameter_mm {result['stock_diameter_mm']:g} "
-            f"mm is smaller than grip or minimum diameter {largest:g} mm"
-        )
-    if "load_diameter_mm" in value:
-        result["load_diameter_mm"] = positive_mm(
-            value["load_diameter_mm"], f"{where}.lathe_hold.load_diameter_mm"
-        )
-        if result["support"] != "none":
-            raise CheckError(
-                f"{where}.lathe_hold.load_diameter_mm: a step-turned hold is "
-                "unsupported (support none)"
-            )
-        if not (
-            result["minimum_diameter_mm"]
-            <= result["load_diameter_mm"]
-            <= result["stock_diameter_mm"]
-        ):
-            raise CheckError(
-                f"{where}.lathe_hold.load_diameter_mm: expected between "
-                "minimum_diameter_mm and stock_diameter_mm"
-            )
-    result["chuck"] = shop.record(
-        shop_data, "workholding", value["chuck"], f"{where}.lathe_hold.chuck"
+    stickout = positive_mm(value["stickout_mm"], f"{hold_where}.stickout_mm")
+    minimum = positive_mm(
+        value["minimum_diameter_mm"], f"{hold_where}.minimum_diameter_mm"
     )
-    if shop.fact(result["chuck"], "kind") not in {"chuck", "collet"}:
+    stock = _parse_stock(value, grips, hold_where)
+    grip = _parse_grip(value, grips, stock, hold_where)
+    packing = 0.0
+    if "packing_mm" in value:
+        if grips == "split_bush":
+            raise CheckError(
+                f"{hold_where}.packing_mm: packing strips are not used with a split bush"
+            )
+        packing = positive_mm(value["packing_mm"], f"{hold_where}.packing_mm")
+    _check_sizes(grips, stock, grip, minimum, hold_where)
+    chuck = shop.record(shop_data, "workholding", value["chuck"], f"{hold_where}.chuck")
+    chuck_kind = shop.fact(chuck, "kind")
+    if chuck_kind not in ("chuck", "collet"):
         raise CheckError(
-            f"{where}.lathe_hold.chuck: {result['chuck']['where']} "
-            "is not a chuck or collet"
+            f"{hold_where}.chuck: {chuck['where']} is not a chuck or collet"
+        )
+    grip_swing = _grip_swing(grip, packing, hold_where)
+    swing_diameter, swing_label = _swing_label(
+        grips,
+        stock,
+        grip,
+        grip_swing,
+        packing,
+    )
+    rear_diameter, rear_label = _rear_geometry(grips, stock, grip)
+    result: dict = {
+        "grips": grips,
+        "rear": rear,
+        "support": support,
+        "stickout_mm": stickout,
+        "minimum_diameter_mm": minimum,
+        "packing_mm": packing,
+        "stock_shape": "round" if isinstance(stock, _Round) else "rectangular",
+        "grip_shape": "round" if isinstance(grip, _Round) else "rectangular",
+        "swing_diameter_mm": swing_diameter,
+        "swing_label": swing_label,
+        "rear_diameter_mm": rear_diameter,
+        "rear_label": rear_label,
+        "chuck": chuck,
+    }
+    if isinstance(stock, _Round):
+        result["stock_diameter_mm"] = stock.diameter
+    else:
+        result["stock_section_mm"] = stock.pair
+    if isinstance(grip, _Round):
+        result["grip_diameter_mm"] = grip.diameter
+    else:
+        result["grip_section_mm"] = grip.pair
+    if "load_diameter_mm" in value:
+        result["load_diameter_mm"] = _parse_load(
+            value,
+            grips,
+            stock,
+            grip,
+            minimum,
+            support,
+            hold_where,
         )
     return result
 
@@ -226,6 +554,102 @@ def _operation_loads(setup: dict, held: dict | None, at: str, first: int) -> Non
             )
 
 
+def _check_grip(held: dict, at: str) -> None:
+    chuck = held["chuck"]
+    chuck_kind = shop.fact(chuck, "kind")
+    grips = held["grips"]
+    packing = held["packing_mm"]
+    prefix = {
+        "part": "grip",
+        "split_bush": "split-bush grip",
+        "mandrel": "mandrel grip",
+    }[grips]
+    if held["grip_shape"] == "round":
+        grip = held["grip_diameter_mm"]
+        if chuck_kind == "collet":
+            if packing > 0:
+                raise CheckError(
+                    f"{at}: packing strips cannot be used in collet {chuck['where']}"
+                )
+            sizes = shop.fact(chuck, "grip_sizes_mm")
+            if not any(abs(grip - size) <= 1e-6 for size in sizes):
+                listed = ", ".join(f"{size:g}" for size in sizes)
+                raise CheckError(
+                    f"{at}: {prefix} Ø{grip:g} mm is not a {chuck['where']} size "
+                    f"({listed} mm)"
+                )
+            return
+        low, high = shop.fact(chuck, "grip_range_mm")
+        effective = grip + 2 * packing
+        if not _in_range(effective, low, high):
+            if packing > 0:
+                raise CheckError(
+                    f"{at}: {prefix} Ø{effective:g} mm (Ø{grip:g} mm with "
+                    f"{packing:g} mm packing) is outside {chuck['where']} grip "
+                    f"range {low:g}–{high:g} mm"
+                )
+            raise CheckError(
+                f"{at}: {prefix} Ø{grip:g} mm is outside {chuck['where']} grip "
+                f"range {low:g}–{high:g} mm"
+            )
+        return
+
+    ga, gb = held["grip_section_mm"]
+    if chuck_kind == "collet":
+        raise CheckError(
+            f"{at}: non-round {prefix} {ga:g} × {gb:g} mm cannot be held in "
+            f"collet {chuck['where']}"
+        )
+    jaws = chuck.get("jaws")
+    square = isclose(ga, gb, rel_tol=0.0, abs_tol=1e-6)
+    if jaws is None:
+        needed = (
+            '"four_independent" or "four_scroll"' if square else '"four_independent"'
+        )
+        raise CheckError(
+            f"{at}: non-round {prefix} {ga:g} × {gb:g} mm requires "
+            f"{chuck['where']} to declare jaws = {needed}"
+        )
+    if jaws == "three_scroll":
+        raise CheckError(
+            f"{at}: non-round {prefix} {ga:g} × {gb:g} mm cannot be held in "
+            f"three_scroll chuck {chuck['where']}"
+        )
+    if jaws == "four_scroll" and not square:
+        raise CheckError(
+            f"{at}: rectangular {prefix} {ga:g} × {gb:g} mm requires "
+            f"four_independent jaws, not four_scroll ({chuck['where']})"
+        )
+    low, high = shop.fact(chuck, "grip_range_mm")
+    eff_a, eff_b = ga + 2 * packing, gb + 2 * packing
+    if not (_in_range(eff_a, low, high) and _in_range(eff_b, low, high)):
+        if packing > 0:
+            raise CheckError(
+                f"{at}: {prefix} {eff_a:g} × {eff_b:g} mm ({ga:g} × {gb:g} mm "
+                f"with {packing:g} mm packing) is outside {chuck['where']} grip "
+                f"range {low:g}–{high:g} mm"
+            )
+        raise CheckError(
+            f"{at}: {prefix} {ga:g} × {gb:g} mm is outside {chuck['where']} "
+            f"grip range {low:g}–{high:g} mm"
+        )
+
+
+def _check_rear_chuck(held: dict, at: str) -> None:
+    rear = held["rear"]
+    if rear == "none":
+        return
+    chuck = held["chuck"]
+    if rear == "spindle" and "through_bore_mm" not in chuck:
+        return
+    bore = shop.fact(chuck, "through_bore_mm")
+    if held["rear_diameter_mm"] > bore:
+        raise CheckError(
+            f"{at}: rear enclosing {held['rear_label']} exceeds {chuck['where']} "
+            f"through-bore {bore:g} mm"
+        )
+
+
 def check(plan: LoadedPlan) -> None:
     operation_number = 0
     for index, setup in enumerate(plan.data["setups"], 1):
@@ -236,23 +660,8 @@ def check(plan: LoadedPlan) -> None:
         _operation_loads(setup, held, at, first)
         if held is None:
             continue
-        chuck = held["chuck"]
-        grip = held["grip_diameter_mm"]
-        if shop.fact(chuck, "kind") == "collet":
-            sizes = shop.fact(chuck, "grip_sizes_mm")
-            if not any(abs(grip - size) <= 1e-6 for size in sizes):
-                listed = ", ".join(f"{size:g}" for size in sizes)
-                raise CheckError(
-                    f"{at}: grip Ø{grip:g} mm is not a {chuck['where']} size "
-                    f"({listed} mm)"
-                )
-        else:
-            low, high = shop.fact(chuck, "grip_range_mm")
-            if not low <= grip <= high:
-                raise CheckError(
-                    f"{at}: grip Ø{grip:g} mm is outside {chuck['where']} grip "
-                    f"range {low:g}–{high:g} mm"
-                )
+        _check_grip(held, at)
+        _check_rear_chuck(held, at)
         turning = setup.get("turning_support")
         implied = (
             _TURNING_SUPPORT.get(turning.get("kind"))
