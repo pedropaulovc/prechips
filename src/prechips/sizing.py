@@ -6,7 +6,7 @@ A band may also declare the cut's ``depth_mm``: the tool's ``flute_length_mm``
 must reach it, so the shank never enters the hole it cuts.
 """
 
-from prechips.checks import CheckError, positive_mm
+from prechips.checks import CheckError, flute_reach, positive_mm
 from prechips.traveler import LoadedPlan
 
 # Archived op_chain criterion: tap-drill lengths agree within absolute 1e-6 mm.
@@ -76,12 +76,8 @@ def _check_sizing(sizing: dict, tool: dict, tools: dict, where: str) -> None:
             return
         depth = positive_mm(sizing["depth_mm"], f"{where}.depth_mm")
         flutes = _tool_size(tool, "flute_length_mm", where)
-        if depth <= flutes:
-            return
-        raise CheckError(
-            f"{where}: tool {tool['id']!r} flutes {flutes:.6g} mm are shorter than "
-            f"the {depth:.6g} mm cut"
-        )
+        flute_reach(depth, flutes, tool["id"], where)
+        return
     if kind == "tap_drill":
         _keys(sizing, {"kind", "tap"}, where)
         tap_id = sizing.get("tap")

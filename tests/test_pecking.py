@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from prechips.checks import CheckError
+from prechips.cli import main
 from prechips.pecking import check, required_strategy
 from prechips.traveler import LoadedPlan
 from prechips.turning import load_config
@@ -117,3 +118,159 @@ def test_check_refuses(fields):
 def test_a_bad_peck_value_is_named_before_the_missing_depth():
     with pytest.raises(CheckError, match=r"\.peck:"):
         check(_plan(peck="other", peck_reason="spot"), CONFIG)
+
+
+def _plan_with_flutes(flute_length_mm=None, **fields):
+    loaded = _plan(**fields)
+    if flute_length_mm is not None:
+        loaded.data["tools"][0]["flute_length_mm"] = flute_length_mm
+    return loaded
+
+
+@pytest.mark.parametrize(
+    ("flute_length_mm", "fields"),
+    [
+        # Valid reach, shallow (no peck) and deep (pecked).
+        (25.4, {"hole_depth_mm": 9.525, "peck": "none"}),
+        (25.4, {"hole_depth_mm": 20.0, "peck": _peck(retract="full")}),
+        # Exact boundary.
+        (25.4, {"hole_depth_mm": 25.4, "peck": _peck(retract="full")}),
+        # Inch arithmetic that overshoots by one ULP (7.620000000000001 vs 7.62).
+        (7.62, {"hole_depth_mm": 0.1 * 25.4 + 0.2 * 25.4, "peck": "none"}),
+        # Tool without flute_length_mm is not refused.
+        (None, {"hole_depth_mm": 30.0, "peck": _peck(retract="full")}),
+        # Non-twist-drill operation does not check flute reach here.
+        (1.0, {"drilling": "none"}),
+    ],
+)
+def test_flute_length_reach_passes(flute_length_mm, fields):
+    check(_plan_with_flutes(flute_length_mm, **fields), CONFIG)
+
+
+@pytest.mark.parametrize(
+    ("flute_length_mm", "fields", "message"),
+    [
+        # Shallow hole (L/D <= 3, peck = "none") still checks flute reach.
+        (
+            6.0,
+            {"hole_depth_mm": 6.35, "peck": "none"},
+            "tool 'drill' flutes 6 mm are shorter than the 6.35 mm hole",
+        ),
+        # Pecked hole deeper than stub drill flutes.
+        (
+            23.622,
+            {"hole_depth_mm": 25.4, "peck": _peck(retract="full")},
+            "tool 'drill' flutes 23.622 mm are shorter than the 25.4 mm hole",
+        ),
+        # Invalid flute_length_mm values refuse cleanly.
+        (
+            0,
+            {"hole_depth_mm": 6.35, "peck": "none"},
+            "tool 'drill' flute_length_mm: expected a positive number in mm",
+        ),
+        (
+            -5.0,
+            {"hole_depth_mm": 6.35, "peck": "none"},
+            "tool 'drill' flute_length_mm: expected a positive number in mm",
+        ),
+        (
+            "12",
+            {"hole_depth_mm": 6.35, "peck": "none"},
+            "tool 'drill' flute_length_mm: expected a positive number in mm",
+        ),
+        (
+            True,
+            {"hole_depth_mm": 6.35, "peck": "none"},
+            "tool 'drill' flute_length_mm: expected a positive number in mm",
+        ),
+        (
+            10**400,
+            {"hole_depth_mm": 6.35, "peck": "none"},
+            "tool 'drill' flute_length_mm: expected a positive number in mm",
+        ),
+    ],
+)
+def test_flute_length_reach_refuses(flute_length_mm, fields, message):
+    with pytest.raises(CheckError, match=message):
+        check(_plan_with_flutes(flute_length_mm, **fields), CONFIG)
+
+
+def test_missing_tool_record_refuses_cleanly():
+    loaded = _plan(hole_depth_mm=6.35, peck="none")
+    loaded.data["tools"] = []
+    with pytest.raises(CheckError, match="the operation tool must declare diameter_mm"):
+        check(loaded, CONFIG)
+
+
+def test_cli_flute_length_from_shop_and_local_tool(tmp_path, capsys):
+    (tmp_path / "shop.toml").write_text(
+        "[tools.stub-drill]\n"
+        'description = "#4 stub drill"\n'
+        "diameter_mm = 5.3086\n"
+        "flute_length_mm = 23.622\n",
+        encoding="utf-8",
+    )
+    profile = tmp_path / "profile.toml"
+    profile.write_text(
+        'name = "pecking"\nfeatures = []\nenforce = ["drill_pecking"]\n',
+        encoding="utf-8",
+    )
+    template = (
+        'title = "Drill reach"\npart = "DEMO"\nrevision = "v1"\n'
+        'material = "1018"\nstock = "Bar"\n{shop_line}'
+        "[[tools]]\n{tool_body}\n"
+        '[[setups]]\ntitle = "Holes"\nmachine = "Mill"\n'
+        '[[setups.operations]]\ntool = "drill"\ndrilling = "twist_drill"\n'
+        'instruction = "Drill."\nhole_depth_mm = {depth}\n'
+        'peck = {{ step_mm = 5.0, retract = "chip_break" }}\n'
+    )
+    plan = tmp_path / "plan.toml"
+    out = tmp_path / "out.html"
+
+    # Shop tool record with flute_length_mm passes at exact boundary.
+    plan.write_text(
+        template.format(
+            shop_line='shop = "shop.toml"\n',
+            tool_body='id = "drill"\nref = "stub-drill"\n',
+            depth=23.622,
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)]) == 0
+    )
+    assert out.exists()
+
+    # Shop tool record refuses when hole_depth_mm exceeds flute_length_mm.
+    out.unlink()
+    plan.write_text(
+        template.format(
+            shop_line='shop = "shop.toml"\n',
+            tool_body='id = "drill"\nref = "stub-drill"\n',
+            depth=25.4,
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)]) == 2
+    )
+    error = capsys.readouterr().err
+    assert (
+        "drill_pecking: setup 1 (Holes), Op 10: tool 'drill' flutes 23.622 mm" in error
+    )
+    assert "shorter than the 25.4 mm hole" in error
+    assert not out.exists()
+
+    # Operation without a shop tool record (local tool without flute_length_mm) passes.
+    plan.write_text(
+        template.format(
+            shop_line="",
+            tool_body='id = "drill"\ndescription = "#4 drill"\ndiameter_mm = 5.3086\n',
+            depth=25.4,
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)]) == 0
+    )
+    assert out.exists()

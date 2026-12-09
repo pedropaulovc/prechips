@@ -1489,3 +1489,247 @@ def test_upright_vise_exemptions_and_non_upright_beams_unchanged():
     horiz["beam"]["vise_hold"] = 1
     with pytest.raises(CheckError, match="vise_hold: requires vise_left start or end"):
         _check(horiz)
+
+
+@pytest.mark.parametrize("kind", ["side", "end", "face", "slot"])
+def test_milling_cut_axial_doc_checked_against_tool_flute_length(kind):
+    def run(doc, tool=None, *, drop_tool_key=False):
+        setup = copy.deepcopy(SETUP)
+        # Keep the cut inside the clamp so deflection does not interfere.
+        setup["operations"][0]["milling_cuts"][0].update(
+            kind=kind,
+            axial_doc_mm=doc,
+            radial_woc_mm=12.7 if kind == "slot" else 0.508,
+            stations_mm=200.0,
+        )
+        if drop_tool_key:
+            del setup["operations"][0]["tool"]
+        extra = {"tools": [tool]} if tool is not None else {}
+        _check(setup, **extra)
+
+    # Valid reach and exact boundary pass.
+    run(10.0, {"id": "em", "flute_length_mm": 12.7})
+    run(12.7, {"id": "em", "flute_length_mm": 12.7})
+    # Inch arithmetic that overshoots by one ULP (7.620000000000001 vs 7.62).
+    run(0.1 * 25.4 + 0.2 * 25.4, {"id": "em", "flute_length_mm": 7.62})
+    # Exceeded flute_length_mm refuses.
+    with pytest.raises(
+        CheckError,
+        match=re.escape(
+            "setup 1 (Square both ends), Op 10, cut 'left end': "
+            "tool 'em' flutes 12.7 mm are shorter than the 15 mm axial cut"
+        ),
+    ):
+        run(15.0, {"id": "em", "flute_length_mm": 12.7})
+    # Tool without flute_length_mm and operation without a tool record pass.
+    run(15.0, {"id": "em"})
+    run(15.0, None)
+    run(15.0, None, drop_tool_key=True)
+
+
+@pytest.mark.parametrize("bad", [0, -5.0, "12", True, 10**400])
+def test_invalid_tool_flute_length_refuses_in_milling(bad):
+    setup = copy.deepcopy(SETUP)
+    with pytest.raises(
+        CheckError, match="tool 'em'.flute_length_mm: expected a positive number in mm"
+    ):
+        _check(setup, tools=[{"id": "em", "flute_length_mm": bad}])
+
+
+def test_milling_cut_optional_depth_mm_checks_total_reach():
+    def milling_setup(cut_updates, *, beam=None):
+        setup = copy.deepcopy(SETUP)
+        if beam is not None:
+            setup["beam"] = beam
+        setup["operations"][0]["milling_cuts"][0].update(
+            stations_mm=200.0, **cut_updates
+        )
+        return setup
+
+    em = {"id": "em", "flute_length_mm": 12.7}
+    # Multi-level cut: shallow axial_doc_mm within flutes, total depth_mm within or at boundary.
+    _check(milling_setup({"axial_doc_mm": 2.0, "depth_mm": 10.0}), tools=[em])
+    _check(milling_setup({"axial_doc_mm": 2.0, "depth_mm": 12.7}), tools=[em])
+    _check(
+        milling_setup({"axial_doc_mm": 2.0, "depth_mm": 0.1 * 25.4 + 0.2 * 25.4}),
+        tools=[{"id": "em", "flute_length_mm": 7.62}],
+    )
+    # Multi-level cut: axial_doc_mm fits, but total depth_mm exceeds flute_length_mm.
+    with pytest.raises(
+        CheckError,
+        match="tool 'em' flutes 12.7 mm are shorter than the 15 mm cut",
+    ):
+        _check(milling_setup({"axial_doc_mm": 2.0, "depth_mm": 15.0}), tools=[em])
+    # Contradictory total depth_mm smaller than single-pass axial_doc_mm refuses.
+    with pytest.raises(
+        CheckError, match=r"depth_mm: 3 mm is less than axial_doc_mm 5 mm"
+    ):
+        _check(milling_setup({"axial_doc_mm": 5.0, "depth_mm": 3.0}), tools=[em])
+    # Explicit depth_mm refuses if the tool lacks flute_length_mm or no tool record exists.
+    with pytest.raises(
+        CheckError, match="depth_mm: tool 'em' flute_length_mm is not declared"
+    ):
+        _check(
+            milling_setup({"axial_doc_mm": 2.0, "depth_mm": 10.0}), tools=[{"id": "em"}]
+        )
+    with pytest.raises(
+        CheckError, match="depth_mm: requires a tool declaring flute_length_mm"
+    ):
+        _check(milling_setup({"axial_doc_mm": 2.0, "depth_mm": 10.0}))
+    # Invalid depth_mm values refuse cleanly.
+    for bad in (0, -2.0, "10", True, 10**400):
+        with pytest.raises(
+            CheckError, match="depth_mm: expected a positive number in mm"
+        ):
+            _check(milling_setup({"axial_doc_mm": 2.0, "depth_mm": bad}), tools=[em])
+
+
+@pytest.mark.parametrize("kind", ["plunge", "drill"])
+def test_thrust_cuts_check_optional_depth_mm_even_on_upright_and_bonded_beams(kind):
+    def thrust_cut(depth_mm=None):
+        cut = {
+            "name": "entry",
+            "kind": kind,
+            "phase": "finish",
+            "material": "aluminum_6061",
+            "cutter_dia_mm": 9.525,
+            "flutes": 2,
+            "feed_per_tooth_mm": 0.05,
+            "stations_mm": 50.0,
+        }
+        if depth_mm is not None:
+            cut["depth_mm"] = depth_mm
+        return cut
+
+    em = {"id": "em", "flute_length_mm": 12.7}
+    # Upright beam (axes == [], early return before _forces) and bonded non-hanging
+    # plate (not hangs, early return before deflection) plus solid seat.
+    beams = [
+        {
+            "axis": "z",
+            "hold": "cantilever",
+            "extent_mm": [0, 50.0],
+            "clamp_mm": [0, 20.0],
+            "section_mm": {"x": 25.4, "y": 25.4},
+        },
+        BONDED,
+        {
+            "axis": "x",
+            "hold": "solid",
+            "extent_mm": [0, 100.0],
+            "seat": "parallels",
+            "seat_mm": [0, 100.0],
+        },
+    ]
+    for beam in beams:
+        setup = {
+            "title": "Thrust reach",
+            "machine_kind": "other",
+            "beam": beam,
+            "operations": [
+                {"tool": "em", "speed_kind": "spindle", "milling_cuts": [thrust_cut()]}
+            ],
+        }
+        # Without depth_mm, thrust cuts do not refuse even when flutes are declared.
+        _check(setup, tools=[{"id": "em", "flute_length_mm": 2.0}])
+        # Valid and exact boundary depth_mm pass.
+        setup["operations"][0]["milling_cuts"] = [thrust_cut(10.0)]
+        _check(setup, tools=[em])
+        setup["operations"][0]["milling_cuts"] = [thrust_cut(12.7)]
+        _check(setup, tools=[em])
+        # Exceeded depth_mm refuses.
+        setup["operations"][0]["milling_cuts"] = [thrust_cut(15.0)]
+        with pytest.raises(
+            CheckError,
+            match="tool 'em' flutes 12.7 mm are shorter than the 15 mm cut",
+        ):
+            _check(setup, tools=[em])
+
+
+def test_cli_milling_flute_length_from_shop_and_local_tool(tmp_path, capsys):
+    (tmp_path / "shop.toml").write_text(
+        "[tools.em-short]\n"
+        'description = "1/2 in 2-flute stub end mill"\n'
+        "diameter_mm = 12.7\n"
+        "flute_length_mm = 12.7\n",
+        encoding="utf-8",
+    )
+    template = (
+        'title = "Mill reach"\npart = "DEMO"\nrevision = "v1"\n'
+        'material = "6061-T6511"\nstock = "Blank"\n{shop_line}'
+        "[[tools]]\n{tool_body}\n"
+        '[[setups]]\nmachine_kind = "other"\ntitle = "Square end"\nmachine = "PM-30MV"\n'
+        "beam = {beam}\n"
+        '[[setups.operations]]\nspeed_kind = "spindle"\ntool = "em"\n'
+        'instruction = "Mill."\n'
+        "milling_cuts = [\n"
+        '  {{ name = "end", kind = "side", phase = "finish", material = "aluminum_6061", '
+        "cutter_dia_mm = 12.7, flutes = 2, axial_doc_mm = {doc}, radial_woc_mm = 0.508, "
+        "{depth_part}rpm = 1250, feed_mm_min = 152.4, stations_mm = 200 }},\n"
+        "]\n"
+    )
+    plan = tmp_path / "plan.toml"
+    out = tmp_path / "out.html"
+    command = ["traveler", str(plan), "--out", str(out), *ONLY_MILLING]
+
+    # Shop tool record with flute_length_mm passes at exact boundary.
+    plan.write_text(
+        template.format(
+            shop_line='shop = "shop.toml"\n',
+            tool_body='id = "em"\nref = "em-short"\n',
+            beam=VISE,
+            doc=12.7,
+            depth_part="",
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 0
+    assert out.exists()
+
+    # Shop tool record refuses when axial_doc_mm exceeds flute_length_mm.
+    out.unlink()
+    plan.write_text(
+        template.format(
+            shop_line='shop = "shop.toml"\n',
+            tool_body='id = "em"\nref = "em-short"\n',
+            beam=VISE,
+            doc=15.0,
+            depth_part="",
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 2
+    error = capsys.readouterr().err
+    assert "milling_deflection: setup 1 (Square end), Op 10, cut 'end'" in error
+    assert "tool 'em' flutes 12.7 mm are shorter than the 15 mm axial cut" in error
+    assert not out.exists()
+
+    # Shop tool record refuses when optional depth_mm exceeds flute_length_mm.
+    plan.write_text(
+        template.format(
+            shop_line='shop = "shop.toml"\n',
+            tool_body='id = "em"\nref = "em-short"\n',
+            beam=VISE,
+            doc=2.0,
+            depth_part="depth_mm = 15.0, ",
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 2
+    error = capsys.readouterr().err
+    assert "tool 'em' flutes 12.7 mm are shorter than the 15 mm cut" in error
+    assert not out.exists()
+
+    # Local tool without a shop tool record (no flute_length_mm) passes.
+    plan.write_text(
+        template.format(
+            shop_line="",
+            tool_body='id = "em"\ndescription = "1/2 in 2-flute end mill"\n',
+            beam=VISE,
+            doc=15.0,
+            depth_part="",
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 0
+    assert out.exists()
