@@ -217,6 +217,7 @@ def derive(
     items: dict[tuple[str, str], Item] = {}
     statuses: dict[tuple[str, str], str | None] = {}
     used_tools: set[str] = set()
+    indexable_parts: dict[str, str] = {}
 
     def lookup(space: str, key: str) -> str | None:
         if (space, key) not in statuses:
@@ -228,7 +229,13 @@ def derive(
         return statuses[space, key]
 
     def item(
-        space: str, key: str, label: str | None, kind: str, plain: str | None = None
+        space: str,
+        key: str,
+        label: str | None,
+        kind: str,
+        plain: str | None = None,
+        *,
+        part_role: str | None = None,
     ) -> Item:
         """The item under ``key``; ``plain`` names it when two tools that
         share it (one holder, two inserts) would name it apart."""
@@ -239,6 +246,21 @@ def derive(
             )
         if entry is not None and {kind, entry.kind} == {"gauge", "bond"}:
             raise InventoryError(f"{key!r} is the key of both a gauge and a bond")
+        if space == "shop":
+            if kind in ("gauge", "bond") and key in indexable_parts:
+                raise InventoryError(
+                    f"{key!r} is the key of both a turning {indexable_parts[key]} and a {kind}"
+                )
+            if (
+                part_role is not None
+                and entry is not None
+                and entry.kind in ("gauge", "bond")
+            ):
+                raise InventoryError(
+                    f"{key!r} is the key of both a turning {part_role} and a {entry.kind}"
+                )
+            if part_role is not None:
+                indexable_parts[key] = part_role
         if entry is None:
             entry = items[space, key] = Item(key, label, lookup(space, key), kind=kind)
         elif entry.label is None:
@@ -268,6 +290,7 @@ def derive(
                 f"{tool_label(tool)}'s holder ({held})",
                 kind,
                 held,
+                part_role="holder",
             ).setups.add(number)
             item(
                 "shop",
@@ -275,6 +298,7 @@ def derive(
                 f"{tool_label(tool)}'s insert ({cut})",
                 kind,
                 f"Insert ({cut})",
+                part_role="insert",
             ).setups.add(number)
         elif tool_id in tool_refs:
             item("shop", tool_refs[tool_id], tool_label(tool), kind).setups.add(number)
@@ -300,6 +324,10 @@ def derive(
                 if gauge not in by_ref:
                     item("shop", gauge, None, "gauge").setups.add(number)
             for bond_ref in _bonds(table):
+                if bond_ref in by_ref:
+                    for tool_id in by_ref[bond_ref]:
+                        use_tool(tool_id, number, "bond")
+                    continue
                 record = (
                     bonds_table.get(bond_ref) if isinstance(bonds_table, dict) else None
                 )
@@ -313,10 +341,7 @@ def derive(
                     ),
                     None,
                 )
-                for tool_id in by_ref.get(bond_ref, []):
-                    use_tool(tool_id, number, "bond")
-                if bond_ref not in by_ref:
-                    item("shop", bond_ref, label, "bond").setups.add(number)
+                item("shop", bond_ref, label, "bond").setups.add(number)
     for number, key, name in fluids:
         item("shop", key, name, "fluid").setups.add(number)
     if setups:

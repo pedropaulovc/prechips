@@ -690,3 +690,99 @@ def test_availability_tracks_shop_bonds_in_inventory_and_cli(tmp_path, capsys):
         PlanError, match=r"'blue-tape-ca' is the key of both a gauge and a bond"
     ):
         load_plan(clash_plan)
+
+    # A bond explicitly listed in [[tools]] (by_ref) uses the tool's label and
+    # counts that tool as used.
+    by_ref_dir = tmp_path / "by-ref"
+    by_ref_dir.mkdir()
+    by_ref_plan = _bond_case(
+        by_ref_dir,
+        shop_text=BOND_SHOP
+        + '\n[tools.blue-tape-ca]\ndescription = "Blue painter\'s tape kit"\n',
+        plan_text=BOND_PLAN.replace(
+            "[[setups]]\n",
+            '[[tools]]\nid = "tape"\nname = "Tape kit"\nref = "blue-tape-ca"\n\n[[setups]]\n',
+        ),
+        inventory_text=inv_to_order,
+    )
+    assert _rows(by_ref_plan) == {"To buy": "Setup 1: Tape kit."}
+    checks.run("availability", load_plan(by_ref_plan))
+
+
+@pytest.mark.parametrize("bond_first", [False, True])
+def test_availability_refuses_bond_colliding_with_indexable_holder_or_insert(
+    tmp_path, bond_first
+):
+    shop_text = (
+        BOND_SHOP + "\n[tools.lathe-turn]\n"
+        'description = "Indexable turning tool"\n'
+        'holder = "shared-holder"\n'
+        'insert = "shared-insert"\n'
+        "[tools.shared-holder]\n"
+        'description = "RH holder"\n'
+        'hand = "right"\n'
+        'inserts = ["TCMT1102"]\n'
+        "[tools.shared-insert]\n"
+        'description = "Carbide insert"\n'
+        'iso = "TCMT110208"\n'
+        'coating = "uncoated"\n'
+        'materials = ["steel_1018"]\n'
+        "[bonds.shared-holder]\n"
+        'name = "Bond colliding with holder"\n'
+        "shear_mpa = 0.6\n"
+        "tensile_mpa = 0.6\n"
+        'accepted_by = "the shop"\n'
+        "[bonds.shared-insert]\n"
+        'name = "Bond colliding with insert"\n'
+        "shear_mpa = 0.6\n"
+        "tensile_mpa = 0.6\n"
+        'accepted_by = "the shop"\n'
+    )
+    inventory_text = (
+        '[tools.em]\nstatus = "on_hand"\n'
+        '[tools.shared-holder]\nstatus = "on_hand"\n'
+        '[tools.shared-insert]\nstatus = "on_hand"\n'
+    )
+    bond_key = "shared-insert" if bond_first else "shared-holder"
+    expected_role = "insert" if bond_first else "holder"
+    bond_setup = (
+        "[[setups]]\n"
+        'machine_kind = "other"\n'
+        'title = "Outline"\n'
+        'machine = "Mill"\n'
+        f'beam = {{ axis = "x", hold = "plate", extent_mm = [0, 100], seat = "plate", '
+        f'seat_mm = [0, 100], bond = {{ ref = "{bond_key}", pieces = [{{ name = "p", '
+        'kind = "part", area_mm2 = 2000.0, width_mm = 20.0 }] } }\n'
+        "[[setups.operations]]\n"
+        'tool = "em"\n'
+        'instruction = "Cut."\n'
+    )
+    turn_setup = (
+        "[[setups]]\n"
+        'machine_kind = "lathe"\n'
+        'title = "Turn"\n'
+        'machine = "Lathe"\n'
+        "[[setups.operations]]\n"
+        'tool = "turn"\n'
+        'instruction = "Face."\n'
+    )
+    setups = (
+        f"{bond_setup}\n{turn_setup}" if bond_first else f"{turn_setup}\n{bond_setup}"
+    )
+    plan_text = (
+        'title = "Collision"\npart = "DEMO"\nrevision = "v1"\n'
+        'material = "1018"\nstock = "Bar"\nshop = "shop.toml"\n'
+        '[[tools]]\nid = "em"\nref = "em"\n'
+        '[[tools]]\nid = "turn"\nref = "lathe-turn"\n' + setups
+    )
+    plan = _bond_case(
+        tmp_path,
+        shop_text=shop_text,
+        plan_text=plan_text,
+        inventory_text=inventory_text,
+    )
+    with pytest.raises(
+        PlanError,
+        match=rf"'{bond_key}' is the key of both a turning {expected_role} and a bond",
+    ):
+        load_plan(plan)

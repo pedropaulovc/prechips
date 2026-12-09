@@ -358,6 +358,54 @@ def _row(
     return stations
 
 
+def _bond_strengths(
+    value: dict, shop_data: dict, where: str
+) -> tuple[float, float, str]:
+    """Return ``(shear_mpa, tensile_mpa, basis)`` for a shop-referenced or inline bond."""
+    if "ref" in value:
+        conflict = sorted((_BOND_STRENGTHS | _BOND_BASIS) & value.keys())
+        if conflict:
+            raise CheckError(
+                f"{where}: cannot combine ref with {', '.join(conflict)}; "
+                "strengths and basis come from the shop bond record"
+            )
+        _fields(value, _BOND_REF_KEYS, _BOND_REF_KEYS, where)
+        shared = shop.record(shop_data, "bonds", value["ref"], f"{where}.ref")
+        if "accepted_by" in shared:
+            return shared["shear_mpa"], shared["tensile_mpa"], "accepted"
+        derating = shared["derating"]
+        return (
+            shared["shear_mpa"] * derating,
+            shared["tensile_mpa"] * derating,
+            "derated",
+        )
+    _fields(value, _BOND_KEYS, _BOND_KEYS | _BOND_BASIS, where)
+    if len(_BOND_BASIS & value.keys()) != 1:
+        raise CheckError(
+            f"{where}: declare derating (data-sheet strengths) or accepted_by "
+            "(strengths the shop accepts), exactly one"
+        )
+    if "accepted_by" in value:
+        accepted_by = value["accepted_by"]
+        if not isinstance(accepted_by, str) or not accepted_by.strip():
+            raise CheckError(
+                f"{where}.accepted_by: expected who accepted the strengths, named"
+            )
+        return (
+            _positive(value["shear_mpa"], f"{where}.shear_mpa"),
+            _positive(value["tensile_mpa"], f"{where}.tensile_mpa"),
+            "accepted",
+        )
+    derating = _positive(value["derating"], f"{where}.derating")
+    if derating > 1:
+        raise CheckError(f"{where}.derating: expected a fraction up to 1")
+    return (
+        _positive(value["shear_mpa"], f"{where}.shear_mpa") * derating,
+        _positive(value["tensile_mpa"], f"{where}.tensile_mpa") * derating,
+        "derated",
+    )
+
+
 def _bond(value: object, shop_data: dict, where: str) -> dict:
     """A bonded part's strengths, their basis and its pieces.
 
@@ -372,42 +420,7 @@ def _bond(value: object, shop_data: dict, where: str) -> dict:
     """
     if not isinstance(value, dict):
         raise CheckError(f"{where}: expected a table")
-    if "ref" in value:
-        conflict = sorted((_BOND_STRENGTHS | _BOND_BASIS) & value.keys())
-        if conflict:
-            raise CheckError(
-                f"{where}: cannot combine ref with {', '.join(conflict)}; "
-                "strengths and basis come from the shop bond record"
-            )
-        _fields(value, _BOND_REF_KEYS, _BOND_REF_KEYS, where)
-        shared = shop.record(shop_data, "bonds", value["ref"], f"{where}.ref")
-        if "accepted_by" in shared:
-            derating, basis = 1.0, "accepted"
-        else:
-            derating, basis = shared["derating"], "derated"
-        shear = shared["shear_mpa"] * derating
-        tensile = shared["tensile_mpa"] * derating
-    else:
-        _fields(value, _BOND_KEYS, _BOND_KEYS | _BOND_BASIS, where)
-        if len(_BOND_BASIS & value.keys()) != 1:
-            raise CheckError(
-                f"{where}: declare derating (data-sheet strengths) or accepted_by "
-                "(strengths the shop accepts), exactly one"
-            )
-        if "accepted_by" in value:
-            accepted_by = value["accepted_by"]
-            if not isinstance(accepted_by, str) or not accepted_by.strip():
-                raise CheckError(
-                    f"{where}.accepted_by: expected who accepted the strengths, named"
-                )
-            derating, basis = 1.0, "accepted"
-        else:
-            derating = _positive(value["derating"], f"{where}.derating")
-            if derating > 1:
-                raise CheckError(f"{where}.derating: expected a fraction up to 1")
-            basis = "derated"
-        shear = _positive(value["shear_mpa"], f"{where}.shear_mpa") * derating
-        tensile = _positive(value["tensile_mpa"], f"{where}.tensile_mpa") * derating
+    shear, tensile, basis = _bond_strengths(value, shop_data, where)
     pieces = value["pieces"]
     if not isinstance(pieces, list) or not pieces:
         raise CheckError(f"{where}.pieces: expected one or more bonded pieces")

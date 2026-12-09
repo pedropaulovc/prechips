@@ -206,8 +206,8 @@ def _choice(*choices: str):
 _MOTION = _choice("longitudinal", "cross")
 
 
-# Ownership of a shop item: tools, gauges, workholding and stock may record it
-# ("to_make": a shop-made item not yet made). Absent means not recorded.
+# Ownership of a shop item: tools, gauges, workholding, bonds and stock may
+# record it ("to_make": a shop-made item not yet made). Absent means not recorded.
 STATUSES = ("on_hand", "not_received", "to_order", "to_make")
 
 # Optional gauge classification: linear (default when range_mm/resolution_mm or

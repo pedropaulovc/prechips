@@ -746,7 +746,11 @@ def _parameters(parameters: object, where: str) -> None:
             continue
         if type(value) not in (int, float):
             raise PlanError(f"{where}.{key}: expected a finite number")
-        if not isfinite(value):
+        try:
+            finite = isfinite(value)
+        except OverflowError:
+            finite = False
+        if not finite:
             raise PlanError(f"{where}.{key}: expected a finite number")
         if (
             key
@@ -774,7 +778,7 @@ def _bind_shop_parameters(parameters: object, shop: dict | None, where: str) -> 
                     value, empty, {}, scalar_mode="native", shop=shop
                 )
             except CadError as error:
-                raise PlanError(str(error)) from error
+                raise PlanError(f"{where}.{key}: {error}") from error
         else:
             resolved[key] = value
     return resolved

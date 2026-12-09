@@ -868,11 +868,30 @@ def _is_mm_binding(match: re.Match) -> bool:
     )
 
 
+# Cutting fluids must go through {{fluid.*}} so Fluids.resolve() validates
+# material groups and availability tracks every non-dry fluid used on the sheet.
+_FORBIDDEN_SHOP_SECTIONS = frozenset({"fluids", "cutting_fluids"})
+
+
 def _lookup_shop(shop_path: str, shop: dict | None) -> object:
-    if shop is None:
-        raise CadError(f"shop.{shop_path}: requires plan.shop")
+    """Resolve a read-only ``shop.<path>`` lookup.
+
+    ``fluids`` and ``cutting_fluids`` are refused so cutting fluids always flow
+    through ``{{fluid.*}}`` and ``availability`` tracking. Sections with
+    declared shop schemas (``RECORD_SECTIONS`` and ``limits``) are validated
+    through :mod:`prechips.shop`; other sections (``tools``, ``settings``,
+    ``stock``, etc.) are read-only dictionary lookups whose bound scalars are
+    checked by the caller.
+    """
     segments = shop_path.split(".")
     section = segments[0]
+    if section in _FORBIDDEN_SHOP_SECTIONS:
+        raise CadError(
+            f"shop.{shop_path}: cutting fluids bind via {{{{fluid.*}}}}, "
+            "not {{shop.*}}"
+        )
+    if shop is None:
+        raise CadError(f"shop.{shop_path}: requires plan.shop")
     if section in shop_records.RECORD_SECTIONS:
         try:
             shop_records.record(shop, section, segments[1], f"shop.{shop_path}")
@@ -888,7 +907,7 @@ def _lookup_shop(shop_path: str, shop: dict | None) -> object:
         if not isinstance(current, dict) or segment not in current:
             raise CadError(f"unknown binding shop.{shop_path}")
         current = current[segment]
-    return copy.deepcopy(current) if isinstance(current, (list, dict)) else current
+    return copy.deepcopy(current) if isinstance(current, list) else current
 
 
 def _lookup(
@@ -1019,9 +1038,10 @@ def bind_data(
         token = _TOKEN.fullmatch(value)
         if token and token["spec"] is None and token["ns"] != "fluid":
             result = _lookup(token, cad, parameters, None, parts, shop=shop)
-            if isinstance(result, list) or (
-                scalar_mode == "native" and type(result) in (int, float)
-            ):
+            if isinstance(result, (list, str)):
+                return result
+            if scalar_mode == "native" and type(result) in (int, float):
+                _number(result, token[0])
                 return result
         return bind_text(value, cad, parameters, parts=parts, fluid=fluid, shop=shop)
     if isinstance(value, list):

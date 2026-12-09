@@ -6,11 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from prechips import shop as shop_records
 from prechips.cad import CadData, CadError, bind_data, bind_text
 from prechips.checks import CHECKS
 from prechips.cli import main
 from prechips.profiles import HOBBY
-from prechips.traveler import PlanError, load_plan, render_traveler
+from prechips.traveler import PlanError, _parameters, load_plan, render_traveler
 
 SHOP_DATA = {
     "machines": {
@@ -339,11 +340,76 @@ def test_shop_bindings_format_scalars_nested_fields_and_native_values():
             {"bonds": {"bad": {"shear_mpa": 0.6, "tensile_mpa": 0.6}}},
             "shop.bonds.bad: declare derating",
         ),
+        (
+            "{{shop.fluids.oil.name}}",
+            {"fluids": {"oil": {"name": "Cutting oil"}}},
+            "cutting fluids bind via {{fluid.*}}, not {{shop.*}}",
+        ),
+        (
+            "{{shop.cutting_fluids.steel.drill}}",
+            {"cutting_fluids": {"steel": {"materials": ["1018"], "drill": "oil"}}},
+            "cutting fluids bind via {{fluid.*}}, not {{shop.*}}",
+        ),
     ],
 )
 def test_invalid_shop_bindings_refuse_cleanly(token, shop, message):
     with pytest.raises(CadError, match=re.escape(message)):
         bind_text(token, _empty_cad(), {}, shop=shop)
+
+
+def test_native_bind_data_validates_finiteness_preserves_int_and_avoids_double_lookup(
+    monkeypatch,
+):
+    cad = _empty_cad()
+    shop = {
+        **SHOP_DATA,
+        "tools": {
+            **SHOP_DATA["tools"],
+            "counts": {
+                "description": "Index",
+                "count": 24,
+                "huge": 10**400,
+                "inf_val": float("inf"),
+                "nan_val": float("nan"),
+            },
+        },
+    }
+    whole = bind_data(
+        "{{shop.tools.counts.count}}", cad, {}, scalar_mode="native", shop=shop
+    )
+    assert type(whole) is int and whole == 24
+    for field in ("huge", "inf_val", "nan_val"):
+        with pytest.raises(CadError, match="expected a finite number"):
+            bind_data(
+                f"{{{{shop.tools.counts.{field}}}}}",
+                cad,
+                {},
+                scalar_mode="native",
+                shop=shop,
+            )
+    with pytest.raises(PlanError, match="parameters.huge: expected a finite number"):
+        _parameters({"huge": 10**400}, "parameters")
+
+    calls = 0
+    real_record = shop_records.record
+
+    def spy_record(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_record(*args, **kwargs)
+
+    monkeypatch.setattr(shop_records, "record", spy_record)
+    assert (
+        bind_data(
+            "{{shop.bonds.blue-tape-ca.name}}",
+            cad,
+            {},
+            scalar_mode="text",
+            shop=SHOP_DATA,
+        )
+        == "Blue tape + CA"
+    )
+    assert calls == 1
 
 
 def test_shop_bindings_work_across_prose_checks_parameters_and_diagrams(
@@ -549,12 +615,17 @@ instruction = "Cut."
         (
             "",
             "{{shop.workholding.vise-6.bed_height_mm}}",
-            "requires plan.shop",
+            "parameters.bed_mm: shop.workholding.vise-6.bed_height_mm: requires plan.shop",
         ),
         (
             'shop = "shop.toml"\n',
             "{{shop.workholding.vise-6.missing_mm}}",
-            "unknown binding shop.workholding.vise-6.missing_mm",
+            "parameters.bed_mm: unknown binding shop.workholding.vise-6.missing_mm",
+        ),
+        (
+            'shop = "shop.toml"\n',
+            "{{shop.fluids.oil.name}}",
+            "parameters.bed_mm: shop.fluids.oil.name: cutting fluids bind via {{fluid.*}}, not {{shop.*}}",
         ),
         (
             'shop = "shop.toml"\n',
@@ -610,6 +681,23 @@ def test_shop_bindings_work_in_family_plans(tmp_path):
     assert loaded.titles["front"].endswith("front (vise 6.25 in)")
     html = render_traveler(loaded, profile=HOBBY)
     assert "DEMO-CLAMP-FRONT" in html
+
+    # A broken {{shop.*}} binding in [[parts]].parameters names the part parameter path.
+    bad_part = tmp_path / "pair-bad.toml"
+    bad_part.write_text(
+        demo.replace(
+            'shop_bed_mm = "{{shop.workholding.vise-pm-6.bed_height_mm}}"',
+            'shop_bed_mm = "{{shop.workholding.vise-pm-6.no_such_mm}}"',
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        PlanError,
+        match=re.escape(
+            "parts[1].parameters.shop_bed_mm: unknown binding shop.workholding.vise-pm-6.no_such_mm"
+        ),
+    ):
+        load_plan(bad_part)
 
 
 def test_shop_bindings_and_bonds_work_with_split_shop_directory(tmp_path):
