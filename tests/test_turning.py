@@ -157,6 +157,504 @@ def test_follower_rejects_unearned_support(support, start, end, message):
         _whole(support, start, end)
 
 
+def _leading_follower(**changes):
+    support = {
+        "kind": "follower",
+        "side": "leading",
+        "chuck_z_mm": 0,
+        "centre_z_mm": 100,
+        "disengage_z_mm": 20,
+        "offset_mm": 8,
+        "pad_width_mm": 4,
+    }
+    support.update(changes)
+    return support
+
+
+def test_trailing_follower_explicit_side_matches_default():
+    default = _follower()
+    explicit = _follower(side="trailing")
+    assert _whole(explicit, 90, 10) == _whole(default, 90, 10)
+    assert _bending_factor(explicit, 90, 10, (30, 10)) == _bending_factor(
+        default, 90, 10, (30, 10)
+    )
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_leading_follower_full_cut_exact_analytic_and_both_z_signs(sign, tmp_path):
+    chuck = 7.0
+    centre = chuck + sign * 100.0
+    start = chuck + sign * 90.0
+    end = chuck + sign * 20.0
+    support = _leading_follower(
+        chuck_z_mm=chuck,
+        centre_z_mm=centre,
+        disengage_z_mm=end,
+        offset_mm=8.0,
+        pad_width_mm=4.0,
+    )
+    # Engaged over the full cut [20, 90]: worst point at x = 20 (r = 80 to centre),
+    # never evaluating bare tailstock (20^2*80^2/300 = 8533.33 or midspan 20833.33).
+    expected_factor = 80.0**2 * 8.0**2 / (3 * (80.0 + 8.0))
+    assert expected_factor < 20.0**2 * 80.0**2 / 300.0
+    factor, z, state = _whole(support, start, end)
+    assert factor == pytest.approx(expected_factor)
+    assert z == pytest.approx(end)
+    assert state == "follower engaged"
+
+    # Degenerate point kept range right at d == b still uses engaged support.
+    point_factor, point_z, point_state = _bending_factor(
+        support, start, end, (end, end)
+    )
+    assert point_factor == pytest.approx(expected_factor)
+    assert point_z == pytest.approx(end)
+    assert point_state == "follower engaged"
+
+    # Narrowed kept range [50, 90] peaks at x = 50 (r = 50).
+    mid_z = chuck + sign * 50.0
+    kept_factor, kept_z, kept_state = _bending_factor(
+        support, start, end, (start, mid_z)
+    )
+    assert kept_factor == pytest.approx(50.0**2 * 8.0**2 / (3 * (50.0 + 8.0)))
+    assert kept_z == pytest.approx(mid_z)
+    assert kept_state == "follower engaged"
+
+    # End-to-end analytic deflection oracle against _oracle_config.
+    cfg = load_config(_oracle_config(tmp_path))
+    force = 39.6 * 4.4482216152605
+    expected_deflection = (
+        force * expected_factor / (200000.0 * math.pi * 10.0**4 / 64.0)
+    )
+    cut = _cut(
+        start_z_mm=start,
+        end_z_mm=end,
+        max_deflection_mm=expected_deflection * 1.000001,
+    )
+    check_turning_deflection(_plan(cut, support), cfg)
+    cut["max_deflection_mm"] = expected_deflection * 0.999999
+    with pytest.raises(TurningError) as caught:
+        check_turning_deflection(_plan(cut, support), cfg)
+    assert f"at Z {end:.6g} mm (follower engaged)" in str(caught.value)
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_leading_follower_partial_cut_kept_ranges_and_governing_states(sign):
+    chuck = 5.0
+    centre = chuck + sign * 100.0
+    start = chuck + sign * 90.0
+    end = chuck + sign * 15.0
+
+    # Disengaged stretch [15, 60] contains midspan x = 50: interior max governs.
+    mid_support = _leading_follower(
+        chuck_z_mm=chuck,
+        centre_z_mm=centre,
+        disengage_z_mm=chuck + sign * 60.0,
+    )
+    factor, z, state = _whole(mid_support, start, end)
+    assert factor == pytest.approx(100.0**3 / 48.0)
+    assert z == pytest.approx(chuck + sign * 50.0)
+    assert state == "after follower disengagement"
+
+    # Disengaged at d = 40 (b = 15 < d = 40 < a = 90): test every kept-range regime.
+    d_z = chuck + sign * 40.0
+    support = _leading_follower(
+        chuck_z_mm=chuck,
+        centre_z_mm=centre,
+        disengage_z_mm=d_z,
+    )
+    disengaged_at_d = 40.0**2 * 60.0**2 / 300.0
+    engaged_at_d = 60.0**2 * 8.0**2 / (3 * 68.0)
+
+    # Straddling d: disengaged boundary governs over engaged boundary.
+    f, z, state = _bending_factor(
+        support, start, end, (chuck + sign * 70.0, chuck + sign * 20.0)
+    )
+    assert f == pytest.approx(disengaged_at_d)
+    assert z == pytest.approx(d_z)
+    assert state == "after follower disengagement"
+
+    # Strictly disengaged kept range [15, 30].
+    f, z, state = _bending_factor(support, start, end, (chuck + sign * 30.0, end))
+    assert f == pytest.approx(30.0**2 * 70.0**2 / 300.0)
+    assert z == pytest.approx(chuck + sign * 30.0)
+    assert state == "after follower disengagement"
+
+    # Kept range ending at d from the disengaged side [15, 40].
+    f, z, state = _bending_factor(support, start, end, (d_z, end))
+    assert f == pytest.approx(disengaged_at_d)
+    assert z == pytest.approx(d_z)
+    assert state == "after follower disengagement"
+
+    # Degenerate single-point kept range right at disengagement d > b.
+    f, z, state = _bending_factor(support, start, end, (d_z, d_z))
+    assert f == pytest.approx(disengaged_at_d)
+    assert z == pytest.approx(d_z)
+    assert state == "after follower disengagement"
+
+    # Strictly engaged kept range [50, 90]: engaged stretch governs.
+    f, z, state = _bending_factor(support, start, end, (start, chuck + sign * 50.0))
+    assert f == pytest.approx(50.0**2 * 8.0**2 / (3 * 58.0))
+    assert z == pytest.approx(chuck + sign * 50.0)
+    assert state == "follower engaged"
+
+    # Kept range ending right at disengagement [40, 90] (disengaged runout unkept):
+    # engaged stretch governs on the kept range.
+    f, z, state = _bending_factor(support, start, end, (start, d_z))
+    assert f == pytest.approx(engaged_at_d)
+    assert z == pytest.approx(d_z)
+    assert state == "follower engaged"
+
+
+def test_leading_follower_partial_cut_kept_engaged_vs_whole_traverse_report(tmp_path):
+    cfg = load_config(_oracle_config(tmp_path))
+    support = _leading_follower(disengage_z_mm=40.0)
+    force = 39.6 * 4.4482216152605
+    rigidity = 200000.0 * math.pi * 10.0**4 / 64.0
+    engaged_deflection = force * (60.0**2 * 8.0**2 / (3 * 68.0)) / rigidity
+    disengaged_deflection = force * (40.0**2 * 60.0**2 / 300.0) / rigidity
+    assert engaged_deflection < disengaged_deflection
+    # Kept [40, 90] passes a limit between engaged and disengaged maxima.
+    cut = _cut(
+        start_z_mm=90.0,
+        end_z_mm=15.0,
+        kept_start_z_mm=90.0,
+        kept_end_z_mm=40.0,
+        max_deflection_mm=(engaged_deflection + disengaged_deflection) / 2,
+    )
+    check_turning_deflection(_plan(cut, support), cfg)
+    # Tightening below engaged deflection reports both engaged kept and disengaged traverse.
+    cut["max_deflection_mm"] = engaged_deflection * 0.5
+    with pytest.raises(TurningError) as caught:
+        check_turning_deflection(_plan(cut, support), cfg)
+    message = str(caught.value)
+    assert "at Z 40 mm (follower engaged) over kept Z 90..40 mm" in message
+    assert "whole traverse" in message
+    assert "at Z 40 mm (after follower disengagement)" in message
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_leading_follower_exact_pad_and_chuck_boundaries_pass(sign):
+    # Exact offset == width / 2 and exact d - offset - width / 2 == 0.
+    exact = _leading_follower(
+        chuck_z_mm=0.0,
+        centre_z_mm=sign * 100.0,
+        disengage_z_mm=sign * 4.0,
+        offset_mm=2.0,
+        pad_width_mm=4.0,
+    )
+    factor, z, state = _whole(exact, sign * 90.0, sign * 4.0)
+    assert factor == pytest.approx(96.0**2 * 2.0**2 / (3 * 98.0))
+    assert z == pytest.approx(sign * 4.0)
+    assert state == "follower engaged"
+
+
+@pytest.mark.parametrize(
+    ("support", "start", "end", "message"),
+    [
+        (
+            _leading_follower(side="front"),
+            90,
+            20,
+            r"side: expected trailing or leading",
+        ),
+        (_leading_follower(side=None), 90, 20, r"side: expected trailing or leading"),
+        (_leading_follower(side=1), 90, 20, r"side: expected trailing or leading"),
+        (
+            {"kind": "chuck_only", "chuck_z_mm": 0, "side": "leading"},
+            90,
+            20,
+            r"unknown field\(s\): side",
+        ),
+        (
+            {
+                "kind": "tailstock",
+                "chuck_z_mm": 0,
+                "centre_z_mm": 100,
+                "side": "trailing",
+            },
+            90,
+            20,
+            r"unknown field\(s\): side",
+        ),
+        (
+            _leading_follower(engage_z_mm=40),
+            90,
+            20,
+            r"unknown field\(s\): engage_z_mm",
+        ),
+        (
+            {
+                "kind": "follower",
+                "side": "leading",
+                "chuck_z_mm": 0,
+                "centre_z_mm": 100,
+                "engage_z_mm": 40,
+                "offset_mm": 8,
+                "pad_width_mm": 4,
+            },
+            90,
+            20,
+            r"unknown field\(s\): engage_z_mm",
+        ),
+        (
+            _follower(disengage_z_mm=20),
+            90,
+            10,
+            r"unknown field\(s\): disengage_z_mm",
+        ),
+        (
+            _follower(side="trailing", disengage_z_mm=20),
+            90,
+            10,
+            r"unknown field\(s\): disengage_z_mm",
+        ),
+        (
+            {
+                "kind": "follower",
+                "side": "leading",
+                "chuck_z_mm": 0,
+                "centre_z_mm": 100,
+                "offset_mm": 8,
+                "pad_width_mm": 4,
+            },
+            90,
+            20,
+            r"disengage_z_mm: expected a finite number",
+        ),
+        (_leading_follower(disengage_z_mm=90), 90, 20, "disengagement within cut"),
+        (_leading_follower(disengage_z_mm=15), 90, 20, "disengagement within cut"),
+        (_leading_follower(disengage_z_mm=95), 90, 20, "disengagement within cut"),
+        (_leading_follower(disengage_z_mm=40), 20, 90, "toward-chuck"),
+        (
+            _leading_follower(centre_z_mm=-100, disengage_z_mm=-40),
+            -20,
+            -90,
+            "toward-chuck",
+        ),
+        (_leading_follower(offset_mm=1.9, pad_width_mm=4), 90, 20, "pad band"),
+        (_leading_follower(disengage_z_mm=9.9), 90, 5, "clear of the chuck"),
+        (
+            _leading_follower(chuck_z_mm=100, centre_z_mm=0, disengage_z_mm=91),
+            10,
+            95,
+            "clear of the chuck",
+        ),
+    ],
+)
+def test_leading_follower_validation_rejections(support, start, end, message):
+    with pytest.raises(TurningError, match=message):
+        _whole(support, start, end)
+
+
+def test_operation_level_leading_follower_mixed_with_tailstock_and_other_cut_kinds():
+    cfg = load_config(None)
+    tailstock = {"kind": "tailstock", "chuck_z_mm": 0.0, "centre_z_mm": 180.0}
+    leading = _leading_follower(
+        chuck_z_mm=0.0,
+        centre_z_mm=180.0,
+        disengage_z_mm=15.0,
+        offset_mm=8.0,
+        pad_width_mm=4.0,
+    )
+    slender_rough = _cut(
+        name="slender rough",
+        phase="rough",
+        start_z_mm=170.0,
+        end_z_mm=15.0,
+        start_diameter_mm=8.5,
+        end_diameter_mm=7.0,
+        max_radial_doc_mm=0.75,
+        feed_mm_rev=0.10,
+        minimum_diameter_mm=7.0,
+    )
+    light_finish = _cut(
+        name="short journal finish",
+        phase="finish",
+        start_z_mm=176.0,
+        end_z_mm=168.0,
+        start_diameter_mm=7.0,
+        end_diameter_mm=6.9,
+        max_radial_doc_mm=0.05,
+        feed_mm_rev=0.05,
+        minimum_diameter_mm=6.9,
+    )
+    # Without leading follower, slender_rough fails bare tailstock bending.
+    with pytest.raises(TurningError, match="chuck and tailstock"):
+        check_turning_deflection(_plan(slender_rough, tailstock), cfg)
+    # Mixing leading follower on roughing op with setup tailstock on finish op
+    # and chuck_only on parting op in the same setup passes cleanly.
+    mixed = LoadedPlan(
+        data={
+            "turning_material": "steel_1018",
+            "setups": [
+                {
+                    "title": "Slender shaft",
+                    "machine_kind": "lathe",
+                    "turning_support": tailstock,
+                    "operations": [
+                        {
+                            "cut_kind": "longitudinal_turning",
+                            "turning_support": leading,
+                            "turning_cuts": [slender_rough],
+                        },
+                        {
+                            "cut_kind": "longitudinal_turning",
+                            "turning_cuts": [light_finish],
+                        },
+                        {
+                            "cut_kind": "parting",
+                            "turning_support": {
+                                "kind": "chuck_only",
+                                "chuck_z_mm": 0.0,
+                            },
+                            "turning_cuts": [_parting_cut()],
+                        },
+                    ],
+                }
+            ],
+        },
+        path=Path("synthetic.toml"),
+        cad=None,
+        parameters={},
+        shop=None,
+        shop_data={},
+    )
+    check_turning_deflection(mixed, cfg)
+
+    # Non-traversing cut kinds and turning_step refuse leading follower clearly.
+    with pytest.raises(TurningError, match="parting requires chuck_only support"):
+        check_turning_deflection(
+            _mode_plan("parting", _parting_cut(), support=leading), cfg
+        )
+    with pytest.raises(TurningError, match="grooving supports chuck_only or tailstock"):
+        check_turning_deflection(
+            _mode_plan("grooving", _grooving_cut(cut_z_mm=30.0), support=leading), cfg
+        )
+    with pytest.raises(TurningError, match="boring requires chuck_only support"):
+        check_turning_deflection(
+            _mode_plan("boring", _boring_cut(), support=leading), cfg
+        )
+    with pytest.raises(TurningError, match="facing supports chuck_only or tailstock"):
+        check_turning_deflection(
+            _mode_plan(
+                "facing",
+                _facing_cut(cut_z_mm=30.0, start_diameter_mm=16.0, end_diameter_mm=8.0),
+                support=leading,
+            ),
+            cfg,
+        )
+    with pytest.raises(TurningError, match="needs chuck_only support"):
+        check_turning_deflection(_step_plan(_spigot("rough"), support=leading), cfg)
+    # Non-follower supports reject side on non-longitudinal cut kinds too.
+    bad_chuck = {"kind": "chuck_only", "chuck_z_mm": 0.0, "side": "leading"}
+    bad_tail = {
+        "kind": "tailstock",
+        "chuck_z_mm": 0.0,
+        "centre_z_mm": 80.0,
+        "side": "leading",
+    }
+    for kind, cut, sup in (
+        ("parting", _parting_cut(), bad_chuck),
+        ("boring", _boring_cut(), bad_chuck),
+        ("grooving", _grooving_cut(cut_z_mm=30.0), bad_tail),
+        (
+            "facing",
+            _facing_cut(cut_z_mm=30.0, start_diameter_mm=16.0, end_diameter_mm=8.0),
+            bad_tail,
+        ),
+    ):
+        with pytest.raises(TurningError, match=r"unknown field\(s\): side"):
+            check_turning_deflection(_mode_plan(kind, cut, support=sup), cfg)
+
+
+def test_threading_with_leading_follower(tmp_path):
+    cfg = load_config(None)
+    # Slender shaft threaded full-length with leading follower passes where bare
+    # tailstock fails at midspan.
+    tailstock = {"kind": "tailstock", "chuck_z_mm": 0.0, "centre_z_mm": 160.0}
+    leading = _leading_follower(
+        chuck_z_mm=0.0,
+        centre_z_mm=160.0,
+        disengage_z_mm=20.0,
+        offset_mm=8.0,
+        pad_width_mm=4.0,
+    )
+    thread_cut = _threading_cut(
+        name="slender thread",
+        phase="finish",
+        start_z_mm=150.0,
+        end_z_mm=20.0,
+        major_diameter_mm=8.0,
+        pitch_mm=1.25,
+        max_pass_depth_mm=0.04,
+    )
+    with pytest.raises(TurningError, match="chuck and tailstock"):
+        check_turning_deflection(
+            _mode_plan("threading", thread_cut, support=tailstock), cfg
+        )
+    check_turning_deflection(_mode_plan("threading", thread_cut, support=leading), cfg)
+
+    # Exact analytic oracle for full-cut leading follower on threading.
+    config_path = _oracle_config(tmp_path)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + "[threading]\nrough_mm=1.0\nfinish_mm=1.0\nradial_ratio=0.6\n"
+        "depth_factor=0.61343\nrough_pass_depth_fraction=0.35\n"
+        "finish_pass_depth_fraction=0.15\n",
+        encoding="utf-8",
+    )
+    ocfg = load_config(config_path)
+    pitch = 1.25
+    h = 0.61343 * pitch
+    dd = 0.04
+    root_dia = 8.0 - 2 * h
+    area_in2 = (dd * (2 * h - dd) / math.sqrt(3)) / (25.4**2)
+    fr = 396000.0 * area_in2 * 4.4482216152605 * 0.6
+    factor = 140.0**2 * 8.0**2 / (3 * (140.0 + 8.0))
+    expected = fr * factor / (200000.0 * math.pi * root_dia**4 / 64.0)
+    oracle_cut = dict(thread_cut, max_deflection_mm=expected * 1.000001)
+    check_turning_deflection(_mode_plan("threading", oracle_cut, support=leading), ocfg)
+    oracle_cut["max_deflection_mm"] = expected * 0.999999
+    with pytest.raises(
+        TurningError, match=r"at Z 20 mm \(follower engaged\) over Z 150\.\.20 mm"
+    ):
+        check_turning_deflection(
+            _mode_plan("threading", oracle_cut, support=leading), ocfg
+        )
+
+    # Partial-cut leading follower on threading reports disengaged vs engaged state.
+    partial = _leading_follower(
+        chuck_z_mm=0.0,
+        centre_z_mm=160.0,
+        disengage_z_mm=80.0,
+        offset_mm=8.0,
+        pad_width_mm=4.0,
+    )
+    with pytest.raises(
+        TurningError, match=r"at Z 80 mm \(after follower disengagement\)"
+    ):
+        check_turning_deflection(
+            _mode_plan("threading", thread_cut, support=partial), cfg
+        )
+    kept_engaged = dict(thread_cut, kept_start_z_mm=150.0, kept_end_z_mm=80.0)
+    check_turning_deflection(
+        _mode_plan("threading", kept_engaged, support=partial), cfg
+    )
+    with pytest.raises(
+        TurningError,
+        match=r"at Z 80 mm \(follower engaged\) over kept Z 150\.\.80 mm; "
+        r"whole traverse .* at Z 80 mm \(after follower disengagement\)",
+    ):
+        check_turning_deflection(
+            _mode_plan(
+                "threading",
+                dict(kept_engaged, max_deflection_mm=1e-9),
+                support=partial,
+            ),
+            cfg,
+        )
+
+
 def test_uneven_pass_order_cannot_escape_final_diameter_bound(tmp_path):
     config = _oracle_config(tmp_path)
     cut = _cut(
@@ -1407,6 +1905,60 @@ def test_setup_turning_support_is_validated_even_when_ops_override_or_other():
     boring_none.data["setups"][0]["operations"][0]["turning_support"] = None
     with pytest.raises(TurningError, match=r"Op 10\.turning_support: expected a table"):
         check_turning_deflection(boring_none, cfg)
+
+    # Valid unused setup-level leading follower passes when ops override or are other.
+    valid_unused = _mode_plan(
+        "parting",
+        _parting_cut(),
+        support=_leading_follower(),
+        op_support={"kind": "chuck_only", "chuck_z_mm": 0.0},
+    )
+    check_turning_deflection(valid_unused, cfg)
+    valid_other = _plan(support=_leading_follower())
+    valid_other.data["setups"][0]["operations"] = [{"cut_kind": "other"}]
+    check_turning_deflection(valid_other, cfg)
+
+    # Invalid unused setup-level leading follower (and invalid side) still refuses.
+    for bad_support, pattern in (
+        (_leading_follower(side="front"), r"side: expected trailing or leading"),
+        (_leading_follower(engage_z_mm=40), r"unknown field\(s\): engage_z_mm"),
+        (
+            {
+                "kind": "follower",
+                "side": "leading",
+                "chuck_z_mm": 0.0,
+                "centre_z_mm": 100.0,
+                "offset_mm": 8.0,
+                "pad_width_mm": 4.0,
+            },
+            r"turning_support\.disengage_z_mm",
+        ),
+        (_leading_follower(offset_mm=1.0, pad_width_mm=4.0), "pad band"),
+        (_leading_follower(disengage_z_mm=9.0), "clear of the chuck"),
+        (_leading_follower(disengage_z_mm=100.0), "before centre_z_mm"),
+        (
+            {
+                "kind": "tailstock",
+                "chuck_z_mm": 0.0,
+                "centre_z_mm": 100.0,
+                "side": "leading",
+            },
+            r"unknown field\(s\): side",
+        ),
+        (_follower(disengage_z_mm=20.0), r"unknown field\(s\): disengage_z_mm"),
+    ):
+        overridden = _mode_plan(
+            "parting",
+            _parting_cut(),
+            support=bad_support,
+            op_support={"kind": "chuck_only", "chuck_z_mm": 0.0},
+        )
+        with pytest.raises(TurningError, match=pattern):
+            check_turning_deflection(overridden, cfg)
+        all_other = _plan(support=bad_support)
+        all_other.data["setups"][0]["operations"] = [{"cut_kind": "other"}]
+        with pytest.raises(TurningError, match=pattern):
+            check_turning_deflection(all_other, cfg)
 
 
 @pytest.mark.parametrize(

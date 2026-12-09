@@ -1130,12 +1130,24 @@ def test_operation_turning_support_withdraw_allowed_but_unearned_tailstock_refus
             )
         )
     # Without setup-level turning_support, a tailstock setup still passes when at
-    # least one operation uses tailstock and another withdraws to chuck_only.
+    # least one operation uses tailstock or follower and another withdraws to chuck_only.
     check(
         _plan(
             {
                 "lathe_hold": _hold(stickout_mm=100.0, support="tailstock"),
                 "operations": [
+                    {
+                        "cut_kind": "longitudinal_turning",
+                        "turning_support": {
+                            "kind": "follower",
+                            "side": "leading",
+                            "chuck_z_mm": 0,
+                            "centre_z_mm": 100,
+                            "disengage_z_mm": 20,
+                            "offset_mm": 8,
+                            "pad_width_mm": 4,
+                        },
+                    },
                     {
                         "cut_kind": "longitudinal_turning",
                         "turning_support": {

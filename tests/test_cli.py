@@ -1163,3 +1163,78 @@ def test_operation_turning_support_binds_native_precision(tmp_path, run_turning_
         loaded.data["setups"][0]["operations"][0]["turning_support"]["chuck_z_mm"]
         == chuck_z
     )
+
+
+def test_leading_follower_cli_native_binding_and_schema_rejections(
+    tmp_path, run_turning_cli
+):
+    from prechips.traveler import load_plan
+
+    profile, config = turning_profile(tmp_path)
+    config.write_text("[limits]\nfinish_mm = 0.005\n", encoding="utf-8")
+    disengage_z = 20.123456789
+    base = TURNING_PLAN.split("\n[[setups.operations.turning_cuts]]")[0]
+    text = (
+        base.replace(
+            "[[tools]]",
+            f"[parameters]\ndisengage_z = {disengage_z!r}\n\n[[tools]]",
+            1,
+        ).replace(
+            'turning_support = { kind = "chuck_only", chuck_z_mm = 0.0 }',
+            'turning_support = { kind = "follower", side = "leading", '
+            "chuck_z_mm = 0.0, centre_z_mm = 100.0, "
+            'disengage_z_mm = "{{process.disengage_z}}", '
+            "offset_mm = 8.0, pad_width_mm = 4.0 }",
+        )
+        + '\n[[setups.operations.turning_cuts]]\nname = "Body"\nphase = "rough"\n'
+        "start_z_mm = 90.0\nend_z_mm = 20.123456789\n"
+        "kept_start_z_mm = 90.0\nkept_end_z_mm = 20.123456789\n"
+        "start_diameter_mm = 10.5\nend_diameter_mm = 10.0\n"
+        "max_radial_doc_mm = 0.25\nfeed_mm_rev = 0.10\nminimum_diameter_mm = 10.0\n"
+    )
+    result, out = run_turning_cli(tmp_path, text, "--profile", str(profile))
+    assert result.returncode == 0, result.stderr
+    assert out.exists()
+    loaded = load_plan(tmp_path / "plan.toml")
+    assert loaded.data["setups"][0]["turning_support"]["disengage_z_mm"] == disengage_z
+
+    # Invalid side or mismatched engage/disengage fields refuse even with check disabled.
+    disabled = stock_free_profile(tmp_path)
+    bad_cases = (
+        (
+            (
+                '{ kind = "follower", side = "front", chuck_z_mm = 0.0, '
+                "centre_z_mm = 100.0, disengage_z_mm = 20.0, offset_mm = 8.0, pad_width_mm = 4.0 }"
+            ),
+            "expected leading or trailing",
+        ),
+        (
+            '{ kind = "chuck_only", chuck_z_mm = 0.0, side = "leading" }',
+            "unknown field(s): side",
+        ),
+        (
+            (
+                '{ kind = "follower", side = "leading", chuck_z_mm = 0.0, '
+                "centre_z_mm = 100.0, engage_z_mm = 40.0, offset_mm = 8.0, pad_width_mm = 4.0 }"
+            ),
+            "unknown field(s): engage_z_mm",
+        ),
+        (
+            (
+                '{ kind = "follower", chuck_z_mm = 0.0, centre_z_mm = 100.0, '
+                "disengage_z_mm = 20.0, offset_mm = 8.0, pad_width_mm = 4.0 }"
+            ),
+            "unknown field(s): disengage_z_mm",
+        ),
+    )
+    for index, (bad_support, expected) in enumerate(bad_cases):
+        bad_dir = tmp_path / f"bad-{index}"
+        bad_dir.mkdir()
+        bad_text = TURNING_PLAN.replace(
+            'turning_support = { kind = "chuck_only", chuck_z_mm = 0.0 }',
+            f"turning_support = {bad_support}",
+        )
+        res, bad_out = run_turning_cli(bad_dir, bad_text, "--profile", disabled)
+        assert res.returncode == 2
+        assert expected in res.stderr
+        assert not bad_out.exists()
