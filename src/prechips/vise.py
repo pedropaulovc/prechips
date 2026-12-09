@@ -204,21 +204,30 @@ def overhangs(held: dict, at: str) -> tuple[float, float]:
     return left, right
 
 
-def _grip(held: dict, jaw: float, name: str, at: str) -> tuple[float, float, bool]:
+def jaw_above_parallels(held: dict, at: str) -> tuple[float, float]:
+    """Vise jaw height and parallel height (mm), with the parallels below the jaws."""
+    vise = held["vise"]
+    jaw = shop.fact(vise, "jaw_height_mm")
+    parallel = held["parallel_height_mm"]
+    if parallel >= jaw:
+        raise CheckError(
+            f"{at}: parallels {parallel:g} mm are not below "
+            f"{vise['where']} jaw height {jaw:g} mm"
+        )
+    return jaw, parallel
+
+
+def _grip(held: dict, at: str) -> tuple[float, float, bool]:
     """Gripped vertical contact (mm), total held height (mm) and whether the
     top stands out above the jaws."""
-    parallel = held["parallel_height_mm"]
     if held["seating"] == "flat":
-        if parallel >= jaw:
-            raise CheckError(
-                f"{at}: parallels {parallel:g} mm are not below {name} jaw height "
-                f"{jaw:g} mm"
-            )
+        jaw, parallel = jaw_above_parallels(held, at)
         height = held["part_height_mm"]
         return min(height, jaw - parallel), height, height > jaw - parallel
 
     # Regular hex bar lying corner-up on the inner top edges of two equal
     # parallels, one against each jaw, gripped on its two vertical flats.
+    name = held["vise"]["where"]
     across = held["across_jaws_mm"]
     height = held["part_height_mm"]
     thick = held["parallel_thickness_mm"]
@@ -235,11 +244,7 @@ def _grip(held: dict, jaw: float, name: str, at: str) -> tuple[float, float, boo
             f"{at}: two {thick:g} mm parallels leave no gap between the jaws "
             f"({across:g} mm across flats) for the lower corner"
         )
-    if parallel >= jaw:
-        raise CheckError(
-            f"{at}: parallels {parallel:g} mm are not below {name} jaw height "
-            f"{jaw:g} mm"
-        )
+    jaw, parallel = jaw_above_parallels(held, at)
     drop = gap / (2 * sqrt(3))
     if parallel <= drop or isclose(parallel, drop, rel_tol=1e-9, abs_tol=0.0):
         raise CheckError(
@@ -269,8 +274,7 @@ def _check(shop_data: dict, held: dict, at: str) -> None:
         raise CheckError(
             f"{at}: {across:g} mm across the jaws exceeds {name} opening {opening:g} mm"
         )
-    jaw = shop.fact(vise, "jaw_height_mm")
-    grip, height, stands_out = _grip(held, jaw, name, at)
+    grip, height, stands_out = _grip(held, at)
     minimum = _limit(shop_data, "vise_grip_min_mm", f"{at}: grip depth {grip:g} mm")
     # The minimum guards a part standing out of the jaws; a part gripped over
     # its full height (top at or below the jaw top) is fully held (Pedro

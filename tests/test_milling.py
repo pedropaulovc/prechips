@@ -238,7 +238,15 @@ SETUP = {
 }
 
 
-SHOP = {"workholding": {"vise-pm-6": {"kind": "vise", "jaw_width_mm": 158.6738}}}
+SHOP = {
+    "workholding": {
+        "vise-pm-6": {
+            "kind": "vise",
+            "jaw_width_mm": 158.6738,
+            "jaw_height_mm": 44.9453,
+        }
+    }
+}
 
 
 def _check(setup: dict, **plan) -> None:
@@ -1162,3 +1170,322 @@ def test_fixture_and_hex_corner_vise_holds_link_in_milling():
             drill | {"stations_mm": 12.446},
             vise_hold=hex_hold,
         )
+
+
+# A 50 mm upright square bar standing on 25.4 mm parallels in the 44.9453 mm
+# vise jaws: grip depth is 44.9453 - 25.4 = 19.5453 mm.
+UPRIGHT_HOLD = dict(
+    HOLD,
+    across_jaws_mm=25.4,
+    along_jaws_mm=25.4,
+    part_height_mm=50.0,
+    parallel_height_mm=25.4,
+    overhang_mm=[-66.6369, "rest"],
+)
+UPRIGHT_BEAM = {
+    "axis": "z",
+    "hold": "cantilever",
+    "extent_mm": [0, 50.0],
+    "clamp_mm": [0, 19.5453],
+    "section_mm": {"x": 25.4, "y": 25.4},
+}
+
+
+def _upright_setup(beam: dict | None = None, **setup) -> dict:
+    return {
+        "title": "Upright end",
+        "machine_kind": "other",
+        "beam": copy.deepcopy(UPRIGHT_BEAM if beam is None else beam),
+        "operations": [
+            {
+                "tool": "em",
+                "speed_kind": "spindle",
+                "milling_cuts": [
+                    {
+                        "name": "end face",
+                        "kind": "end",
+                        "phase": "finish",
+                        "material": "aluminum_6061",
+                        "cutter_dia_mm": 12.7,
+                        "flutes": 2,
+                        "axial_doc_mm": 0.254,
+                        "radial_woc_mm": 6.35,
+                        "feed_per_tooth_mm": 0.0508,
+                        "stations_mm": 50.0,
+                    }
+                ],
+            }
+        ],
+        **setup,
+    }
+
+
+def test_an_upright_vise_cantilever_links_its_clamp_to_the_holds_grip_depth():
+    # Full grip depth passes with vise_left omitted or "other".
+    _check(_upright_setup(vise_hold=dict(UPRIGHT_HOLD)))
+    _check(
+        _upright_setup(
+            UPRIGHT_BEAM | {"vise_left": "other"}, vise_hold=dict(UPRIGHT_HOLD)
+        )
+    )
+    # Rounding slack (within 0.01 mm) passes; beyond it refuses.
+    _check(
+        _upright_setup(
+            UPRIGHT_BEAM | {"clamp_mm": [0, 19.55]}, vise_hold=dict(UPRIGHT_HOLD)
+        )
+    )
+    with pytest.raises(
+        CheckError,
+        match=(
+            r"clamp_mm: 0\.\.20 mm reaches past vise hold 1's grip 0\.\.19\.5453 mm "
+            r"\(jaw height 44\.9453 mm less parallels 25\.4 mm = 19\.5453 mm\)"
+        ),
+    ):
+        _check(
+            _upright_setup(
+                UPRIGHT_BEAM | {"clamp_mm": [0, 20.0]}, vise_hold=dict(UPRIGHT_HOLD)
+            )
+        )
+    # Even with vise_left = "other", an upright clamp cannot reach above the jaw top.
+    with pytest.raises(CheckError, match=r"reaches past vise hold 1's grip"):
+        _check(
+            _upright_setup(
+                UPRIGHT_BEAM | {"clamp_mm": [0, 20.0], "vise_left": "other"},
+                vise_hold=dict(UPRIGHT_HOLD),
+            )
+        )
+    # A scalar clamp station above the jaw top refuses too.
+    with pytest.raises(CheckError, match=r"clamp_mm: 22\.\.22 mm reaches past"):
+        _check(
+            _upright_setup(
+                UPRIGHT_BEAM | {"clamp_mm": 22.0}, vise_hold=dict(UPRIGHT_HOLD)
+            )
+        )
+    # Partial-height upright clamp (e.g. a raised boss on a stepped part sitting
+    # directly on the vise bed with parallel_height_mm = 0) passes inside [0, grip].
+    bed_hold = dict(UPRIGHT_HOLD, part_height_mm=94.742, parallel_height_mm=0.0)
+    stepped = _upright_setup(
+        {
+            "axis": "z",
+            "hold": "cantilever",
+            "extent_mm": [0, 94.742],
+            "clamp_mm": [2.6924, 24.5364],
+            "section_mm": {"diameter": 25.4},
+        },
+        vise_hold=bed_hold,
+    )
+    stepped["operations"][0]["milling_cuts"][0]["stations_mm"] = 94.742
+    _check(stepped)
+    stepped["beam"]["clamp_mm"] = [2.6924, 46.0]
+    with pytest.raises(
+        CheckError, match=r"reaches past vise hold 1's grip 0\.\.44\.9453"
+    ):
+        _check(stepped)
+    # Shifted coordinate origin (e.g. Z0 at the cut face, bottom at -50) works
+    # relative to extent_mm[0] and refuses an inflated clamp.
+    shifted = _upright_setup(
+        UPRIGHT_BEAM | {"extent_mm": [-50.0, 0.0], "clamp_mm": [-50.0, -30.4547]},
+        vise_hold=dict(UPRIGHT_HOLD),
+    )
+    shifted["operations"][0]["milling_cuts"][0]["stations_mm"] = 0.0
+    _check(shifted)
+    shifted["beam"]["clamp_mm"] = [-50.0, -25.0]
+    with pytest.raises(
+        CheckError,
+        match=r"clamp_mm: -50\.\.-25 mm reaches past vise hold 1's grip -50\.\.-30\.4547",
+    ):
+        _check(shifted)
+
+
+def test_upright_vise_beam_bounds_part_height_parallels_and_linkage():
+    # Short upright part wholly inside the jaws passes; exceeding part_height refuses.
+    short_hold = dict(UPRIGHT_HOLD, part_height_mm=12.0)
+    short_setup = _upright_setup(
+        UPRIGHT_BEAM | {"extent_mm": [0, 12.0], "clamp_mm": [0, 12.0]},
+        vise_hold=short_hold,
+    )
+    short_setup["operations"][0]["milling_cuts"][0]["stations_mm"] = 12.0
+    _check(short_setup)
+    # Machined-shorter beam on a taller hold passes.
+    _check(copy.deepcopy(short_setup) | {"vise_hold": dict(UPRIGHT_HOLD)})
+    # Extent taller than part_height_mm refuses even when within jaw height.
+    tall_setup = _upright_setup(
+        UPRIGHT_BEAM | {"extent_mm": [0, 15.0], "clamp_mm": [0, 15.0]},
+        vise_hold=short_hold,
+    )
+    tall_setup["operations"][0]["milling_cuts"][0]["stations_mm"] = 15.0
+    with pytest.raises(
+        CheckError, match="15 mm tall, taller than vise hold 1's 12 mm part height"
+    ):
+        _check(tall_setup)
+    # Clamp outside [0, part_height] (below 0 or above extent top) refuses.
+    for bad_clamp in ([-1.0, 15.0], [0.0, 55.0]):
+        with pytest.raises(CheckError, match="clamp_mm: must lie within extent_mm"):
+            _check(
+                _upright_setup(
+                    UPRIGHT_BEAM | {"clamp_mm": bad_clamp},
+                    vise_hold=dict(UPRIGHT_HOLD),
+                )
+            )
+    # Parallels at or above jaw height refuse at the hold's path.
+    with pytest.raises(
+        CheckError,
+        match=re.escape(
+            "(Upright end).vise_hold: parallels 44.9453 mm are not below "
+            "shop.workholding.vise-pm-6 jaw height 44.9453 mm"
+        ),
+    ):
+        _check(_upright_setup(vise_hold=dict(UPRIGHT_HOLD, parallel_height_mm=44.9453)))
+    # A vise record missing jaw_height_mm refuses cleanly.
+    no_height_shop = {
+        "workholding": {"vise-pm-6": {"kind": "vise", "jaw_width_mm": 158.6738}}
+    }
+    with pytest.raises(
+        CheckError,
+        match=re.escape("shop.workholding.vise-pm-6.jaw_height_mm: required"),
+    ):
+        milling.check(
+            SimpleNamespace(
+                data={"setups": [_upright_setup(vise_hold=dict(UPRIGHT_HOLD))]},
+                shop_data=no_height_shop,
+            ),
+            load_config(None),
+        )
+    # vise_left start/end makes no sense on an upright beam.
+    for side in ("start", "end"):
+        with pytest.raises(
+            CheckError, match=r"vise_left: an upright \(z\) beam does not run along"
+        ):
+            _check(
+                _upright_setup(
+                    UPRIGHT_BEAM | {"vise_left": side}, vise_hold=dict(UPRIGHT_HOLD)
+                )
+            )
+    # Combining vise_left (even "other") with vise_hold on an upright beam refuses.
+    for side in ("other", "start", "end"):
+        with pytest.raises(
+            CheckError,
+            match=r"vise_hold: cannot be combined with vise_left on an upright \(z\) beam",
+        ):
+            _check(
+                _upright_setup(
+                    UPRIGHT_BEAM | {"vise_left": side, "vise_hold": 1},
+                    vise_hold=dict(UPRIGHT_HOLD),
+                )
+            )
+    # Multi-hold setup requires vise_hold and validates only the linked hold.
+    broken = dict(UPRIGHT_HOLD, vise="no-such-vise")
+    with pytest.raises(CheckError, match="missing vise_hold, the number of its vise"):
+        _check(_upright_setup(vise_hold=[broken, dict(UPRIGHT_HOLD)]))
+    _check(
+        _upright_setup(
+            UPRIGHT_BEAM | {"vise_hold": 2}, vise_hold=[broken, dict(UPRIGHT_HOLD)]
+        )
+    )
+    with pytest.raises(CheckError, match=re.escape("(Upright end).vise_hold[1].vise:")):
+        _check(
+            _upright_setup(
+                UPRIGHT_BEAM | {"vise_hold": 1}, vise_hold=[broken, dict(UPRIGHT_HOLD)]
+            )
+        )
+    # Operation-level upright beam links to its hold too.
+    op_setup = _upright_setup(
+        UPRIGHT_BEAM | {"vise_hold": 2}, vise_hold=[broken, dict(UPRIGHT_HOLD)]
+    )
+    op_setup["operations"][0]["beam"] = UPRIGHT_BEAM | {
+        "vise_hold": 2,
+        "clamp_mm": [0, 30.0],
+    }
+    with pytest.raises(
+        CheckError, match=r"Op 10\.beam\.clamp_mm: 0\.\.30 mm reaches past vise hold 2"
+    ):
+        _check(op_setup)
+
+
+def test_upright_vise_exemptions_and_non_upright_beams_unchanged():
+    # grips = "plate" and grips = "fixture" hold a plate or fixture, not the upright part: exempt.
+    plate_hold = dict(PLATE_HOLD, part_height_mm=6.35, parallel_height_mm=25.4)
+    fixture_hold = dict(
+        UPRIGHT_HOLD, grips="fixture", part_height_mm=25.4, parallel_height_mm=30.1625
+    )
+    for exempt_hold in (plate_hold, fixture_hold):
+        _check(
+            _upright_setup(
+                UPRIGHT_BEAM | {"clamp_mm": [0, 40.0]}, vise_hold=exempt_hold
+            )
+        )
+    # In a multi-hold setup, linking a plate or fixture hold exempts; linking the part hold checks.
+    for exempt_hold in (plate_hold, fixture_hold):
+        _check(
+            _upright_setup(
+                UPRIGHT_BEAM | {"clamp_mm": [0, 40.0], "vise_hold": 2},
+                vise_hold=[dict(UPRIGHT_HOLD), exempt_hold],
+            )
+        )
+    with pytest.raises(CheckError, match=r"reaches past vise hold 1's grip"):
+        _check(
+            _upright_setup(
+                UPRIGHT_BEAM | {"clamp_mm": [0, 40.0], "vise_hold": 1},
+                vise_hold=[dict(UPRIGHT_HOLD), plate_hold],
+            )
+        )
+    # hex_corner seating describes a horizontal hex bar on parallel edges, not a
+    # flat-seated upright part: refused for grips = "part", exempt for grips = "fixture".
+    hex_hold = dict(
+        UPRIGHT_HOLD,
+        seating="hex_corner",
+        across_jaws_mm=11.1125,
+        along_jaws_mm=50.0,
+        part_height_mm=12.8316,
+        parallel_height_mm=25.4,
+        parallel_thickness_mm=3.175,
+    )
+    hex_upright = _upright_setup(
+        UPRIGHT_BEAM | {"extent_mm": [0, 12.8316], "clamp_mm": [0, 6.0]},
+        vise_hold=hex_hold,
+    )
+    hex_upright["operations"][0]["milling_cuts"][0]["stations_mm"] = 12.8316
+    with pytest.raises(
+        CheckError,
+        match=r"vise hold 1 uses seating = 'hex_corner'; an upright \(z\) cantilever requires flat seating",
+    ):
+        _check(hex_upright)
+    _check(hex_upright | {"vise_hold": hex_hold | {"grips": "fixture"}})
+    # vise_hold = "other": no vise link; upright beam passes freely, vise fields refuse.
+    _check(_upright_setup(UPRIGHT_BEAM | {"clamp_mm": [0, 40.0]}, vise_hold="other"))
+    for key, value in (("vise_left", "other"), ("vise_hold", 1)):
+        with pytest.raises(CheckError, match=f"{key}: the setup declares no vise hold"):
+            _check(_upright_setup(UPRIGHT_BEAM | {key: value}, vise_hold="other"))
+    # Upright solid seat (drill/plunge only) is unaffected by cantilever vise linking.
+    solid_upright = _upright_setup(
+        {
+            "axis": "z",
+            "hold": "solid",
+            "extent_mm": [0, 9.0],
+            "seat": "parallels under the part",
+            "seat_mm": [0, 9.0],
+        },
+        vise_hold=dict(UPRIGHT_HOLD, part_height_mm=9.0, parallel_height_mm=34.925),
+    )
+    solid_upright["operations"][0]["milling_cuts"] = [
+        {
+            "name": "bore",
+            "kind": "drill",
+            "phase": "finish",
+            "material": "aluminum_6061",
+            "cutter_dia_mm": 6.35,
+            "flutes": 2,
+            "feed_per_tooth_mm": 0.05,
+            "stations_mm": 9.0,
+        }
+    ]
+    _check(solid_upright)
+    # Non-upright (horizontal) cantilever behavior is unaffected: vise_hold still
+    # requires vise_left start/end, and vise_left = "other" still skips the hold.
+    horiz = copy.deepcopy(SETUP)
+    horiz["vise_hold"] = dict(HOLD, vise="no-such-vise")
+    horiz["beam"]["vise_left"] = "other"
+    _check(horiz)
+    horiz["beam"]["vise_hold"] = 1
+    with pytest.raises(CheckError, match="vise_hold: requires vise_left start or end"):
+        _check(horiz)

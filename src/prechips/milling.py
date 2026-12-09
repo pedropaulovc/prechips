@@ -53,12 +53,14 @@ _HOLDS = {
     "solid": {"seat", "seat_mm"},
     "plate": {"seat", "seat_mm"},
 }
-# A cantilever in a milling vise names which extent end the vise's left
-# overhang is measured from, and which hold when the setup re-grips. A plate
-# names the hold that grips it when the setup has several, and either the
-# clamps that hold the part down (with the tabs a cut-out part hangs on) or
-# the bond under it. A plate that hangs past the jaws also names the seat end
-# at the hold's left overhang, its material and the supports under it.
+# A horizontal cantilever in a milling vise names which extent end the vise's
+# left overhang is measured from, and which hold when the setup re-grips; an
+# upright (z) cantilever links automatically to its hold's vertical grip depth
+# (and names which hold when the setup re-grips). A plate names the hold that
+# grips it when the setup has several, and either the clamps that hold the part
+# down (with the tabs a cut-out part hangs on) or the bond under it. A plate
+# that hangs past the jaws also names the seat end at the hold's left overhang,
+# its material and the supports under it.
 _VISE_LINK = {"vise_left", "vise_hold"}
 _OPTIONAL = {
     "cantilever": _VISE_LINK | {"supports"},
@@ -270,8 +272,14 @@ def _beam(value: object, where: str) -> dict:
         beam["vise_left"] = value["vise_left"]
     if "vise_hold" in value:
         index = value["vise_hold"]
-        if hold != "plate" and beam.get("vise_left") not in ("start", "end"):
-            raise CheckError(f"{where}.vise_hold: requires vise_left start or end")
+        if hold != "plate":
+            if axis == _SPINDLE and "vise_left" in beam:
+                raise CheckError(
+                    f"{where}.vise_hold: cannot be combined with vise_left on an "
+                    "upright (z) beam"
+                )
+            if axis != _SPINDLE and beam.get("vise_left") not in ("start", "end"):
+                raise CheckError(f"{where}.vise_hold: requires vise_left start or end")
         if type(index) is not int or index < 1:
             raise CheckError(f"{where}.vise_hold: expected a hold number from 1")
         beam["vise_hold"] = index
@@ -484,6 +492,58 @@ def _linked_hold(
     return index, vise.hold(shop_data, value, at), at
 
 
+def _upright_in_jaws(
+    beam: dict,
+    setup: dict,
+    setup_where: str,
+    shop_data: dict,
+    where: str,
+) -> None:
+    """Refuse an upright cantilever whose extent or clamp exceeds its vise hold's grip.
+
+    Along the spindle axis (``z``) the part rests flat on the parallels at
+    ``extent_mm[0]`` and rises by at most ``part_height_mm``. The jaws reach
+    ``jaw_height_mm - parallel_height_mm`` above the parallels, so any clamp
+    span (full-depth or partial, as on a raised boss, already bounded by
+    ``extent_mm``) must end at or below
+    ``extent_mm[0] + (jaw_height_mm - parallel_height_mm)``. Holds that grip a
+    fixture plate (``grips = "plate"``) or fixture (``grips = "fixture"``)
+    carry their own heights, not this upright part's, so they are exempt.
+    """
+    if beam.get("vise_left") in ("start", "end"):
+        raise CheckError(
+            f"{where}.vise_left: an upright (z) beam does not run along the jaws"
+        )
+    index, held, at = _linked_hold(beam, setup, setup_where, shop_data, where)
+    if held["grips"] != "part":
+        return
+    if held["seating"] != "flat":
+        raise CheckError(
+            f"{where}: vise hold {index} uses seating = {held['seating']!r}; "
+            "an upright (z) cantilever requires flat seating"
+        )
+    jaw, parallel = vise.jaw_above_parallels(held, at)
+    start, end = beam["extent"]
+    height = end - start
+    part_height = held["part_height_mm"]
+    # A machined beam may be shorter than the part the hold describes, never
+    # taller.
+    if height > part_height + vise.ROUNDING_MM:
+        raise CheckError(
+            f"{where}.extent_mm: {height:g} mm tall, taller than vise hold {index}'s "
+            f"{part_height:g} mm part height"
+        )
+    jaw_grip = jaw - parallel
+    jaw_top = start + jaw_grip
+    low, high = beam["stations"]
+    if high > jaw_top + vise.ROUNDING_MM:
+        raise CheckError(
+            f"{where}.clamp_mm: {low:g}..{high:g} mm reaches past vise hold {index}'s "
+            f"grip {start:g}..{jaw_top:g} mm (jaw height {jaw:g} mm less parallels "
+            f"{parallel:g} mm = {jaw_grip:g} mm)"
+        )
+
+
 def _vise_link(
     beam: dict,
     setup: dict,
@@ -494,14 +554,16 @@ def _vise_link(
 ) -> None:
     """Refuse a beam that contradicts the vise hold it links.
 
-    Every cantilever in a milling-vise setup, the setup's own or an
+    Every horizontal cantilever in a milling-vise setup, the setup's own or an
     operation's, declares ``vise_left``: the extent end at the hold's left
     overhang, or ``"other"`` when it does not run along the jaws (or the vise
     grips a fixture rather than the part); its clamp must be that hold's grip.
-    A plate hold's vise hold must grip the plate, not the part or another
-    fixture; a plate that hangs past the jaws is placed in them (see
-    :func:`_plate_in_jaws`). Only the linked hold is read and validated, at
-    its own path in the setup; ``vise_holding`` validates every hold.
+    An upright (``axis = "z"``) cantilever links to its vise hold's vertical
+    grip depth (see :func:`_upright_in_jaws`). A plate hold's vise hold must
+    grip the plate, not the part or another fixture; a plate that hangs past
+    the jaws is placed in them (see :func:`_plate_in_jaws`). Only the linked
+    hold is read and validated, at its own path in the setup; ``vise_holding``
+    validates every hold.
     """
     mapping = beam.get("vise_left")
     if setup.get("vise_hold", "other") == "other":
@@ -525,6 +587,9 @@ def _vise_link(
         _plate_in_jaws(beam, held, index, at, config, where)
         return
     if beam["hold"] != "cantilever":
+        return
+    if beam["axis"] == _SPINDLE:
+        _upright_in_jaws(beam, setup, setup_where, shop_data, where)
         return
     if mapping is None:
         raise CheckError(
