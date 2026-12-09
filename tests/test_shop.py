@@ -330,6 +330,59 @@ def test_referenced_shop_records_refuse_unusable_fields():
         fact(good, "travel_mm")
 
 
+def test_gauge_records_validate_kinds_units_and_discrete_sizes():
+    data = {
+        "gauges": {
+            "linear": {"range_mm": [0, 25], "resolution_mm": 0.002},
+            "angular": {
+                "kind": "angular",
+                "range_deg": [0, 180],
+                "resolution_deg": 0.5,
+            },
+            "radius": {"kind": "radius", "sizes_mm": [1.524, 2.032]},
+            "blocks": {"kind": "angular", "sizes_deg": [15, 30, 45]},
+            "plug": {"kind": "go_nogo"},
+            "pin-pair": {"kind": "go_nogo", "sizes_mm": [7.9629, 7.9756]},
+            "mixed-unit": {"range_mm": [0, 10], "resolution_deg": 1.0},
+            "mixed-linear": {"range_mm": [0, 10], "sizes_mm": [5.0]},
+            "mixed-angular": {"range_deg": [0, 90], "sizes_deg": [45.0]},
+            "bad-kind-deg": {"kind": "radius", "range_deg": [0, 90]},
+            "bad-kind-mm": {"kind": "angular", "range_mm": [0, 25]},
+            "bad-go-nogo": {
+                "kind": "go_nogo",
+                "range_mm": [0, 10],
+                "resolution_mm": 0.01,
+            },
+            "deg-over": {"range_deg": [0, 400], "resolution_deg": 1.0},
+            "res-deg-over": {"range_deg": [0, 180], "resolution_deg": 500},
+            "size-deg-over": {"sizes_deg": [45, 361]},
+            "bad-kind": {"kind": "optical"},
+            "huge": {"range_mm": [0, 10**400]},
+        }
+    }
+    assert record(data, "gauges", "linear", "op 10")["range_mm"] == (0.0, 25.0)
+    assert record(data, "gauges", "angular", "op 10")["range_deg"] == (0.0, 180.0)
+    assert record(data, "gauges", "radius", "op 10")["sizes_mm"] == [1.524, 2.032]
+    assert record(data, "gauges", "blocks", "op 10")["sizes_deg"] == [15.0, 30.0, 45.0]
+    assert record(data, "gauges", "plug", "op 10")["kind"] == "go_nogo"
+    assert record(data, "gauges", "pin-pair", "op 10")["sizes_mm"] == [7.9629, 7.9756]
+    for key, message in (
+        ("mixed-unit", "cannot mix mm and deg fields"),
+        ("mixed-linear", "declare sizes_mm or range_mm/resolution_mm, not both"),
+        ("mixed-angular", "declare sizes_deg or range_deg/resolution_deg, not both"),
+        ("bad-kind-deg", 'kind "radius" cannot declare deg fields'),
+        ("bad-kind-mm", 'kind "angular" cannot declare mm fields'),
+        ("bad-go-nogo", 'kind "go_nogo" cannot declare range or resolution'),
+        ("deg-over", "expected 0 <= low <= high <= 360"),
+        ("res-deg-over", "expected an angle up to 360 deg"),
+        ("size-deg-over", "expected an angle up to 360 deg"),
+        ("bad-kind", "expected linear or angular or radius or go_nogo"),
+        ("huge", "expected two finite numbers"),
+    ):
+        with pytest.raises(CheckError, match=re.escape(message)):
+            record(data, "gauges", key, "op 10")
+
+
 def test_status_and_stock_refs_mark_what_is_not_on_hand(tmp_path):
     text = PLAN.replace(
         'stock = "Authored blank"',
