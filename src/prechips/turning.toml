@@ -182,7 +182,7 @@ holder_clearance_mm = 0.5
 
 [facing]
 # Facing (cut_kind = "facing"): end facing (chuck_only) and shoulder facing
-# (chuck_only or tailstock). Transverse deflection does not double into diameter
+# (chuck_only, tailstock, or follower). Transverse deflection does not double into diameter
 # error as in longitudinal turning; finish_mm matches [milling].finish_mm (~.001 in).
 rough_mm = 0.10
 finish_mm = 0.025

@@ -405,6 +405,93 @@ def support_keys(kind: str, side: str | None) -> set[str]:
     return keys
 
 
+def _support_header(support: dict, where: str) -> tuple[str, str | None]:
+    """Validate ``kind``, optional follower ``side``, and allowed keys."""
+    kind = support.get("kind")
+    if kind not in SUPPORT_KINDS:
+        raise TurningError(f"{where}.kind: expected chuck_only, tailstock or follower")
+    side = _follower_side(support, where) if kind == "follower" else None
+    _keys(support, support_keys(kind, side), where)
+    return kind, side
+
+
+def _centre_span(support: dict, chuck: float, where: str) -> tuple[float, int]:
+    """Validate ``centre_z_mm`` against ``chuck`` and return ``(span, direction)``."""
+    centre = _number(support.get("centre_z_mm"), f"{where}.centre_z_mm")
+    span = abs(centre - chuck)
+    if not math.isfinite(span):
+        raise TurningError(f"{where}: numerical range exceeded in support span")
+    if span == 0:
+        raise TurningError(f"{where}: centre_z_mm must differ from chuck_z_mm")
+    return span, 1 if centre > chuck else -1
+
+
+def _check_leading_pad(d: float, offset: float, width: float, where: str) -> None:
+    """Validate that a leading follow-rest pad clears the cutting edge and chuck."""
+    if offset < width / 2 or d - offset - width / 2 < 0:
+        prefix = f"{where}: " if where else ""
+        raise TurningError(
+            f"{prefix}leading follower entire pad band must stay ahead of the "
+            "cutting edge and clear of the chuck at disengagement "
+            "(offset >= half pad width, chuck-side pad edge >= chuck)"
+        )
+
+
+def _follower_static(
+    support: dict,
+    side: str,
+    chuck: float,
+    direction: int,
+    span: float,
+    where: str,
+) -> tuple[float, float, float]:
+    """Validate static follower geometry within ``[0, span]`` and return ``(station, offset, width)``."""
+    offset = _positive(support.get("offset_mm"), f"{where}.offset_mm")
+    width = _positive(support.get("pad_width_mm"), f"{where}.pad_width_mm")
+    if side == "leading":
+        disengage = _number(support.get("disengage_z_mm"), f"{where}.disengage_z_mm")
+        d = (disengage - chuck) * direction
+        _check_leading_pad(d, offset, width, where)
+        if d >= span:
+            raise TurningError(
+                f"{where}: leading follower disengagement must lie before centre_z_mm"
+            )
+        return d, offset, width
+    engage = _number(support.get("engage_z_mm"), f"{where}.engage_z_mm")
+    e = (engage - chuck) * direction
+    if offset < width / 2 or e < 0 or e + offset + width / 2 > span:
+        raise TurningError(
+            f"{where}: follower entire pad band must fit within the chuck-to-centre "
+            "span (offset >= half pad width, pad band within span)"
+        )
+    return e, offset, width
+
+
+def _point_follower_factor(
+    support: dict,
+    side: str,
+    chuck: float,
+    direction: int,
+    span: float,
+    x: float,
+) -> tuple[float, float, str]:
+    """Return single-station ``(delta*EI/F, x, state)`` for a follow-rest support."""
+    station, offset, _ = _follower_static(
+        support, side, chuck, direction, span, "turning_support"
+    )
+    if side == "leading":
+        if x >= station:
+            # Engaged on [d, span): x >= d guarantees pad clears chuck (>= 0).
+            return _follower_factor(span - x, offset), x, "follower engaged"
+        factor, _ = _pinned_factor(x, x, span)
+        return factor, x, "after follower disengagement"
+    if x <= station:
+        # Engaged on (0, e]: x <= e guarantees pad fits before centre (<= span).
+        return _follower_factor(x, offset), x, "follower engaged"
+    factor, _ = _pinned_factor(x, x, span)
+    return factor, x, "before follower engagement"
+
+
 def _trailing_follower_factor(
     support: dict,
     chuck: float,
@@ -467,12 +554,7 @@ def _leading_follower_factor(
             "leading follower requires toward-chuck traverse and disengagement "
             "within cut before cut start"
         )
-    if offset < width / 2 or d - offset - width / 2 < 0:
-        raise TurningError(
-            "leading follower entire pad band must stay ahead of the cutting edge "
-            "and clear of the chuck at disengagement "
-            "(offset >= half pad width, chuck-side pad edge >= chuck)"
-        )
+    _check_leading_pad(d, offset, width, "")
     # The pad rides ahead of the tool on the uncut diameter from cut start a
     # until disengagement at d (d == b means engaged for the full cut). While
     # engaged, the tool at x is bracketed by the follower at x - s and the
@@ -505,13 +587,7 @@ def _bending_factor(
     The whole traverse is validated against the supports; the maximum is taken
     over ``kept``, the authored Z pair of the retained feature inside it.
     """
-    kind = support.get("kind")
-    if kind not in SUPPORT_KINDS:
-        raise TurningError(
-            "turning_support.kind: expected chuck_only, tailstock or follower"
-        )
-    side = _follower_side(support, "turning_support") if kind == "follower" else None
-    _keys(support, support_keys(kind, side), "turning_support")
+    kind, side = _support_header(support, "turning_support")
     chuck = _number(support.get("chuck_z_mm"), "turning_support.chuck_z_mm")
     if start == end:
         raise TurningError("start_z_mm and end_z_mm must describe a nonzero traverse")
@@ -531,11 +607,7 @@ def _bending_factor(
             )
         z = max((c_start, c_end), key=lambda value: abs(value - chuck))
         return abs(z - chuck) ** 3 / 3, z, "chuck only"
-    centre = _number(support.get("centre_z_mm"), "turning_support.centre_z_mm")
-    span = abs(centre - chuck)
-    if span == 0:
-        raise TurningError("centre_z_mm must differ from chuck_z_mm")
-    direction = 1 if centre > chuck else -1
+    span, direction = _centre_span(support, chuck, "turning_support")
     a, b = (start - chuck) * direction, (end - chuck) * direction
     if not 0 <= min(a, b) <= max(a, b) <= span:
         raise TurningError("cut must lie within the chuck-to-centre span")
@@ -842,44 +914,15 @@ def _cut_keys(kind: str, cut: dict) -> None:
 def _validate_support(support: object, where: str) -> dict:
     """Validate a ``turning_support`` table's structure, numbers, and static geometry."""
     table = _table(support, where)
-    kind = table.get("kind")
-    if kind not in SUPPORT_KINDS:
-        raise TurningError(f"{where}.kind: expected chuck_only, tailstock or follower")
-    side = _follower_side(table, where) if kind == "follower" else None
-    _keys(table, support_keys(kind, side), where)
+    kind, side = _support_header(table, where)
     chuck = _number(table.get("chuck_z_mm"), f"{where}.chuck_z_mm")
     if kind == "chuck_only":
         return table
-    centre = _number(table.get("centre_z_mm"), f"{where}.centre_z_mm")
-    span = abs(centre - chuck)
-    if span == 0:
-        raise TurningError(f"{where}: centre_z_mm must differ from chuck_z_mm")
+    span, direction = _centre_span(table, chuck, where)
     if kind == "tailstock":
         return table
-    direction = 1 if centre > chuck else -1
-    offset = _positive(table.get("offset_mm"), f"{where}.offset_mm")
-    width = _positive(table.get("pad_width_mm"), f"{where}.pad_width_mm")
-    if side == "leading":
-        disengage = _number(table.get("disengage_z_mm"), f"{where}.disengage_z_mm")
-        d = (disengage - chuck) * direction
-        if offset < width / 2 or d - offset - width / 2 < 0:
-            raise TurningError(
-                f"{where}: leading follower entire pad band must stay ahead of the "
-                "cutting edge and clear of the chuck at disengagement "
-                "(offset >= half pad width, chuck-side pad edge >= chuck)"
-            )
-        if d >= span:
-            raise TurningError(
-                f"{where}: leading follower disengagement must lie before centre_z_mm"
-            )
-        return table
-    engage = _number(table.get("engage_z_mm"), f"{where}.engage_z_mm")
-    e = (engage - chuck) * direction
-    if offset < width / 2 or e < 0 or e + offset + width / 2 > span:
-        raise TurningError(
-            f"{where}: follower entire pad band must fit within the chuck-to-centre "
-            "span (offset >= half pad width, pad band within span)"
-        )
+    assert side is not None
+    _follower_static(table, side, chuck, direction, span, where)
     return table
 
 
@@ -895,7 +938,7 @@ def _chuck_only_z(support: dict, cut_kind: str) -> float:
             f"{cut_kind} requires chuck_only support, not {kind} "
             "(withdraw tailstock/follower or declare operation turning_support)"
         )
-    _keys(support, {"kind", "chuck_z_mm"}, "turning_support")
+    _keys(support, support_keys("chuck_only", None), "turning_support")
     return _number(support.get("chuck_z_mm"), "turning_support.chuck_z_mm")
 
 
@@ -922,18 +965,17 @@ def _point_bending_factor(
         raise TurningError(
             f"{cut_kind} supports {' or '.join(allowed_supports)}, not {kind}"
         )
-    _keys(support, {"kind", "chuck_z_mm", "centre_z_mm"}, "turning_support")
+    _, side = _support_header(support, "turning_support")
     chuck = _number(support.get("chuck_z_mm"), "turning_support.chuck_z_mm")
-    centre = _number(support.get("centre_z_mm"), "turning_support.centre_z_mm")
-    span = abs(centre - chuck)
-    if span == 0:
-        raise TurningError("centre_z_mm must differ from chuck_z_mm")
-    direction = 1 if centre > chuck else -1
-    a = (cut_z - chuck) * direction
-    if not 0 < a < span:
+    span, direction = _centre_span(support, chuck, "turning_support")
+    x = (cut_z - chuck) * direction
+    if not 0 < x < span:
         raise TurningError("cut_z_mm must lie strictly within the chuck-to-centre span")
-    b = span - a
-    return a**2 * b**2 / (3 * span), a, "chuck and tailstock"
+    if kind == "tailstock":
+        factor, _ = _pinned_factor(x, x, span)
+        return factor, x, "chuck and tailstock"
+    assert side is not None
+    return _point_follower_factor(support, side, chuck, direction, span, x)
 
 
 def _bounded_feed_factor(
@@ -1239,7 +1281,7 @@ def _check_boring(
 
 
 def _check_facing(cut: dict, support: dict, material: dict, config: dict) -> None:
-    """Screen end facing (chuck_only) or shoulder facing (chuck_only / tailstock)."""
+    """Screen end facing (chuck_only) or shoulder facing (chuck_only / tailstock / follower)."""
     _cut_keys("facing", cut)
     fcfg = config["facing"]
     phase, limit = _phase_and_limit(cut, fcfg)
@@ -1259,16 +1301,16 @@ def _check_facing(cut: dict, support: dict, material: dict, config: dict) -> Non
     factor, overhang, support_state = _point_bending_factor(
         support,
         cut_z,
-        allowed_supports=("chuck_only", "tailstock"),
+        allowed_supports=("chuck_only", "tailstock", "follower"),
         cut_kind="facing",
     )
-    if support["kind"] == "tailstock" and end_dia == 0.0:
+    if support["kind"] in {"tailstock", "follower"} and end_dia == 0.0:
         raise TurningError(
-            "facing to centre (end_diameter_mm = 0) contradicts tailstock support; "
-            "declare positive end_diameter_mm for shoulder facing or chuck_only "
-            "turning_support"
+            f"facing to centre (end_diameter_mm = 0) contradicts {support['kind']} "
+            "support; declare positive end_diameter_mm for shoulder facing or "
+            "chuck_only turning_support"
         )
-    base_dia = end_dia if support["kind"] == "tailstock" else start_dia
+    base_dia = end_dia if support["kind"] in {"tailstock", "follower"} else start_dia
     work_dia = (
         min(base_dia, _positive(cut["minimum_diameter_mm"], "minimum_diameter_mm"))
         if "minimum_diameter_mm" in cut

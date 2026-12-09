@@ -521,7 +521,7 @@ def test_operation_level_leading_follower_mixed_with_tailstock_and_other_cut_kin
     )
     check_turning_deflection(mixed, cfg)
 
-    # Non-traversing cut kinds and turning_step refuse leading follower clearly.
+    # Non-traversing cut kinds without follower support and turning_step refuse leading follower.
     with pytest.raises(TurningError, match="parting requires chuck_only support"):
         check_turning_deflection(
             _mode_plan("parting", _parting_cut(), support=leading), cfg
@@ -534,14 +534,23 @@ def test_operation_level_leading_follower_mixed_with_tailstock_and_other_cut_kin
         check_turning_deflection(
             _mode_plan("boring", _boring_cut(), support=leading), cfg
         )
-    with pytest.raises(TurningError, match="facing supports chuck_only or tailstock"):
-        check_turning_deflection(
-            _mode_plan(
-                "facing",
-                _facing_cut(cut_z_mm=30.0, start_diameter_mm=16.0, end_diameter_mm=8.0),
-                support=leading,
+    # Shoulder facing allows leading follower; facing to centre still refuses.
+    check_turning_deflection(
+        _mode_plan(
+            "facing",
+            _facing_cut(
+                cut_z_mm=30.0,
+                start_diameter_mm=16.0,
+                end_diameter_mm=8.0,
+                max_axial_doc_mm=0.25,
             ),
-            cfg,
+            support=leading,
+        ),
+        cfg,
+    )
+    with pytest.raises(TurningError, match="facing to centre.*contradicts follower"):
+        check_turning_deflection(
+            _mode_plan("facing", _facing_cut(cut_z_mm=30.0), support=leading), cfg
         )
     with pytest.raises(TurningError, match="needs chuck_only support"):
         check_turning_deflection(_step_plan(_spigot("rough"), support=leading), cfg)
@@ -1699,15 +1708,395 @@ def test_facing_overhang_shoulder_and_tailstock_rules():
         max_axial_doc_mm=0.25,
     )
     check_turning_deflection(_mode_plan("facing", shoulder, support=tailstock), cfg)
-    # Facing to centre (end_diameter_mm omitted / 0) refuses on tailstock.
+    # Facing to centre (end_diameter_mm omitted / 0) refuses on tailstock and follower.
     with pytest.raises(TurningError, match="facing to centre.*contradicts tailstock"):
         check_turning_deflection(
             _mode_plan("facing", _facing_cut(cut_z_mm=30.0), support=tailstock), cfg
         )
-    # Follower rest refuses on facing.
-    with pytest.raises(TurningError, match="facing supports chuck_only or tailstock"):
+    for support in (_follower(), _leading_follower()):
+        check_turning_deflection(_mode_plan("facing", shoulder, support=support), cfg)
+        with pytest.raises(
+            TurningError, match="facing to centre.*contradicts follower"
+        ):
+            check_turning_deflection(
+                _mode_plan("facing", _facing_cut(cut_z_mm=30.0), support=support), cfg
+            )
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_facing_follower_trailing_and_leading_analytic_oracles(sign, tmp_path):
+    config_path = _oracle_config(tmp_path)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + "[facing]\nrough_mm=1.0\nfinish_mm=1.0\nradial_ratio=0.5\noverhang_ld_max=3.0\n",
+        encoding="utf-8",
+    )
+    ocfg = load_config(config_path)
+    # 0.1 in axial DOC x 0.01 in/rev feed => Ft = 396 lbf; Fr/Ft = 0.5.
+    ft = 396.0 * 4.4482216152605
+    transverse = ft * math.hypot(1.0, 0.5)
+    chuck = 7.0
+    span = 100.0
+    centre = chuck + sign * span
+    offset = 8.0
+    width = 4.0
+
+    def rigidity(dia: float) -> float:
+        return 200000.0 * math.pi * dia**4 / 64.0
+
+    def assert_oracle(
+        support: dict, cut_z: float, expected_factor: float, state: str, **extra
+    ):
+        dia = min(
+            extra.get("end_diameter_mm", 8.0), extra.get("minimum_diameter_mm", 8.0)
+        )
+        expected = transverse * expected_factor / rigidity(dia)
+        base = {
+            "phase": "finish",
+            "cut_z_mm": cut_z,
+            "start_diameter_mm": 16.0,
+            "end_diameter_mm": 8.0,
+            "max_axial_doc_mm": 2.54,
+            "feed_mm_rev": 0.254,
+            **extra,
+        }
         check_turning_deflection(
-            _mode_plan("facing", shoulder, support=_follower()), cfg
+            _mode_plan(
+                "facing",
+                _facing_cut(**base, max_deflection_mm=expected * 1.000001),
+                support=support,
+            ),
+            ocfg,
+        )
+        with pytest.raises(TurningError) as caught:
+            check_turning_deflection(
+                _mode_plan(
+                    "facing",
+                    _facing_cut(**base, max_deflection_mm=expected * 0.999999),
+                    support=support,
+                ),
+                ocfg,
+            )
+        assert f"at Z {cut_z:.6g} mm ({state})" in str(caught.value)
+        assert f"model diameter {dia:.6g} mm" in str(caught.value)
+
+    # Trailing follower (both omitted default side and explicit side="trailing"):
+    # engaged on (0, e], bare tailstock on (e, span).
+    for trailing in (
+        _follower(
+            chuck_z_mm=chuck,
+            centre_z_mm=centre,
+            engage_z_mm=chuck + sign * 40.0,
+            offset_mm=offset,
+            pad_width_mm=width,
+        ),
+        _follower(
+            side="trailing",
+            chuck_z_mm=chuck,
+            centre_z_mm=centre,
+            engage_z_mm=chuck + sign * 40.0,
+            offset_mm=offset,
+            pad_width_mm=width,
+        ),
+    ):
+        # Strictly engaged (x = 30 < e = 40) and exact boundary (x = 40 == e).
+        assert_oracle(
+            trailing,
+            chuck + sign * 30.0,
+            _follower_factor(30.0, offset),
+            "follower engaged",
+        )
+        assert_oracle(
+            trailing,
+            chuck + sign * 40.0,
+            _follower_factor(40.0, offset),
+            "follower engaged",
+        )
+        # Disengaged (x = 60 > e = 40): bare chuck-and-tailstock pinned span.
+        assert_oracle(
+            trailing,
+            chuck + sign * 60.0,
+            60.0**2 * 40.0**2 / (3.0 * span),
+            "before follower engagement",
+        )
+        # minimum_diameter_mm tighter than end_diameter_mm governs; larger does not inflate.
+        assert_oracle(
+            trailing,
+            chuck + sign * 30.0,
+            _follower_factor(30.0, offset),
+            "follower engaged",
+            minimum_diameter_mm=6.0,
+        )
+        assert_oracle(
+            trailing,
+            chuck + sign * 30.0,
+            _follower_factor(30.0, offset),
+            "follower engaged",
+            minimum_diameter_mm=12.0,
+        )
+
+    # Leading follower: engaged on [d, span), bare tailstock on (0, d).
+    leading = _leading_follower(
+        chuck_z_mm=chuck,
+        centre_z_mm=centre,
+        disengage_z_mm=chuck + sign * 30.0,
+        offset_mm=offset,
+        pad_width_mm=width,
+    )
+    # Strictly engaged (x = 60 > d = 30, r = 40) and exact boundary (x = 30 == d, r = 70).
+    assert_oracle(
+        leading, chuck + sign * 60.0, _follower_factor(40.0, offset), "follower engaged"
+    )
+    assert_oracle(
+        leading, chuck + sign * 30.0, _follower_factor(70.0, offset), "follower engaged"
+    )
+    # Disengaged (x = 20 < d = 30): bare chuck-and-tailstock pinned span.
+    assert_oracle(
+        leading,
+        chuck + sign * 20.0,
+        20.0**2 * 80.0**2 / (3.0 * span),
+        "after follower disengagement",
+    )
+
+    # Exact pad/span and pad/chuck clearance boundaries pass.
+    exact_trailing = _follower(
+        chuck_z_mm=chuck,
+        centre_z_mm=centre,
+        engage_z_mm=chuck + sign * 96.0,
+        offset_mm=2.0,
+        pad_width_mm=4.0,
+    )
+    assert_oracle(
+        exact_trailing,
+        chuck + sign * 96.0,
+        _follower_factor(96.0, 2.0),
+        "follower engaged",
+    )
+    exact_leading = _leading_follower(
+        chuck_z_mm=chuck,
+        centre_z_mm=centre,
+        disengage_z_mm=chuck + sign * 4.0,
+        offset_mm=2.0,
+        pad_width_mm=4.0,
+    )
+    assert_oracle(
+        exact_leading,
+        chuck + sign * 4.0,
+        _follower_factor(96.0, 2.0),
+        "follower engaged",
+    )
+
+
+def test_facing_slender_shaft_shoulder_passes_with_engaged_follower_where_tailstock_fails():
+    cfg = load_config(None)
+    # Slender shaft between centres (245 mm span, Ø7.9375 mm minor section),
+    # mid-span relief shoulder finish facing against the 0.025 mm limit.
+    tailstock = {"kind": "tailstock", "chuck_z_mm": 0.0, "centre_z_mm": 245.0}
+    trailing_engaged = _follower(
+        chuck_z_mm=0.0,
+        centre_z_mm=245.0,
+        engage_z_mm=180.0,
+        offset_mm=8.0,
+        pad_width_mm=4.0,
+    )
+    trailing_disengaged = _follower(
+        chuck_z_mm=0.0,
+        centre_z_mm=245.0,
+        engage_z_mm=80.0,
+        offset_mm=8.0,
+        pad_width_mm=4.0,
+    )
+    leading_engaged = _leading_follower(
+        chuck_z_mm=0.0,
+        centre_z_mm=245.0,
+        disengage_z_mm=106.68,
+        offset_mm=8.0,
+        pad_width_mm=4.0,
+    )
+    leading_disengaged = _leading_follower(
+        chuck_z_mm=0.0,
+        centre_z_mm=245.0,
+        disengage_z_mm=150.0,
+        offset_mm=8.0,
+        pad_width_mm=4.0,
+    )
+    shoulder = _facing_cut(
+        name="mid-span relief shoulder",
+        phase="finish",
+        cut_z_mm=106.68,
+        start_diameter_mm=12.7,
+        end_diameter_mm=7.9375,
+        max_axial_doc_mm=0.127,
+        feed_mm_rev=0.0508,
+    )
+    # Bare tailstock and disengaged follower both fail the 0.025 mm finish limit.
+    with pytest.raises(
+        TurningError,
+        match=r"estimated transverse facing bending .* exceeds limit 0\.025 mm "
+        r"at Z 106\.68 mm \(chuck and tailstock\)",
+    ):
+        check_turning_deflection(_mode_plan("facing", shoulder, support=tailstock), cfg)
+    with pytest.raises(
+        TurningError,
+        match=r"at Z 106\.68 mm \(before follower engagement\)",
+    ):
+        check_turning_deflection(
+            _mode_plan("facing", shoulder, support=trailing_disengaged), cfg
+        )
+    with pytest.raises(
+        TurningError,
+        match=r"at Z 106\.68 mm \(after follower disengagement\)",
+    ):
+        check_turning_deflection(
+            _mode_plan("facing", shoulder, support=leading_disengaged), cfg
+        )
+    # Engaged trailing and leading follow rests pass at setup or operation level.
+    check_turning_deflection(
+        _mode_plan("facing", shoulder, support=trailing_engaged), cfg
+    )
+    check_turning_deflection(
+        _mode_plan("facing", shoulder, support=leading_engaged), cfg
+    )
+    check_turning_deflection(
+        _mode_plan(
+            "facing",
+            shoulder,
+            support=tailstock,
+            op_support=leading_engaged,
+        ),
+        cfg,
+    )
+    # Setup-level follower overridden to chuck_only on an end-facing op passes.
+    check_turning_deflection(
+        _mode_plan(
+            "facing",
+            _facing_cut(cut_z_mm=12.7, start_diameter_mm=12.7),
+            support=leading_engaged,
+            op_support={"kind": "chuck_only", "chuck_z_mm": 0.0},
+        ),
+        cfg,
+    )
+
+
+@pytest.mark.parametrize(
+    ("support", "cut_changes", "message"),
+    [
+        # Facing to centre (end_diameter_mm = 0 or omitted) refuses on follower.
+        (
+            _follower(),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 0.0},
+            r"facing to centre \(end_diameter_mm = 0\) contradicts follower support",
+        ),
+        (
+            _leading_follower(),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 0.0},
+            r"facing to centre \(end_diameter_mm = 0\) contradicts follower support",
+        ),
+        # cut_z_mm outside or on chuck/centre endpoints (both Z signs).
+        (
+            _follower(),
+            {"cut_z_mm": 0.0, "end_diameter_mm": 8.0},
+            "strictly within the chuck-to-centre span",
+        ),
+        (
+            _follower(),
+            {"cut_z_mm": 100.0, "end_diameter_mm": 8.0},
+            "strictly within the chuck-to-centre span",
+        ),
+        (
+            _follower(),
+            {"cut_z_mm": -5.0, "end_diameter_mm": 8.0},
+            "strictly within the chuck-to-centre span",
+        ),
+        (
+            _leading_follower(),
+            {"cut_z_mm": 105.0, "end_diameter_mm": 8.0},
+            "strictly within the chuck-to-centre span",
+        ),
+        (
+            _leading_follower(chuck_z_mm=100.0, centre_z_mm=0.0, disengage_z_mm=70.0),
+            {"cut_z_mm": 100.0, "end_diameter_mm": 8.0},
+            "strictly within the chuck-to-centre span",
+        ),
+        (
+            _leading_follower(chuck_z_mm=100.0, centre_z_mm=0.0, disengage_z_mm=70.0),
+            {"cut_z_mm": -1.0, "end_diameter_mm": 8.0},
+            "strictly within the chuck-to-centre span",
+        ),
+        # Trailing pad band exceeding span, e < 0, or offset < width / 2.
+        (
+            _follower(engage_z_mm=91.0, offset_mm=8.0, pad_width_mm=4.0),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            "pad band must fit within the chuck-to-centre span",
+        ),
+        (
+            _follower(engage_z_mm=-1.0),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            "pad band must fit within the chuck-to-centre span",
+        ),
+        (
+            _follower(offset_mm=1.9, pad_width_mm=4.0),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            "pad band",
+        ),
+        # Leading pad band crossing chuck (both Z signs), d >= span, or offset < width / 2.
+        (
+            _leading_follower(disengage_z_mm=9.9, offset_mm=8.0, pad_width_mm=4.0),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            "clear of the chuck",
+        ),
+        (
+            _leading_follower(chuck_z_mm=100.0, centre_z_mm=0.0, disengage_z_mm=91.0),
+            {"cut_z_mm": 50.0, "end_diameter_mm": 8.0},
+            "clear of the chuck",
+        ),
+        (
+            _leading_follower(disengage_z_mm=100.0),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            "before centre_z_mm",
+        ),
+        (
+            _leading_follower(offset_mm=1.9, pad_width_mm=4.0),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            "pad band",
+        ),
+        # Unknown side, mixed engage_z_mm / disengage_z_mm, zero span.
+        (
+            _leading_follower(side="front"),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            r"side: expected trailing or leading",
+        ),
+        (
+            _leading_follower(engage_z_mm=40.0),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            r"unknown field\(s\): engage_z_mm",
+        ),
+        (
+            _follower(disengage_z_mm=20.0),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            r"unknown field\(s\): disengage_z_mm",
+        ),
+        (
+            _follower(side="trailing", disengage_z_mm=20.0),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            r"unknown field\(s\): disengage_z_mm",
+        ),
+        (
+            _follower(centre_z_mm=0.0),
+            {"cut_z_mm": 30.0, "end_diameter_mm": 8.0},
+            "centre_z_mm must differ from chuck_z_mm",
+        ),
+    ],
+)
+def test_facing_follower_validation_rejections(support, cut_changes, message):
+    cut = _facing_cut(
+        start_diameter_mm=16.0,
+        max_axial_doc_mm=0.25,
+        **cut_changes,
+    )
+    with pytest.raises(TurningError, match=message):
+        check_turning_deflection(
+            _mode_plan("facing", cut, support=support), load_config(None)
         )
 
 
