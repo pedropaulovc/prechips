@@ -49,6 +49,8 @@ _binding: ContextVar[tuple[CadData, dict]] = ContextVar("_binding")
 _family: ContextVar[dict | None] = ContextVar("_family", default=None)
 # The plan's fluid resolver while a layout runs, for ``{{fluid.*}}`` labels.
 _fluid: ContextVar[FluidToken | None] = ContextVar("_fluid", default=None)
+# The plan's shop data while a layout runs, for ``{{shop.*}}`` labels.
+_shop: ContextVar[dict | None] = ContextVar("_shop", default=None)
 # The supports the picture's setup or operation stands under its overhang
 # (its beam's ``supports``), while a layout runs: (kind, station mm along the
 # beam, what it rests on) each.
@@ -63,7 +65,7 @@ def declared_supports() -> tuple[tuple[str, float, str], ...]:
 
 
 def _bound(text: str) -> str:
-    """``text`` as printed: its ``cad``/``process``/``fluid`` tokens bound.
+    """``text`` as printed: its ``cad``/``process``/``fluid``/``shop`` tokens bound.
 
     ``view`` tokens are not available here: the view scalars exist only once
     the layout returns, so a callout label may not use them.
@@ -72,7 +74,9 @@ def _bound(text: str) -> str:
     if binding is None:
         raise CadError("diagram labels are measured only inside render_cad_svg")
     cad, parameters = binding
-    return bind_text(text, cad, parameters, parts=_family.get(), fluid=_fluid.get())
+    return bind_text(
+        text, cad, parameters, parts=_family.get(), fluid=_fluid.get(), shop=_shop.get()
+    )
 
 
 def _fmt(value: float | str) -> str:
@@ -722,13 +726,14 @@ def render_cad_svg(
     parts: dict | None = None,
     fluid: FluidToken | None = None,
     supports: tuple[tuple[str, float, str], ...] = (),
+    shop: dict | None = None,
 ) -> bytes:
-    """Return the SVG with CAD/process tokens bound and feature groups filled.
+    """Return the SVG with CAD/process/shop tokens bound and feature groups filled.
 
     ``parts`` is a family plan's part map, for an authored SVG's qualified
     ``{{cad.PART.KEY}}`` tokens; ``fluid`` resolves ``{{fluid.*}}`` tokens;
     ``supports`` are the beam's declared supports, for a layout that draws
-    them."""
+    them; ``shop`` resolves read-only ``{{shop.*}}`` tokens."""
     try:
         root = ElementTree.fromstring(content)
     except ElementTree.ParseError as error:
@@ -738,7 +743,13 @@ def render_cad_svg(
         if b"{{" not in content:
             return content
         return bind_text(
-            content.decode("utf-8"), cad, parameters, xml=True, parts=parts, fluid=fluid
+            content.decode("utf-8"),
+            cad,
+            parameters,
+            xml=True,
+            parts=parts,
+            fluid=fluid,
+            shop=shop,
         ).encode("utf-8")
     # The shaft and jig layouts build on this module's primitives, so import
     # them here.
@@ -773,11 +784,13 @@ def render_cad_svg(
     token = _binding.set((cad, parameters))
     family = _family.set(parts)
     fluids = _fluid.set(fluid)
+    shop_token = _shop.set(shop)
     held = _supports.set(supports)
     try:
         view, groups = layout(cad.values, parameters, root)
     finally:
         _supports.reset(held)
+        _shop.reset(shop_token)
         _fluid.reset(fluids)
         _family.reset(family)
         _binding.reset(token)
@@ -801,5 +814,6 @@ def render_cad_svg(
         xml=True,
         parts=parts,
         fluid=fluid,
+        shop=shop,
     )
     return ('<?xml version="1.0" encoding="UTF-8"?>\n' + bound).encode("utf-8")

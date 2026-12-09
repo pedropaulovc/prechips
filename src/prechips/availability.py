@@ -9,7 +9,8 @@ two sections is refused. With an inventory, no plan entry or shop record
 states a ``status`` of its own: one fact, one place.
 
 A setup uses each tool an operation names in ``tool`` (an indexable tool's
-holder and insert with it), each gauge its ``gauge_checks`` read, each plan
+holder and insert with it), each gauge its ``gauge_checks`` read, each shop
+bond its ``beam.bond.ref`` references, each plan
 tool its own or an operation's ``uses`` lists (an item the text names but no
 structured field does), each non-dry cutting fluid its operations' ``fluid``
 (else their settings') and its text and pictures name (text outside any setup
@@ -18,9 +19,10 @@ not on hand joins one row of the sheet's "This job" notes, by status, after the
 plan's own rows: "To buy" (to order), "Bought, not received" and "To make",
 the items grouped by the setups that use them (``Setups 2–5: ...``).
 
-The ``availability`` check refuses a used item the inventory does not record,
-a plan tool no setup uses, and a gauge not on hand that no plan tool names
-(the sheet would have no name to print for it).
+The ``availability`` check verifies referenced shop bond keys exist in
+``shop.bonds``, refuses a used item the inventory does not record,
+a plan tool no setup uses, and a gauge or bond not on hand without a printable
+name (the sheet would have no name to print for it).
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from prechips import shop as shop_records
 from prechips.checks import CheckError
 from prechips.shop import STATUSES
 
@@ -187,12 +190,23 @@ def _gauges(table: dict) -> list[str]:
     ]
 
 
+def _bonds(table: dict) -> list[str]:
+    beam = table.get("beam")
+    if not isinstance(beam, dict):
+        return []
+    bond = beam.get("bond")
+    if isinstance(bond, dict) and isinstance(bond.get("ref"), str):
+        return [bond["ref"]]
+    return []
+
+
 def derive(
     plan: dict,
     inventory: dict,
     tool_refs: dict[str, str],
     stock_keys: list[str],
     fluids: list[tuple[int, str, str]],
+    shop: dict | None = None,
 ) -> dict:
     """Bind every plan tool's and stock record's inventory status into the
     plan and return ``{"items": [...], "unused": [...], "rows": [[label,
@@ -221,16 +235,18 @@ def derive(
         entry = items.get((space, key))
         if entry is not None and (kind == "fluid") != (entry.kind == "fluid"):
             raise InventoryError(
-                f"{key!r} is the key of both a cutting fluid and a tool or gauge"
+                f"{key!r} is the key of both a cutting fluid and a tool, gauge or bond"
             )
+        if entry is not None and {kind, entry.kind} == {"gauge", "bond"}:
+            raise InventoryError(f"{key!r} is the key of both a gauge and a bond")
         if entry is None:
             entry = items[space, key] = Item(key, label, lookup(space, key), kind=kind)
         elif entry.label is None:
             entry.label = label
         elif label is not None and entry.label != label and plain is not None:
             entry.label = plain
-        if kind == "gauge":
-            # A gauge stays one whichever field or setup reached it first.
+        if kind in ("gauge", "bond"):
+            # A gauge or bond stays one whichever field or setup reached it first.
             entry.kind = kind
         return entry
 
@@ -270,6 +286,7 @@ def derive(
         # An indexable tool's own key is never an inventory item.
         if "insert" not in tools[tool_id]:
             by_ref.setdefault(ref, []).append(tool_id)
+    bonds_table = shop.get("bonds") if isinstance(shop, dict) else None
     setups = plan.get("setups", [])
     for number, setup in enumerate(setups, 1):
         for table in (setup, *setup.get("operations", [])):
@@ -282,6 +299,24 @@ def derive(
                     use_tool(tool_id, number, "gauge")
                 if gauge not in by_ref:
                     item("shop", gauge, None, "gauge").setups.add(number)
+            for bond_ref in _bonds(table):
+                record = (
+                    bonds_table.get(bond_ref) if isinstance(bonds_table, dict) else None
+                )
+                label = next(
+                    (
+                        text
+                        for field in ("name", "description")
+                        if isinstance(record, dict)
+                        and isinstance(text := record.get(field), str)
+                        and text.strip()
+                    ),
+                    None,
+                )
+                for tool_id in by_ref.get(bond_ref, []):
+                    use_tool(tool_id, number, "bond")
+                if bond_ref not in by_ref:
+                    item("shop", bond_ref, label, "bond").setups.add(number)
     for number, key, name in fluids:
         item("shop", key, name, "fluid").setups.add(number)
     if setups:
@@ -327,7 +362,28 @@ def derive(
     }
 
 
+def _check_bond_refs(plan: LoadedPlan) -> None:
+    """Verify every referenced ``beam.bond.ref`` names a valid shop bond record."""
+    operation_number = 0
+    for index, setup in enumerate(plan.data.get("setups", []), 1):
+        where = f"setup {index} ({setup.get('title', 'untitled')})"
+        tables = [(setup, where)]
+        for operation in setup.get("operations", []):
+            operation_number += 10
+            tables.append((operation, f"{where}, Op {operation_number}"))
+        for table, at in tables:
+            beam = table.get("beam")
+            if not isinstance(beam, dict):
+                continue
+            bond = beam.get("bond")
+            if isinstance(bond, dict) and "ref" in bond:
+                shop_records.record(
+                    plan.shop_data, "bonds", bond["ref"], f"{at}.beam.bond.ref"
+                )
+
+
 def check(plan: LoadedPlan) -> None:
+    _check_bond_refs(plan)
     derived = plan.data.get("availability")
     if derived is None:
         return
@@ -343,6 +399,12 @@ def check(plan: LoadedPlan) -> None:
                 f"{entry.kind} {entry.key!r} ({where}) has no status in the inventory"
             )
         if entry.label is None and entry.status != "on_hand":
+            if entry.kind == "bond":
+                raise CheckError(
+                    f"bond {entry.key!r} ({where}) is {entry.status.replace('_', ' ')}: "
+                    f"set name or description on shop.bonds.{entry.key} "
+                    "(or list it in [[tools]]) so the sheet can name it"
+                )
             raise CheckError(
                 f"gauge {entry.key!r} ({where}) is {entry.status.replace('_', ' ')}: "
                 "list it in [[tools]] (ref = the gauge, with a shop [tools.<gauge>] "

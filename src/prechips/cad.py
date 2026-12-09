@@ -1,5 +1,6 @@
 """Small, explicit bindings for supported part manifests."""
 
+import copy
 import math
 import re
 import tomllib
@@ -8,6 +9,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 from html import escape
 from pathlib import Path
+
+from prechips import shop as shop_records
+from prechips.checks import CheckError
 
 
 class CadError(ValueError):
@@ -44,9 +48,14 @@ class CadData:
 
 
 def _number(value: object, where: str) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value):
-        raise CadError(f"{where}: expected a finite number")
-    return float(value)
+    if type(value) in (int, float):
+        try:
+            number = float(value)
+        except OverflowError:
+            number = math.inf
+        if math.isfinite(number):
+            return number
+    raise CadError(f"{where}: expected a finite number")
 
 
 def _positive(value: object, where: str) -> float:
@@ -735,10 +744,14 @@ def _load_base_bar(path: Path, parameters: dict, part: str) -> CadData:
 
 
 # ``{{cad.KEY}}``, or ``{{cad.PART.KEY}}`` in a plan that binds several parts;
-# ``{{fluid.OPERATION}}`` or ``{{fluid.GROUP.OPERATION}}`` names a cutting fluid.
+# ``{{fluid.OPERATION}}`` or ``{{fluid.GROUP.OPERATION}}`` names a cutting fluid;
+# ``{{shop.SECTION.KEY[.FIELD...]}}`` reads a shop record field (or ``limits.KEY``).
+_SHOP_SEG = r"[A-Za-z0-9_][A-Za-z0-9_-]*"
 _TOKEN = re.compile(
-    r"\{\{(cad|process|view|fluid)\.(?:([a-z][a-z0-9_]*)\.)?([A-Za-z_][A-Za-z_0-9]*)"
-    r"(?::([^{}]+))?\}\}"
+    r"\{\{(?:"
+    r"(?P<ns>cad|process|view|fluid)\.(?:(?P<part>[a-z][a-z0-9_]*)\.)?(?P<key>[A-Za-z_][A-Za-z_0-9]*)"
+    r"|(?P<shop_ns>shop)\.(?P<shop_path>[a-z][a-z0-9_]*(?:\." + _SHOP_SEG + r")+)"
+    r")(?::(?P<spec>[^{}]+))?\}\}"
 )
 _FORMAT = re.compile(r"(?:[+ -])?(?:[1-9][0-9]?)?(?:\.[0-9])?[fge%]|d")
 # Shop shorthand: fixed places without the leading zero, as in ".4" or ".04".
@@ -832,14 +845,50 @@ FluidToken = Callable[[str], str]
 
 def _fluid_ref(match: re.Match) -> str:
     """A ``{{fluid.*}}`` token's reference; a format is refused."""
-    if match[4] is not None:
+    if match["spec"] is not None:
         raise CadError(f"{match[0]}: a fluid token takes no format")
-    return f"{match[2]}.{match[3]}" if match[2] else match[3]
+    return f"{match['part']}.{match['key']}" if match["part"] else match["key"]
 
 
 def fluid_refs(text: str) -> list[str]:
     """The references of the ``{{fluid.*}}`` tokens in ``text``."""
-    return [_fluid_ref(match) for match in _TOKEN.finditer(text) if match[1] == "fluid"]
+    return [
+        _fluid_ref(match) for match in _TOKEN.finditer(text) if match["ns"] == "fluid"
+    ]
+
+
+def _is_mm_binding(match: re.Match) -> bool:
+    """True when the binding names a millimetre value eligible for the ``in`` prefix."""
+    if match["shop_ns"] is None:
+        return match["key"].endswith("_mm")
+    segments = match["shop_path"].split(".")
+    leaf = segments[-1]
+    return leaf.endswith("_mm") or (
+        len(segments) >= 2 and segments[-2].endswith("_mm") and leaf in {"x", "y", "z"}
+    )
+
+
+def _lookup_shop(shop_path: str, shop: dict | None) -> object:
+    if shop is None:
+        raise CadError(f"shop.{shop_path}: requires plan.shop")
+    segments = shop_path.split(".")
+    section = segments[0]
+    if section in shop_records.RECORD_SECTIONS:
+        try:
+            shop_records.record(shop, section, segments[1], f"shop.{shop_path}")
+        except CheckError as error:
+            raise CadError(str(error)) from error
+    elif section == "limits":
+        try:
+            shop_records.limit(shop, segments[1])
+        except CheckError as error:
+            raise CadError(str(error)) from error
+    current: object = shop
+    for segment in segments:
+        if not isinstance(current, dict) or segment not in current:
+            raise CadError(f"unknown binding shop.{shop_path}")
+        current = current[segment]
+    return copy.deepcopy(current) if isinstance(current, (list, dict)) else current
 
 
 def _lookup(
@@ -849,8 +898,11 @@ def _lookup(
     extra: dict | None,
     parts: dict | None = None,
     fluid: FluidToken | None = None,
+    shop: dict | None = None,
 ) -> object:
-    namespace, part, key, _ = match.groups()
+    if match["shop_ns"] is not None:
+        return _lookup_shop(match["shop_path"], shop)
+    namespace, part, key = match["ns"], match["part"], match["key"]
     if namespace == "fluid":
         ref = _fluid_ref(match)
         if fluid is None:
@@ -882,23 +934,25 @@ def bind_text(
     xml: bool = False,
     parts: dict | None = None,
     fluid: FluidToken | None = None,
+    shop: dict | None = None,
 ) -> str:
     """Substitute bounded named scalar tokens, without evaluating expressions.
 
     ``parts`` maps a family plan's part ids to their ``(CadData, parameters)``
     for ``{{cad.PART.KEY}}`` and ``{{process.PART.KEY}}``; ``fluid`` resolves
-    ``{{fluid.*}}`` tokens."""
+    ``{{fluid.*}}`` tokens; ``shop`` resolves read-only ``{{shop.*}}`` tokens."""
 
     def replace(match: re.Match) -> str:
-        value = _lookup(match, cad, parameters, extra, parts, fluid)
-        spec = match[4]
+        value = _lookup(match, cad, parameters, extra, parts, fluid, shop)
+        spec = match["spec"]
         if type(value) in (int, float):
             _number(value, match[0])
             # ``in`` prefix: a millimetre value printed in inches, so one
             # authored mm number feeds both analysis data and the sheet text.
-            # Only ``*_mm`` keys qualify; anything else would print wrongly.
+            # Only ``*_mm`` keys (or axes under a ``*_mm`` shop table) qualify;
+            # anything else would print wrongly.
             if spec and spec.startswith("in"):
-                if not match[3].endswith("_mm"):
+                if not _is_mm_binding(match):
                     raise CadError(f"{match[0]}: the in prefix needs a *_mm key")
                 value, spec = value / 25.4, spec[2:] or None
             # e prints magnitudes, so it takes the value as computed. Every
@@ -956,30 +1010,43 @@ def bind_data(
     scalar_mode: str = "text",
     parts: dict | None = None,
     fluid: FluidToken | None = None,
+    shop: dict | None = None,
 ) -> object:
     """Bind recursively; native mode preserves exact whole-field numeric tokens."""
     if scalar_mode not in {"text", "native"}:
         raise ValueError(f"unsupported binding scalar mode {scalar_mode!r}")
     if isinstance(value, str):
         token = _TOKEN.fullmatch(value)
-        if token and token[4] is None and token[1] != "fluid":
-            result = _lookup(token, cad, parameters, None, parts)
+        if token and token["spec"] is None and token["ns"] != "fluid":
+            result = _lookup(token, cad, parameters, None, parts, shop=shop)
             if isinstance(result, list) or (
                 scalar_mode == "native" and type(result) in (int, float)
             ):
                 return result
-        return bind_text(value, cad, parameters, parts=parts, fluid=fluid)
+        return bind_text(value, cad, parameters, parts=parts, fluid=fluid, shop=shop)
     if isinstance(value, list):
         return [
             bind_data(
-                item, cad, parameters, scalar_mode=scalar_mode, parts=parts, fluid=fluid
+                item,
+                cad,
+                parameters,
+                scalar_mode=scalar_mode,
+                parts=parts,
+                fluid=fluid,
+                shop=shop,
             )
             for item in value
         ]
     if isinstance(value, dict):
         return {
             key: bind_data(
-                item, cad, parameters, scalar_mode=scalar_mode, parts=parts, fluid=fluid
+                item,
+                cad,
+                parameters,
+                scalar_mode=scalar_mode,
+                parts=parts,
+                fluid=fluid,
+                shop=shop,
             )
             for key, item in value.items()
         }

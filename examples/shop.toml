@@ -95,6 +95,17 @@ resolution_mm = 0.005
 range_mm = [0.0, 584.2]
 resolution_mm = 0.005
 
+# Demo shop bond record: 3M VHB 5906 (.006 in), 3M "VHB Tapes Technical Data"
+# (November 2015), 72 h dwell 100 lb/in2 = 0.69 MPa in shear and tension,
+# derated to 0.25 (0.5 for 20-minute dwell × 0.5 authored for cutting oil).
+[bonds.demo-vhb-5906]
+name = "3M VHB 5906 tape (.006 in)"
+description = "3M VHB 5906 double-sided tape, .006 in, 20-minute dwell"
+shear_mpa = 0.69
+tensile_mpa = 0.69
+derating = 0.25
+thickness_mm = 0.15
+
 [limits]
 stickout_ld_max = 4.0
 tool_change_clearance_mm = 25.0

@@ -719,3 +719,173 @@ def test_the_standing_page_checks_the_sheet_notes(tmp_path, notes, message):
     )
     with pytest.raises(PlanError, match=message):
         load_standing(shop)
+
+
+def test_bond_records_validate_strengths_basis_and_thickness():
+    data = {
+        "bonds": {
+            "blue-tape-ca": {
+                "name": "Blue tape + CA",
+                "description": "Painter's tape on both faces with CA glue between",
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+                "thickness_mm": 0.28,
+                "thickness_min_mm": 0.23,
+                "thickness_max_mm": 0.33,
+                "status": "on_hand",
+            },
+            "minimal-accepted": {
+                "shear_mpa": 0.5,
+                "tensile_mpa": 0.4,
+                "accepted_by": "shop lead",
+            },
+            "vhb-derated": {
+                "shear_mpa": 0.69,
+                "tensile_mpa": 0.69,
+                "derating": 0.25,
+                "thickness_mm": 0.15,
+            },
+            "zero-film": {
+                "shear_mpa": 1.0,
+                "tensile_mpa": 1.0,
+                "derating": 1.0,
+                "thickness_mm": 0,
+            },
+            "missing-shear": {"tensile_mpa": 0.6, "accepted_by": "the shop"},
+            "missing-tensile": {"shear_mpa": 0.6, "accepted_by": "the shop"},
+            "zero-shear": {
+                "shear_mpa": 0,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+            },
+            "neg-tensile": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": -0.1,
+                "accepted_by": "the shop",
+            },
+            "bool-shear": {
+                "shear_mpa": True,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+            },
+            "huge-shear": {
+                "shear_mpa": 10**400,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+            },
+            "no-basis": {"shear_mpa": 0.6, "tensile_mpa": 0.6},
+            "both-bases": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+                "derating": 0.25,
+            },
+            "blank-accepted": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "accepted_by": "   ",
+            },
+            "zero-derating": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "derating": 0,
+            },
+            "over-derating": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "derating": 1.5,
+            },
+            "neg-thickness": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+                "thickness_mm": -0.01,
+            },
+            "reversed-band": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+                "thickness_min_mm": 0.35,
+                "thickness_max_mm": 0.30,
+            },
+            "nom-below-min": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+                "thickness_min_mm": 0.30,
+                "thickness_mm": 0.28,
+            },
+            "nom-above-max": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+                "thickness_mm": 0.35,
+                "thickness_max_mm": 0.33,
+            },
+            "bad-status": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+                "status": "lost",
+            },
+            "extra-field": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+                "cure_min": 20,
+            },
+            "not-a-table": "invalid",
+        }
+    }
+    accepted = record(data, "bonds", "blue-tape-ca", "setup 1")
+    assert fact(accepted, "shear_mpa") == 0.6
+    assert fact(accepted, "tensile_mpa") == 0.6
+    assert fact(accepted, "accepted_by") == "the shop"
+    assert fact(accepted, "thickness_mm") == 0.28
+    assert fact(accepted, "thickness_min_mm") == 0.23
+    assert fact(accepted, "thickness_max_mm") == 0.33
+    assert record(data, "bonds", "minimal-accepted", "setup 1")["shear_mpa"] == 0.5
+    derated = record(data, "bonds", "vhb-derated", "setup 1")
+    assert derated["derating"] == 0.25 and derated["thickness_mm"] == 0.15
+    assert record(data, "bonds", "zero-film", "setup 1")["thickness_mm"] == 0.0
+    for key, message in (
+        ("missing-shear", "shop.bonds.missing-shear: missing shear_mpa"),
+        ("missing-tensile", "shop.bonds.missing-tensile: missing tensile_mpa"),
+        ("zero-shear", "shop.bonds.zero-shear.shear_mpa: expected a positive number"),
+        (
+            "neg-tensile",
+            "shop.bonds.neg-tensile.tensile_mpa: expected a positive number",
+        ),
+        ("bool-shear", "shop.bonds.bool-shear.shear_mpa: expected a positive number"),
+        ("huge-shear", "shop.bonds.huge-shear.shear_mpa: expected a positive number"),
+        ("no-basis", "declare derating (data-sheet strengths) or accepted_by"),
+        ("both-bases", "declare derating (data-sheet strengths) or accepted_by"),
+        (
+            "blank-accepted",
+            "shop.bonds.blank-accepted.accepted_by: expected nonempty text",
+        ),
+        (
+            "zero-derating",
+            "shop.bonds.zero-derating.derating: expected a fraction above 0, at most 1",
+        ),
+        (
+            "over-derating",
+            "shop.bonds.over-derating.derating: expected a fraction above 0, at most 1",
+        ),
+        (
+            "neg-thickness",
+            "shop.bonds.neg-thickness.thickness_mm: expected a nonnegative number",
+        ),
+        ("reversed-band", "thickness_min_mm (0.35) exceeds thickness_max_mm (0.3)"),
+        ("nom-below-min", "thickness_min_mm (0.3) exceeds thickness_mm (0.28)"),
+        ("nom-above-max", "thickness_mm (0.35) exceeds thickness_max_mm (0.33)"),
+        ("bad-status", "shop.bonds.bad-status.status: expected"),
+        ("extra-field", "shop.bonds.extra-field: unknown field(s): cure_min"),
+        ("not-a-table", "shop.bonds.not-a-table: expected a table"),
+        ("absent", "setup 1: unknown shop bonds reference 'absent'"),
+    ):
+        with pytest.raises(CheckError, match=re.escape(message)):
+            record(data, "bonds", key, "setup 1")
+    with pytest.raises(CheckError, match="shop.bonds: expected a table"):
+        record({"bonds": "invalid"}, "bonds", "x", "setup 1")
