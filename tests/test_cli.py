@@ -1238,3 +1238,46 @@ def test_leading_follower_cli_native_binding_and_schema_rejections(
         assert res.returncode == 2
         assert expected in res.stderr
         assert not bad_out.exists()
+
+
+def test_facing_follower_cli_operation_override_binds_native_precision(
+    tmp_path, run_turning_cli
+):
+    from prechips.traveler import load_plan
+
+    profile, config = turning_profile(tmp_path)
+    config.write_text("[facing]\nfinish_mm = 0.025\n", encoding="utf-8")
+    shoulder_z = 106.681234567
+    base = TURNING_PLAN.split("\n[[setups.operations.turning_cuts]]")[0]
+    text = (
+        base.replace(
+            "[[tools]]",
+            f"[parameters]\nshoulder_z = {shoulder_z!r}\n\n[[tools]]",
+            1,
+        )
+        .replace(
+            'turning_support = { kind = "chuck_only", chuck_z_mm = 0.0 }',
+            'turning_support = { kind = "tailstock", chuck_z_mm = 0.0, centre_z_mm = 245.0 }',
+        )
+        .replace(
+            'cut_kind = "longitudinal_turning"',
+            'cut_kind = "facing"\n'
+            'turning_support = { kind = "follower", side = "leading", '
+            "chuck_z_mm = 0.0, centre_z_mm = 245.0, "
+            'disengage_z_mm = "{{process.shoulder_z}}", '
+            "offset_mm = 8.0, pad_width_mm = 4.0 }",
+        )
+        + '\n[[setups.operations.turning_cuts]]\nname = "Shoulder"\nphase = "finish"\n'
+        'cut_z_mm = "{{process.shoulder_z}}"\nstart_diameter_mm = 12.7\n'
+        "end_diameter_mm = 7.9375\nmax_axial_doc_mm = 0.127\nfeed_mm_rev = 0.0508\n"
+    )
+    result, out = run_turning_cli(tmp_path, text, "--profile", str(profile))
+    assert result.returncode == 0, result.stderr
+    assert out.exists()
+    loaded = load_plan(tmp_path / "plan.toml")
+    op_support = loaded.data["setups"][0]["operations"][0]["turning_support"]
+    assert op_support["disengage_z_mm"] == shoulder_z
+    assert (
+        loaded.data["setups"][0]["operations"][0]["turning_cuts"][0]["cut_z_mm"]
+        == shoulder_z
+    )

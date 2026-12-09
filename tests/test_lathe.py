@@ -1157,6 +1157,18 @@ def test_operation_turning_support_withdraw_allowed_but_unearned_tailstock_refus
                         },
                     },
                     {
+                        "cut_kind": "facing",
+                        "turning_support": {
+                            "kind": "follower",
+                            "side": "leading",
+                            "chuck_z_mm": 0,
+                            "centre_z_mm": 100,
+                            "disengage_z_mm": 20,
+                            "offset_mm": 8,
+                            "pad_width_mm": 4,
+                        },
+                    },
+                    {
                         "cut_kind": "boring",
                         "turning_support": {"kind": "chuck_only", "chuck_z_mm": 0},
                     },
@@ -1213,23 +1225,24 @@ def test_operation_turning_support_withdraw_allowed_but_unearned_tailstock_refus
             )
     # An unsupported setup refuses an operation claiming tailstock or follower support.
     for kind in ("tailstock", "follower"):
-        with pytest.raises(
-            CheckError,
-            match=f"Op 10: lathe_hold.support none contradicts operation turning_support.kind {kind}",
-        ):
-            check(
-                _plan(
-                    {
-                        "lathe_hold": _hold(support="none"),
-                        "operations": [
-                            {
-                                "cut_kind": "grooving",
-                                "turning_support": {"kind": kind, "chuck_z_mm": 0},
-                            }
-                        ],
-                    }
+        for cut_kind in ("grooving", "facing"):
+            with pytest.raises(
+                CheckError,
+                match=f"Op 10: lathe_hold.support none contradicts operation turning_support.kind {kind}",
+            ):
+                check(
+                    _plan(
+                        {
+                            "lathe_hold": _hold(support="none"),
+                            "operations": [
+                                {
+                                    "cut_kind": cut_kind,
+                                    "turning_support": {"kind": kind, "chuck_z_mm": 0},
+                                }
+                            ],
+                        }
+                    )
                 )
-            )
 
 
 def test_step_turned_hold_uses_operation_turning_support():
