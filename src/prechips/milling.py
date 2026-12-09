@@ -13,7 +13,10 @@ strengths instead: data-sheet strengths derated by the plan, or strengths the
 shop accepts and names who accepted them. A plate gripped in a vise hangs past
 the jaws as a cantilever of its own, in series with the part on it, and the
 supports a setup stands under an overhang (jacks, jack screws, stands) push
-up at their stations. Coefficients, authored force ratios and limits
+up at their stations. When a cut's tool declares ``flute_length_mm``, every
+milling cut's ``axial_doc_mm`` must fit within it, and any cut may also
+declare its total cut ``depth_mm`` to check reach against ``flute_length_mm``.
+Coefficients, authored force ratios and limits
 live in turning.toml beside the turning data. The spindle is vertical (machine
 Z). This is a stiffness screen at the cut, not predicted dimensional error,
 chatter, clamp slip or machine compliance.
@@ -26,7 +29,7 @@ from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from prechips import materials, shop, vise
-from prechips.checks import CheckError
+from prechips.checks import FLUTE_REACH_SLACK, CheckError, flute_reach, positive_mm
 from prechips.turning import (
     INCH_MM,
     LBF_N,
@@ -98,6 +101,7 @@ _CUT_KEYS = {
     "flutes",
     "axial_doc_mm",
     "radial_woc_mm",
+    "depth_mm",
     "feed_per_tooth_mm",
     "rpm",
     "feed_mm_min",
@@ -1360,6 +1364,47 @@ def _bonded_cut(
             )
 
 
+def _flute_reach(cut: dict, kind: str, tool: dict | None, where: str) -> None:
+    """Refuse a cut deeper than the tool's declared ``flute_length_mm``.
+
+    Every milling cut (``side``, ``end``, ``face``, ``slot``) must fit its
+    single-pass ``axial_doc_mm`` inside ``flute_length_mm`` when the operation
+    tool declares one. Any cut may also declare its total cut ``depth_mm`` (for
+    multi-level walls/slots or ``plunge``/``drill`` cuts); when declared, it
+    requires ``flute_length_mm`` on the tool, must be at least ``axial_doc_mm``
+    on milling cuts, and must fit inside ``flute_length_mm``.
+    """
+    doc = None
+    if kind in _MILLING:
+        if "axial_doc_mm" not in cut:
+            raise CheckError(f"{where}: missing axial_doc_mm")
+        doc = _positive(cut["axial_doc_mm"], f"{where}.axial_doc_mm")
+    depth = None
+    if "depth_mm" in cut:
+        depth = positive_mm(cut["depth_mm"], f"{where}.depth_mm")
+        if doc is not None and doc > depth * (1 + FLUTE_REACH_SLACK):
+            raise CheckError(
+                f"{where}.depth_mm: {depth:.6g} mm is less than "
+                f"axial_doc_mm {doc:.6g} mm"
+            )
+    flutes = (
+        float(tool["flute_length_mm"])
+        if tool is not None and "flute_length_mm" in tool
+        else None
+    )
+    if doc is not None and flutes is not None:
+        flute_reach(doc, flutes, tool["id"], where, "axial cut")
+    if depth is None:
+        return
+    if tool is None:
+        raise CheckError(f"{where}.depth_mm: requires a tool declaring flute_length_mm")
+    if flutes is None:
+        raise CheckError(
+            f"{where}.depth_mm: tool {tool['id']!r} flute_length_mm is not declared"
+        )
+    flute_reach(depth, flutes, tool["id"], where)
+
+
 def _check_cut(
     cut: dict, beam: dict, operation: dict, context: dict, position: tuple, where: str
 ) -> None:
@@ -1380,10 +1425,12 @@ def _check_cut(
             f"{where}.material: {name!r} must select a configured material"
         )
     bonded = "bond" in beam
-    tool = context["tools"].get(operation.get("tool"))
+    tool_id = operation.get("tool")
+    tool = context["tools"].get(tool_id) if tool_id is not None else None
     if bonded:
         stations = _stations(cut, beam, where)
         cutter = _cutter(cut, kind, operation, where)
+        _flute_reach(cut, kind, tool, where)
         # A bonded part bends nothing of its own, but rides on a plate that
         # may hang past the vise jaws.
         jaws = beam["plate"]["jaws"] if "plate" in beam else None
@@ -1411,6 +1458,7 @@ def _check_cut(
         stations = _stations(cut, beam, where)
         limits = _limits(cut, phase, axes, config, position, where)
         cutter = _cutter(cut, kind, operation, where)
+        _flute_reach(cut, kind, tool, where)
         if not axes:
             # Thrust along an upright beam compresses it; no force is needed.
             return
@@ -1484,7 +1532,7 @@ def _maker_chip_load(tool: dict | None, material: str) -> float | None:
 
 def _tools(plan: LoadedPlan, config: dict) -> dict[str, dict]:
     """Plan tools by id, with any stated helix, axial ratio, axial force
-    direction or maker's chip load validated."""
+    direction, flute length or maker's chip load validated."""
     tools = {}
     for tool in plan.data.get("tools", []):
         where = f"tool {tool.get('id')!r}"
@@ -1505,6 +1553,8 @@ def _tools(plan: LoadedPlan, config: dict) -> dict[str, dict]:
             and _positive(tool["helix_deg"], f"{where}.helix_deg") >= 90
         ):
             raise CheckError(f"{where}.helix_deg: expected an angle below 90°")
+        if "flute_length_mm" in tool:
+            positive_mm(tool["flute_length_mm"], f"{where}.flute_length_mm")
         loads = tool.get("maker_chip_load_mm_per_tooth")
         source = tool.get("maker_chip_load_source")
         if (loads is None) != (source is None):

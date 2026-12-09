@@ -127,9 +127,9 @@ Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `
 | `gauge_capability` | Declared inspection instruments cover each measured feature's linear or angular band, relative/mate-offset width, one-sided bound (`min`/`max`), discrete leaf/pin sizes, or fixed GO/NO-GO attribute check. |
 | `lathe_holding` | Chuck grip range, unsupported stick-out (L/D), and step-turning load sections. |
 | `vise_holding` | Vise opening, parallel clearance (flat or hex-corner seating), grip depth and fraction, centring or balance, and jaw-face rules for parts, plates, or fixtures. |
-| `milling_deflection` | Static beam bending (cantilever, pinned span, solid seat, fixture-plate clamp/tab/bond holds; a vise-gripped plate's overhang past the jaws, propped by declared `supports`), drill thrust, and maker chip-load limits. |
+| `milling_deflection` | Static beam bending (cantilever, pinned span, solid seat, fixture-plate clamp/tab/bond holds; a vise-gripped plate's overhang past the jaws, propped by declared `supports`), drill thrust, maker chip-load limits, and tool flute-length reach (`axial_doc_mm` and optional `depth_mm`). |
 | `machine_capacity` | Axis travel, lathe swing, spindle-to-table height, and tool-change clearance. |
-| `drill_pecking` | Twist-drill L/D peck regime (none, chip-break, full retract) and maximum peck step. |
+| `drill_pecking` | Twist-drill L/D peck regime (none, chip-break, full retract), maximum peck step, and tool flute-length reach. |
 | `turning_inserts` | Lathe insert matches its holder's ISO seat list and the operation's `turning_material` (its own, else its setup's, else the plan's). |
 | `availability` | Used tools, holders, inserts, gauges, cutting fluids, and stock are recorded in the shop inventory; unused plan tools are refused. |
 

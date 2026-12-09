@@ -5,16 +5,17 @@ twist-drilled hole (mill, drill press or lathe tailstock alike), or ``"none"``
 (spots, countersinks, reamers, end mills, taps, saws, turning tools). A
 twist-drilled hole declares ``hole_depth_mm`` and ``peck``: ``"none"`` or a peck
 table; ``peck_reason`` justifies pecking a hole shallow enough to need none.
-The drill diameter is the operation tool's ``diameter_mm``. Bands and the step
-limit live in the ``[pecking]`` section of turning.toml: rules of thumb, not
-standards, with no material shift (no cited source gives one).
+The drill diameter is the operation tool's ``diameter_mm``; when the tool also
+declares ``flute_length_mm``, ``hole_depth_mm`` must fit within it. Bands and
+the step limit live in the ``[pecking]`` section of turning.toml: rules of
+thumb, not standards, with no material shift (no cited source gives one).
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from prechips.checks import CheckError, positive_mm
+from prechips.checks import CheckError, flute_reach, positive_mm
 
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
@@ -86,10 +87,15 @@ def _check_hole(operation: dict, tools: dict, bands: dict, where: str) -> None:
     if "hole_depth_mm" not in operation:
         raise CheckError(f"{where}: missing hole_depth_mm")
     depth = positive_mm(operation["hole_depth_mm"], f"{where}.hole_depth_mm")
-    tool = tools[operation["tool"]]
-    if "diameter_mm" not in tool:
+    tool = tools.get(operation["tool"])
+    if tool is None or "diameter_mm" not in tool:
         raise CheckError(f"{where}: the operation tool must declare diameter_mm")
     diameter = positive_mm(tool["diameter_mm"], f"tool {tool['id']!r} diameter_mm")
+    if "flute_length_mm" in tool:
+        flutes = positive_mm(
+            tool["flute_length_mm"], f"tool {tool['id']!r} flute_length_mm"
+        )
+        flute_reach(depth, flutes, tool["id"], where, "hole")
     ld = depth / diameter
     hole = f"{where}: hole {depth:g} mm deep, Ø{diameter:g} mm"
     try:
@@ -127,7 +133,7 @@ def _check_hole(operation: dict, tools: dict, bands: dict, where: str) -> None:
 def check(plan: LoadedPlan, config: dict) -> None:
     """Refuse missing, too-light or over-long pecking; emit nothing on a pass."""
     bands = _bands(config)
-    tools = {tool["id"]: tool for tool in plan.data["tools"]}
+    tools = {tool["id"]: tool for tool in plan.data.get("tools", [])}
     number = 0
     for index, setup in enumerate(plan.data["setups"], 1):
         where = f"setup {index} ({setup.get('title', 'untitled')})"

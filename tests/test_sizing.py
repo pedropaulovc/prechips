@@ -141,3 +141,26 @@ def test_cli_base_bar_refuses_wrong_drill(tmp_path, capsys, old, new, message):
     assert _base_bar(tmp_path, old, new) == 2
     assert message in capsys.readouterr().err
     assert not (tmp_path / "out.html").exists()
+
+
+def test_band_depth_checks_tool_flute_length():
+    def with_flutes(depth_mm, flute_length_mm=None):
+        loaded = _plan(
+            {"kind": "band", "band_mm": [4.9784, 5.08], "depth_mm": depth_mm},
+            drill=5.0,
+        )
+        if flute_length_mm is not None:
+            loaded.data["tools"][0]["flute_length_mm"] = flute_length_mm
+        return loaded
+
+    check(with_flutes(10.0, 12.7))
+    check(with_flutes(12.7, 12.7))
+    check(with_flutes(0.1 * 25.4 + 0.2 * 25.4, 7.62))
+    with pytest.raises(
+        CheckError, match="tool 'drill' flutes 12.7 mm are shorter than the 15 mm cut"
+    ):
+        check(with_flutes(15.0, 12.7))
+    with pytest.raises(
+        CheckError, match="tool 'drill' flute_length_mm is not declared"
+    ):
+        check(with_flutes(10.0, None))

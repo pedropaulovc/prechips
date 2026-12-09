@@ -21,6 +21,27 @@ def positive_mm(value: object, where: str) -> float:
     raise CheckError(f"{where}: expected a positive number in mm")
 
 
+# Relative slack on flute-reach limits: exact inch-to-mm arithmetic
+# (e.g. 0.1 * 25.4 + 0.2 * 25.4 vs 0.3 * 25.4) can overshoot by one ULP.
+FLUTE_REACH_SLACK = 1e-9
+
+
+def flute_reach(
+    depth_mm: float,
+    flute_length_mm: float,
+    tool_id: object,
+    where: str,
+    what: str = "cut",
+) -> None:
+    """Refuse when ``depth_mm`` exceeds ``flute_length_mm``."""
+    if depth_mm <= flute_length_mm * (1 + FLUTE_REACH_SLACK):
+        return
+    raise CheckError(
+        f"{where}: tool {tool_id!r} flutes {flute_length_mm:.6g} mm are shorter than "
+        f"the {depth_mm:.6g} mm {what}"
+    )
+
+
 @dataclass(frozen=True)
 class Check:
     """One enforcement key; ``module`` exposes ``check(plan: LoadedPlan) -> None``.
