@@ -673,6 +673,23 @@ def check(plan: LoadedPlan) -> None:
                 f"{at}: lathe_hold.support {held['support']} contradicts "
                 f"turning_support.kind {turning['kind']}"
             )
+        for offset, operation in enumerate(setup.get("operations", [])):
+            op_turning = operation.get("turning_support")
+            op_implied = (
+                _TURNING_SUPPORT.get(op_turning.get("kind"))
+                if isinstance(op_turning, dict)
+                else None
+            )
+            if (
+                op_implied is not None
+                and op_implied != "none"
+                and op_implied != held["support"]
+            ):
+                op_at = f"{at}, Op {first + 10 * (offset + 1)}"
+                raise CheckError(
+                    f"{op_at}: lathe_hold.support {held['support']} contradicts "
+                    f"operation turning_support.kind {op_turning['kind']}"
+                )
         if held["support"] != "none":
             continue
         ratio = shop.limit(plan.shop_data, "stickout_ld_max")

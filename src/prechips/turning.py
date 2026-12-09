@@ -1,13 +1,15 @@
-"""Static workpiece bending screen for explicitly declared longitudinal cuts.
+"""Static workpiece and tool deflection screens for declared lathe cuts.
 
-The compared quantity is radial displacement at the moving tool; the diameter
-error it leaves is about twice that. The tangential component is reported but
-moves the work along the cutting direction, a second-order diameter effect. All
-empirical coefficients and authored numerical assumptions live in turning.toml.
-Ideal supports and a solid uniform minimum section omit machine compliance,
-dynamics, heat and axial-force effects; this is not certification. An
-operation's ``turning_step`` replaces the uniform section with a stepped
-cantilever for diameters turned in steps toward the chuck.
+Covers longitudinal turning (uniform minimum section and stepped cantilevers),
+parting and grooving (chuck overhang, blade reach/slenderness, optional blade
+bending/buckling, and workpiece bending), internal boring (boring-bar L/D,
+bore clearance, bar reach, bar bending, and optional annular workpiece bending
+in series), facing (end/shoulder overhang and transverse bending), and external
+single-point 60-degree threading (pass-depth fraction and radial bending).
+
+All empirical coefficients and authored numerical assumptions live in
+turning.toml. Ideal supports omit machine compliance, dynamics, heat and
+axial-force effects; this is a static screening tool, not certification.
 """
 
 from __future__ import annotations
@@ -27,12 +29,148 @@ DEFAULT_CONFIG = Path(__file__).with_name("turning.toml")
 INCH_MM = 25.4
 LBF_N = 4.4482216152605
 _DISABLE = "Explicit opt-out: --disable-check turning_deflection."
+# Relative slack on ratio/clearance boundaries for inch-to-mm conversions.
+_EDGE = 1e-9
 _MATERIAL_KEYS = {"unit_power_hp_min_per_in3", "elastic_modulus_gpa"}
 # Only drilling and plunging read a material's handbook thrust factor.
 _OPTIONAL_MATERIAL_KEYS = {"drill_kd"}
+CUT_KINDS = frozenset(
+    {
+        "longitudinal_turning",
+        "parting",
+        "grooving",
+        "boring",
+        "facing",
+        "threading",
+        "other",
+    }
+)
+TOOL_MATERIALS = frozenset({"steel", "carbide"})
+_PHASES = frozenset({"rough", "finish"})
+CUT_NUMERIC_FIELDS: dict[str, frozenset[str]] = {
+    "longitudinal_turning": frozenset(
+        {
+            "start_z_mm",
+            "end_z_mm",
+            "start_diameter_mm",
+            "end_diameter_mm",
+            "max_radial_doc_mm",
+            "feed_mm_rev",
+            "minimum_diameter_mm",
+            "max_deflection_mm",
+            "kept_start_z_mm",
+            "kept_end_z_mm",
+        }
+    ),
+    "parting": frozenset(
+        {
+            "cut_z_mm",
+            "start_diameter_mm",
+            "end_diameter_mm",
+            "minimum_diameter_mm",
+            "feed_mm_rev",
+            "blade_width_mm",
+            "blade_stickout_mm",
+            "blade_height_mm",
+            "max_deflection_mm",
+        }
+    ),
+    "grooving": frozenset(
+        {
+            "cut_z_mm",
+            "start_diameter_mm",
+            "end_diameter_mm",
+            "minimum_diameter_mm",
+            "feed_mm_rev",
+            "blade_width_mm",
+            "blade_stickout_mm",
+            "blade_height_mm",
+            "max_deflection_mm",
+        }
+    ),
+    "boring": frozenset(
+        {
+            "start_diameter_mm",
+            "end_diameter_mm",
+            "bore_depth_mm",
+            "bar_diameter_mm",
+            "bar_stickout_mm",
+            "max_radial_doc_mm",
+            "feed_mm_rev",
+            "workpiece_od_mm",
+            "cut_z_mm",
+            "max_deflection_mm",
+        }
+    ),
+    "facing": frozenset(
+        {
+            "cut_z_mm",
+            "start_diameter_mm",
+            "end_diameter_mm",
+            "minimum_diameter_mm",
+            "max_axial_doc_mm",
+            "feed_mm_rev",
+            "max_deflection_mm",
+        }
+    ),
+    "threading": frozenset(
+        {
+            "start_z_mm",
+            "end_z_mm",
+            "kept_start_z_mm",
+            "kept_end_z_mm",
+            "major_diameter_mm",
+            "pitch_mm",
+            "max_pass_depth_mm",
+            "minimum_diameter_mm",
+            "max_deflection_mm",
+        }
+    ),
+}
+CUT_ENUM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
+    "longitudinal_turning": {"phase": _PHASES},
+    "parting": {"phase": _PHASES, "blade_material": TOOL_MATERIALS},
+    "grooving": {"phase": _PHASES, "blade_material": TOOL_MATERIALS},
+    "boring": {"phase": _PHASES, "bar_material": TOOL_MATERIALS},
+    "facing": {"phase": _PHASES},
+    "threading": {"phase": _PHASES},
+}
 _SECTIONS = {
     "limits": {"rough_mm", "finish_mm"},
     "force": {"radial_ratio", "rough_wear", "finish_wear", "feed_factors"},
+    "parting": {
+        "radial_ratio",
+        "wear",
+        "overhang_ld_max",
+        "blade_stickout_width_max",
+        "blade_clearance_mm",
+        "steel_modulus_gpa",
+        "carbide_modulus_gpa",
+        "buckling_safety_factor",
+    },
+    "boring": {
+        "radial_ratio",
+        "steel_max_ld",
+        "carbide_max_ld",
+        "steel_modulus_gpa",
+        "carbide_modulus_gpa",
+        "min_bore_ratio",
+        "holder_clearance_mm",
+    },
+    "facing": {
+        "rough_mm",
+        "finish_mm",
+        "radial_ratio",
+        "overhang_ld_max",
+    },
+    "threading": {
+        "rough_mm",
+        "finish_mm",
+        "radial_ratio",
+        "depth_factor",
+        "rough_pass_depth_fraction",
+        "finish_pass_depth_fraction",
+    },
     "milling": {
         "rough_mm",
         "finish_mm",
@@ -56,6 +194,10 @@ _SECTIONS = {
     },
 }
 _FACTOR_TABLES = {"feed_factors", "diameter_factors"}
+_NONNEGATIVE_KEYS = {
+    ("parting", "blade_clearance_mm"),
+    ("boring", "holder_clearance_mm"),
+}
 
 
 class TurningError(ValueError):
@@ -139,9 +281,27 @@ def load_config(path: Path | None) -> dict:
         table = _table(config.get(section), section)
         _keys(table, keys, section)
         for key in keys - _FACTOR_TABLES:
-            table[key] = _positive(table.get(key), f"{section}.{key}")
+            if (section, key) in _NONNEGATIVE_KEYS:
+                table[key] = _number(table.get(key), f"{section}.{key}", minimum=0.0)
+            else:
+                table[key] = _positive(table.get(key), f"{section}.{key}")
         for key in keys & _FACTOR_TABLES:
             table[key] = _factor_pairs(table.get(key), f"{section}.{key}")
+    if config["parting"]["buckling_safety_factor"] < 1.0:
+        raise TurningError("parting.buckling_safety_factor: must be >= 1")
+    if config["boring"]["min_bore_ratio"] <= 1.0:
+        raise TurningError("boring.min_bore_ratio: must be > 1")
+    for key in ("rough_pass_depth_fraction", "finish_pass_depth_fraction"):
+        if config["threading"][key] > 1.0:
+            raise TurningError(f"threading.{key}: must be <= 1")
+    if (
+        config["threading"]["finish_pass_depth_fraction"]
+        > config["threading"]["rough_pass_depth_fraction"]
+    ):
+        raise TurningError(
+            "threading.finish_pass_depth_fraction: must not exceed "
+            "rough_pass_depth_fraction"
+        )
     materials = _table(config.get("materials"), "materials")
     if not materials:
         raise TurningError("materials: expected at least one material")
@@ -565,6 +725,546 @@ def _check_stepped(
     )
 
 
+def _phase_and_limit(cut: dict, limits_table: dict) -> tuple[str, float]:
+    """Validate cut phase and return ``(phase, effective_limit_mm)``."""
+    phase = cut.get("phase")
+    if phase not in _PHASES:
+        raise TurningError("phase: expected rough or finish")
+    phase_limit = limits_table[f"{phase}_mm"]
+    limit = min(
+        phase_limit,
+        _positive(cut.get("max_deflection_mm", phase_limit), "max_deflection_mm"),
+    )
+    return phase, limit
+
+
+def _point_bending_factor(
+    support: dict, cut_z: float, *, allow_tailstock: bool, cut_kind: str
+) -> tuple[float, float, str]:
+    """Return ``(delta*EI/F, overhang_from_chuck_mm, support_state)`` at ``cut_z``."""
+    kind = support.get("kind")
+    if kind not in {"chuck_only", "tailstock", "follower"}:
+        raise TurningError(
+            "turning_support.kind: expected chuck_only, tailstock or follower"
+        )
+    if not allow_tailstock and kind != "chuck_only":
+        raise TurningError(
+            f"{cut_kind} requires chuck_only support, not {kind} "
+            "(withdraw tailstock/follower or declare operation turning_support)"
+        )
+    if kind == "follower":
+        raise TurningError(f"{cut_kind} supports chuck_only or tailstock, not follower")
+    keys = {"kind", "chuck_z_mm"}
+    if kind == "tailstock":
+        keys.add("centre_z_mm")
+    _keys(support, keys, "turning_support")
+    chuck = _number(support.get("chuck_z_mm"), "turning_support.chuck_z_mm")
+    if kind == "chuck_only":
+        overhang = abs(cut_z - chuck)
+        if overhang == 0:
+            raise TurningError("cut_z_mm must differ from chuck_z_mm")
+        return overhang**3 / 3, overhang, "chuck only"
+    centre = _number(support.get("centre_z_mm"), "turning_support.centre_z_mm")
+    span = abs(centre - chuck)
+    if span == 0:
+        raise TurningError("centre_z_mm must differ from chuck_z_mm")
+    direction = 1 if centre > chuck else -1
+    a = (cut_z - chuck) * direction
+    if not 0 < a < span:
+        raise TurningError("cut_z_mm must lie strictly within the chuck-to-centre span")
+    b = span - a
+    return a**2 * b**2 / (3 * span), a, "chuck and tailstock"
+
+
+def _bounded_feed_factor(
+    value_in: float, factors: list[list[float]], quantity: str, unit: str
+) -> tuple[float, float, bool]:
+    """Table 4 factor; values below the first row bound conservatively at row 1."""
+    if value_in < factors[0][0]:
+        return factors[0][0], factors[0][1], True
+    return (
+        value_in,
+        table_factor(value_in, factors, quantity, unit, "feed-factor"),
+        False,
+    )
+
+
+def _check_parting_or_grooving(
+    kind: str, cut: dict, support: dict, material: dict, config: dict
+) -> None:
+    """Screen a parting or grooving plunge for overhang, blade reach/rigidity,
+    and workpiece (+ optional blade) deflection."""
+    parting = kind == "parting"
+    _keys(
+        cut,
+        {"name", "phase", "blade_material"} | CUT_NUMERIC_FIELDS[kind],
+        f"{kind} cut",
+    )
+    _, limit = _phase_and_limit(cut, config["limits"])
+    cut_z = _number(cut.get("cut_z_mm"), "cut_z_mm")
+    start_dia = _positive(cut.get("start_diameter_mm"), "start_diameter_mm")
+    if parting:
+        end_dia = (
+            _number(cut["end_diameter_mm"], "end_diameter_mm", minimum=0.0)
+            if "end_diameter_mm" in cut
+            else 0.0
+        )
+    else:
+        end_dia = _positive(cut.get("end_diameter_mm"), "end_diameter_mm")
+    if not math.isfinite(start_dia - end_dia) or start_dia <= end_dia:
+        raise TurningError(
+            "start_diameter_mm must exceed end_diameter_mm by a finite amount"
+        )
+    feed_mm = _positive(cut.get("feed_mm_rev"), "feed_mm_rev")
+    blade_width = _positive(cut.get("blade_width_mm"), "blade_width_mm")
+    blade_stickout = _positive(cut.get("blade_stickout_mm"), "blade_stickout_mm")
+    blade_height = None
+    blade_material = None
+    if "blade_height_mm" in cut:
+        blade_height = _positive(cut["blade_height_mm"], "blade_height_mm")
+        blade_material = cut.get("blade_material", "steel")
+        if blade_material not in TOOL_MATERIALS:
+            raise TurningError("blade_material: expected steel or carbide")
+    elif "blade_material" in cut:
+        raise TurningError("blade_material requires blade_height_mm")
+    factor, overhang, support_state = _point_bending_factor(
+        support, cut_z, allow_tailstock=not parting, cut_kind=kind
+    )
+    if parting:
+        work_dia = (
+            min(
+                start_dia,
+                _positive(cut["minimum_diameter_mm"], "minimum_diameter_mm"),
+            )
+            if "minimum_diameter_mm" in cut
+            else start_dia
+        )
+        if end_dia >= work_dia:
+            raise TurningError(
+                f"end_diameter_mm (bore Ø{end_dia:.6g} mm) must be smaller than "
+                f"workpiece section Ø{work_dia:.6g} mm"
+            )
+        inertia = math.pi * (work_dia**4 - end_dia**4) / 64
+    else:
+        work_dia = (
+            min(
+                end_dia,
+                _positive(cut["minimum_diameter_mm"], "minimum_diameter_mm"),
+            )
+            if "minimum_diameter_mm" in cut
+            else end_dia
+        )
+        inertia = math.pi * work_dia**4 / 64
+    pcfg = config["parting"]
+    cut_depth = (start_dia - end_dia) / 2
+    min_stickout = cut_depth + pcfg["blade_clearance_mm"]
+    if blade_stickout < min_stickout * (1 - _EDGE):
+        raise TurningError(
+            f"blade_stickout_mm {blade_stickout:.6g} mm is less than radial cut "
+            f"depth {cut_depth:.6g} mm plus blade_clearance_mm "
+            f"{pcfg['blade_clearance_mm']:g} mm ({min_stickout:.6g} mm)"
+        )
+    stickout_ratio = blade_stickout / blade_width
+    if stickout_ratio > pcfg["blade_stickout_width_max"] * (1 + _EDGE):
+        raise TurningError(
+            f"blade stickout/width {stickout_ratio:.3g} "
+            f"({blade_stickout:.6g} / {blade_width:.6g} mm) exceeds "
+            f"parting.blade_stickout_width_max {pcfg['blade_stickout_width_max']:g}"
+        )
+    if parting:
+        overhang_ld = overhang / work_dia
+        if overhang_ld > pcfg["overhang_ld_max"] * (1 + _EDGE):
+            raise TurningError(
+                f"parting overhang {overhang:.6g} mm on Ø{work_dia:.6g} mm "
+                f"(L/D {overhang_ld:.3g}) exceeds parting.overhang_ld_max "
+                f"{pcfg['overhang_ld_max']:g}"
+            )
+    eff_feed_in, feed_factor, bounded = _bounded_feed_factor(
+        feed_mm / INCH_MM, config["force"]["feed_factors"], "feed", "in/rev"
+    )
+    tangential = cutting_force_n(
+        material["unit_power_hp_min_per_in3"],
+        feed_factor,
+        pcfg["wear"],
+        (blade_width / INCH_MM) * eff_feed_in,
+    )
+    radial = tangential * pcfg["radial_ratio"]
+    transverse = math.hypot(tangential, radial)
+    modulus = material["elastic_modulus_gpa"] * 1000
+    rigidity = modulus * inertia
+    if not math.isfinite(rigidity) or rigidity <= 0:
+        raise TurningError("numerical range exceeded in bending stiffness")
+    work_deflection = transverse * factor / rigidity
+    blade_deflection = 0.0
+    if blade_height is not None:
+        e_blade = pcfg[f"{blade_material}_modulus_gpa"] * 1000
+        i_vert = blade_width * blade_height**3 / 12
+        i_lat = blade_height * blade_width**3 / 12
+        blade_rigidity = e_blade * i_vert
+        lat_rigidity = e_blade * i_lat
+        if (
+            not math.isfinite(blade_rigidity)
+            or blade_rigidity <= 0
+            or not math.isfinite(lat_rigidity)
+            or lat_rigidity <= 0
+        ):
+            raise TurningError("numerical range exceeded in blade stiffness")
+        p_cr = math.pi**2 * lat_rigidity / (4 * blade_stickout**2)
+        allowable_plunge = p_cr / pcfg["buckling_safety_factor"]
+        if not math.isfinite(p_cr) or not math.isfinite(allowable_plunge):
+            raise TurningError("numerical range exceeded in blade buckling estimate")
+        if radial > allowable_plunge:
+            raise TurningError(
+                f"blade plunge thrust {radial:.6g} N exceeds lateral Euler buckling "
+                f"limit {allowable_plunge:.6g} N (critical load {p_cr:.6g} N / "
+                f"safety factor {pcfg['buckling_safety_factor']:g}) for "
+                f"{blade_material} blade {blade_width:.6g} × {blade_height:.6g} mm "
+                f"at {blade_stickout:.6g} mm stickout"
+            )
+        blade_deflection = tangential * blade_stickout**3 / (3 * blade_rigidity)
+    total = work_deflection + blade_deflection
+    if not all(
+        math.isfinite(v)
+        for v in (
+            tangential,
+            radial,
+            transverse,
+            work_deflection,
+            blade_deflection,
+            total,
+        )
+    ):
+        raise TurningError("numerical range exceeded in bending estimate")
+    if total <= limit:
+        return
+    parts = [
+        (
+            f"estimated {kind} deflection {total:.6g} mm exceeds limit {limit:.6g} mm "
+            f"at Z {cut_z:.6g} mm ({support_state})"
+        )
+    ]
+    if blade_height is not None:
+        parts.append(
+            f"workpiece {work_deflection:.6g} mm + {blade_material} blade "
+            f"{blade_deflection:.6g} mm"
+        )
+    section_text = (
+        f"annulus OD Ø{work_dia:.6g} / bore Ø{end_dia:.6g} mm"
+        if parting and end_dia > 0
+        else f"model diameter {work_dia:.6g} mm"
+    )
+    force_text = (
+        f"transverse force {transverse:.6g} N "
+        f"(tangential {tangential:.6g} N, plunge {radial:.6g} N)"
+    )
+    if bounded:
+        first_feed = config["force"]["feed_factors"][0][0]
+        force_text += f" (bounded at the {first_feed:g} in/rev table row)"
+    parts.append(
+        f"{force_text}, blade width {blade_width:.6g} mm, {section_text}; "
+        "static estimate, not measured error"
+    )
+    raise TurningError("; ".join(parts))
+
+
+def _check_boring(
+    cut: dict, support: dict | None, material: dict, config: dict
+) -> None:
+    """Screen internal boring: bore clearance, bar reach, bar L/D (steel vs
+    carbide), bar bending, and optional annular workpiece bending in series."""
+    _keys(
+        cut,
+        {"name", "phase", "bar_material"} | CUT_NUMERIC_FIELDS["boring"],
+        "boring cut",
+    )
+    phase, limit = _phase_and_limit(cut, config["limits"])
+    start_dia = _positive(cut.get("start_diameter_mm"), "start_diameter_mm")
+    end_dia = _positive(cut.get("end_diameter_mm"), "end_diameter_mm")
+    if not math.isfinite(end_dia - start_dia) or end_dia <= start_dia:
+        raise TurningError(
+            "end_diameter_mm must exceed start_diameter_mm by a finite amount"
+        )
+    bore_depth = _positive(cut.get("bore_depth_mm"), "bore_depth_mm")
+    bar_dia = _positive(cut.get("bar_diameter_mm"), "bar_diameter_mm")
+    bar_stickout = _positive(cut.get("bar_stickout_mm"), "bar_stickout_mm")
+    bar_material = cut.get("bar_material")
+    if bar_material not in TOOL_MATERIALS:
+        raise TurningError("bar_material: expected steel or carbide")
+    max_doc = _positive(cut.get("max_radial_doc_mm"), "max_radial_doc_mm")
+    feed_mm = _positive(cut.get("feed_mm_rev"), "feed_mm_rev")
+    chuck_z = None
+    if support is not None:
+        sup_kind = support.get("kind")
+        if sup_kind not in {"chuck_only", "tailstock", "follower"}:
+            raise TurningError(
+                "turning_support.kind: expected chuck_only, tailstock or follower"
+            )
+        if sup_kind != "chuck_only":
+            raise TurningError(
+                f"boring requires chuck_only support, not {sup_kind} "
+                "(withdraw tailstock/follower or declare operation turning_support)"
+            )
+        _keys(support, {"kind", "chuck_z_mm"}, "turning_support")
+        chuck_z = _number(support.get("chuck_z_mm"), "turning_support.chuck_z_mm")
+    has_od = "workpiece_od_mm" in cut
+    has_z = "cut_z_mm" in cut
+    if has_od != has_z:
+        raise TurningError("workpiece_od_mm and cut_z_mm must be declared together")
+    work_od = None
+    cut_z = None
+    work_overhang = 0.0
+    if has_od:
+        if chuck_z is None:
+            raise TurningError("workpiece_od_mm and cut_z_mm require turning_support")
+        work_od = _positive(cut["workpiece_od_mm"], "workpiece_od_mm")
+        cut_z = _number(cut["cut_z_mm"], "cut_z_mm")
+        if work_od <= end_dia:
+            raise TurningError(
+                f"workpiece_od_mm Ø{work_od:.6g} mm must exceed end_diameter_mm "
+                f"Ø{end_dia:.6g} mm"
+            )
+        work_overhang = abs(cut_z - chuck_z)
+        if work_overhang == 0:
+            raise TurningError("cut_z_mm must differ from chuck_z_mm")
+    bcfg = config["boring"]
+    min_pilot = bar_dia * bcfg["min_bore_ratio"]
+    if start_dia < min_pilot * (1 - _EDGE):
+        raise TurningError(
+            f"starting bore Ø{start_dia:.6g} mm is below boring.min_bore_ratio "
+            f"{bcfg['min_bore_ratio']:g} × bar Ø{bar_dia:.6g} mm ({min_pilot:.6g} mm)"
+        )
+    min_stickout = bore_depth + bcfg["holder_clearance_mm"]
+    if bar_stickout < min_stickout * (1 - _EDGE):
+        raise TurningError(
+            f"bar_stickout_mm {bar_stickout:.6g} mm is less than bore_depth_mm "
+            f"{bore_depth:.6g} mm plus holder_clearance_mm "
+            f"{bcfg['holder_clearance_mm']:g} mm ({min_stickout:.6g} mm)"
+        )
+    ld = bar_stickout / bar_dia
+    max_ld = bcfg[f"{bar_material}_max_ld"]
+    if ld > max_ld * (1 + _EDGE):
+        raise TurningError(
+            f"{bar_material} boring bar L/D {ld:.3g} "
+            f"({bar_stickout:.6g} / Ø{bar_dia:.6g} mm) exceeds "
+            f"boring.{bar_material}_max_ld {max_ld:g}"
+        )
+    total_removal = (end_dia - start_dia) / 2
+    doc = min(max_doc, total_removal)
+    feed_in = feed_mm / INCH_MM
+    force_config = config["force"]
+    feed_factor = table_factor(
+        feed_in, force_config["feed_factors"], "feed", "in/rev", "feed-factor"
+    )
+    tangential = cutting_force_n(
+        material["unit_power_hp_min_per_in3"],
+        feed_factor,
+        force_config[f"{phase}_wear"],
+        (doc / INCH_MM) * feed_in,
+    )
+    radial = tangential * bcfg["radial_ratio"]
+    bar_modulus = bcfg[f"{bar_material}_modulus_gpa"] * 1000
+    bar_inertia = math.pi * bar_dia**4 / 64
+    bar_rigidity = bar_modulus * bar_inertia
+    if not math.isfinite(bar_rigidity) or bar_rigidity <= 0:
+        raise TurningError("numerical range exceeded in boring-bar stiffness")
+    bar_deflection = radial * bar_stickout**3 / (3 * bar_rigidity)
+    work_deflection = 0.0
+    if work_od is not None:
+        work_inertia = math.pi * (work_od**4 - end_dia**4) / 64
+        work_rigidity = (material["elastic_modulus_gpa"] * 1000) * work_inertia
+        if not math.isfinite(work_rigidity) or work_rigidity <= 0:
+            raise TurningError("numerical range exceeded in workpiece stiffness")
+        work_deflection = radial * work_overhang**3 / (3 * work_rigidity)
+    total = bar_deflection + work_deflection
+    if not all(
+        math.isfinite(v)
+        for v in (tangential, radial, bar_deflection, work_deflection, total)
+    ):
+        raise TurningError("numerical range exceeded in boring deflection estimate")
+    if total <= limit:
+        return
+    parts = [
+        (
+            f"estimated radial boring deflection {total:.6g} mm "
+            f"(about {2 * total:.6g} mm on bore diameter) exceeds limit {limit:.6g} mm"
+        )
+    ]
+    if work_od is not None:
+        parts.append(
+            f"{bar_material} bar {bar_deflection:.6g} mm + workpiece "
+            f"{work_deflection:.6g} mm at Z {cut_z:.6g} mm "
+            f"(annulus OD Ø{work_od:.6g} / bore Ø{end_dia:.6g} mm)"
+        )
+    parts.append(
+        f"{bar_material} bar Ø{bar_dia:.6g} mm at {bar_stickout:.6g} mm stickout "
+        f"(L/D {ld:.3g}), radial force {radial:.6g} N, tangential {tangential:.6g} N, "
+        f"radial DOC {doc:.6g} mm; static estimate, not measured diameter error"
+    )
+    raise TurningError("; ".join(parts))
+
+
+def _check_facing(cut: dict, support: dict, material: dict, config: dict) -> None:
+    """Screen end facing (chuck_only) or shoulder facing (chuck_only / tailstock)."""
+    _keys(cut, {"name", "phase"} | CUT_NUMERIC_FIELDS["facing"], "facing cut")
+    fcfg = config["facing"]
+    phase, limit = _phase_and_limit(cut, fcfg)
+    cut_z = _number(cut.get("cut_z_mm"), "cut_z_mm")
+    start_dia = _positive(cut.get("start_diameter_mm"), "start_diameter_mm")
+    end_dia = (
+        _number(cut["end_diameter_mm"], "end_diameter_mm", minimum=0.0)
+        if "end_diameter_mm" in cut
+        else 0.0
+    )
+    if not math.isfinite(start_dia - end_dia) or start_dia <= end_dia:
+        raise TurningError(
+            "start_diameter_mm must exceed end_diameter_mm by a finite amount"
+        )
+    axial_doc = _positive(cut.get("max_axial_doc_mm"), "max_axial_doc_mm")
+    feed_mm = _positive(cut.get("feed_mm_rev"), "feed_mm_rev")
+    factor, overhang, support_state = _point_bending_factor(
+        support, cut_z, allow_tailstock=True, cut_kind="facing"
+    )
+    if support["kind"] == "tailstock" and end_dia == 0.0:
+        raise TurningError(
+            "facing to centre (end_diameter_mm = 0) contradicts tailstock support; "
+            "declare positive end_diameter_mm for shoulder facing or chuck_only "
+            "turning_support"
+        )
+    base_dia = end_dia if support["kind"] == "tailstock" else start_dia
+    work_dia = (
+        min(base_dia, _positive(cut["minimum_diameter_mm"], "minimum_diameter_mm"))
+        if "minimum_diameter_mm" in cut
+        else base_dia
+    )
+    if support["kind"] == "chuck_only":
+        overhang_ld = overhang / work_dia
+        if overhang_ld > fcfg["overhang_ld_max"] * (1 + _EDGE):
+            raise TurningError(
+                f"facing overhang {overhang:.6g} mm on Ø{work_dia:.6g} mm "
+                f"(L/D {overhang_ld:.3g}) exceeds facing.overhang_ld_max "
+                f"{fcfg['overhang_ld_max']:g}"
+            )
+    feed_in = feed_mm / INCH_MM
+    force_config = config["force"]
+    feed_factor = table_factor(
+        feed_in, force_config["feed_factors"], "feed", "in/rev", "feed-factor"
+    )
+    tangential = cutting_force_n(
+        material["unit_power_hp_min_per_in3"],
+        feed_factor,
+        force_config[f"{phase}_wear"],
+        (axial_doc / INCH_MM) * feed_in,
+    )
+    radial = tangential * fcfg["radial_ratio"]
+    transverse = math.hypot(tangential, radial)
+    inertia = math.pi * work_dia**4 / 64
+    rigidity = (material["elastic_modulus_gpa"] * 1000) * inertia
+    if not math.isfinite(rigidity) or rigidity <= 0:
+        raise TurningError("numerical range exceeded in bending stiffness")
+    deflection = transverse * factor / rigidity
+    if not all(math.isfinite(v) for v in (tangential, radial, transverse, deflection)):
+        raise TurningError("numerical range exceeded in facing deflection estimate")
+    if deflection <= limit:
+        return
+    raise TurningError(
+        f"estimated transverse facing bending {deflection:.6g} mm exceeds limit "
+        f"{limit:.6g} mm at Z {cut_z:.6g} mm ({support_state}); transverse force "
+        f"{transverse:.6g} N (tangential {tangential:.6g} N, radial {radial:.6g} N), "
+        f"axial DOC {axial_doc:.6g} mm, model diameter {work_dia:.6g} mm; "
+        "static estimate, not measured flatness error"
+    )
+
+
+def _check_threading(cut: dict, support: dict, material: dict, config: dict) -> None:
+    """Screen external single-point 60-degree threading: pass-depth fraction
+    and workpiece radial bending over the threaded traverse."""
+    _keys(cut, {"name", "phase"} | CUT_NUMERIC_FIELDS["threading"], "threading cut")
+    tcfg = config["threading"]
+    phase, limit = _phase_and_limit(cut, tcfg)
+    start_z = _number(cut.get("start_z_mm"), "start_z_mm")
+    end_z = _number(cut.get("end_z_mm"), "end_z_mm")
+    has_ks = "kept_start_z_mm" in cut
+    has_ke = "kept_end_z_mm" in cut
+    if has_ks != has_ke:
+        raise TurningError(
+            "kept_start_z_mm and kept_end_z_mm must be declared together"
+        )
+    kept = (
+        (
+            _number(cut["kept_start_z_mm"], "kept_start_z_mm"),
+            _number(cut["kept_end_z_mm"], "kept_end_z_mm"),
+        )
+        if has_ks
+        else (start_z, end_z)
+    )
+    major_dia = _positive(cut.get("major_diameter_mm"), "major_diameter_mm")
+    pitch = _positive(cut.get("pitch_mm"), "pitch_mm")
+    pass_depth = _positive(cut.get("max_pass_depth_mm"), "max_pass_depth_mm")
+    factor, worst_z, support_state = _bending_factor(support, start_z, end_z, kept)
+    traverse = _bending_factor(support, start_z, end_z, (start_z, end_z))
+    thread_depth = tcfg["depth_factor"] * pitch
+    root_dia = major_dia - 2 * thread_depth
+    if not math.isfinite(root_dia) or root_dia <= 0:
+        raise TurningError(
+            f"pitch_mm {pitch:.6g} mm (thread depth {thread_depth:.6g} mm) leaves "
+            f"nonpositive root diameter on major_diameter_mm Ø{major_dia:.6g} mm"
+        )
+    fraction = tcfg[f"{phase}_pass_depth_fraction"]
+    allowed_pass = thread_depth * fraction
+    if pass_depth > allowed_pass * (1 + _EDGE):
+        raise TurningError(
+            f"max_pass_depth_mm {pass_depth:.6g} mm exceeds "
+            f"threading.{phase}_pass_depth_fraction {fraction:g} × thread depth "
+            f"{thread_depth:.6g} mm ({allowed_pass:.6g} mm) for pitch {pitch:.6g} mm"
+        )
+    dd = min(pass_depth, thread_depth)
+    force_config = config["force"]
+    eff_in, feed_factor, bounded = _bounded_feed_factor(
+        dd / INCH_MM, force_config["feed_factors"], "pass depth", "in"
+    )
+    eff_dd = min(eff_in * INCH_MM, thread_depth) if bounded else dd
+    area_mm2 = eff_dd * (2 * thread_depth - eff_dd) / math.sqrt(3)
+    tangential = cutting_force_n(
+        material["unit_power_hp_min_per_in3"],
+        feed_factor,
+        force_config[f"{phase}_wear"],
+        area_mm2 / (INCH_MM**2),
+    )
+    radial = tangential * tcfg["radial_ratio"]
+    diameter = (
+        min(root_dia, _positive(cut["minimum_diameter_mm"], "minimum_diameter_mm"))
+        if "minimum_diameter_mm" in cut
+        else root_dia
+    )
+    inertia = math.pi * diameter**4 / 64
+    rigidity = (material["elastic_modulus_gpa"] * 1000) * inertia
+    if not math.isfinite(rigidity) or rigidity <= 0:
+        raise TurningError("numerical range exceeded in bending stiffness")
+    deflection = radial * factor / rigidity
+    traverse_deflection = radial * traverse[0] / rigidity
+    if not all(
+        math.isfinite(v) for v in (tangential, radial, deflection, traverse_deflection)
+    ):
+        raise TurningError("numerical range exceeded in threading deflection estimate")
+    if deflection <= limit:
+        return
+    bound_note = (
+        f" (bounded at the {force_config['feed_factors'][0][0]:g} in table row)"
+        if bounded
+        else ""
+    )
+    raise TurningError(
+        f"estimated radial threading bending {deflection:.6g} mm "
+        f"(about {2 * deflection:.6g} mm on pitch diameter) exceeds limit "
+        f"{limit:.6g} mm at Z {worst_z:.6g} mm ({support_state}) over kept Z "
+        f"{kept[0]:.6g}..{kept[1]:.6g} mm; whole traverse {traverse_deflection:.6g} mm "
+        f"at Z {traverse[1]:.6g} mm ({traverse[2]}); radial force {radial:.6g} N, "
+        f"tangential {tangential:.6g} N{bound_note}, pass depth {pass_depth:.6g} mm, "
+        f"pitch {pitch:.6g} mm, model root diameter {diameter:.6g} mm; "
+        "static estimate, not measured pitch-diameter error"
+    )
+
+
 def check_turning_deflection(plan: LoadedPlan, config: dict) -> None:
     """Refuse missing declared coverage or excessive bending; emit nothing on pass.
 
@@ -587,34 +1287,49 @@ def check_turning_deflection(plan: LoadedPlan, config: dict) -> None:
                 kind = operation.get("cut_kind")
                 if machine == "other":
                     if (
-                        kind == "longitudinal_turning"
+                        (kind is not None and kind != "other")
                         or "turning_cuts" in operation
                         or "turning_step" in operation
+                        or "turning_support" in operation
                     ):
                         raise TurningError(
-                            f"{op_where}: machine_kind other contradicts "
-                            "longitudinal turning data"
+                            f"{op_where}: machine_kind other contradicts turning data"
                         )
                     continue
-                if kind not in {"longitudinal_turning", "other"}:
+                if kind not in CUT_KINDS:
+                    choices = ", ".join(sorted(CUT_KINDS))
                     raise TurningError(
-                        f"{op_where}: cut_kind must declare longitudinal_turning or other"
+                        f"{op_where}: cut_kind must declare one of {choices}"
                     )
                 if kind == "other":
-                    for key in ("turning_cuts", "turning_step"):
+                    for key in ("turning_cuts", "turning_step", "turning_support"):
                         if key in operation:
                             raise TurningError(
                                 f"{op_where}: cut_kind other contradicts {key}"
                             )
                     continue
+                if kind != "longitudinal_turning" and "turning_step" in operation:
+                    raise TurningError(
+                        f"{op_where}: cut_kind {kind} contradicts turning_step"
+                    )
                 cuts = operation.get("turning_cuts")
                 if not isinstance(cuts, list) or not cuts:
                     raise TurningError(
                         f"{op_where}: missing nonempty turning_cuts coverage"
                     )
-                support = _table(
-                    setup.get("turning_support"), f"{op_where}.turning_support"
+                raw_support = (
+                    operation["turning_support"]
+                    if "turning_support" in operation
+                    else setup.get("turning_support")
                 )
+                if kind == "boring":
+                    support = (
+                        _table(raw_support, f"{op_where}.turning_support")
+                        if raw_support is not None
+                        else None
+                    )
+                else:
+                    support = _table(raw_support, f"{op_where}.turning_support")
                 name = materials.resolve(
                     "turning_material", plan.data, setup, operation
                 )
@@ -623,6 +1338,7 @@ def check_turning_deflection(plan: LoadedPlan, config: dict) -> None:
                         f"{op_where}: turning_material {name!r} must select a "
                         "configured material"
                     )
+                material = config["materials"][name]
                 step = None
                 if "turning_step" in operation:
                     try:
@@ -646,9 +1362,18 @@ def check_turning_deflection(plan: LoadedPlan, config: dict) -> None:
                     if not isinstance(cut_name, str) or not cut_name.strip():
                         raise TurningError(f"{op_where}, cut {cut_index}: missing name")
                     try:
-                        _check_cut(
-                            cut, support, config["materials"][name], config, step
-                        )
+                        if kind == "longitudinal_turning":
+                            _check_cut(cut, support, material, config, step)
+                        elif kind in {"parting", "grooving"}:
+                            _check_parting_or_grooving(
+                                kind, cut, support, material, config
+                            )
+                        elif kind == "boring":
+                            _check_boring(cut, support, material, config)
+                        elif kind == "facing":
+                            _check_facing(cut, support, material, config)
+                        else:
+                            _check_threading(cut, support, material, config)
                     except (TurningError, ArithmeticError) as error:
                         raise TurningError(
                             f"{op_where}, cut {cut_name!r}: {error}"

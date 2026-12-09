@@ -1081,3 +1081,44 @@ def test_cli_binds_section_and_packing_parameters(tmp_path, capsys, pack, code):
         assert "5.8 × 5.8 mm (5 × 5 mm with 0.4 mm packing) is outside" in (
             capsys.readouterr().err
         )
+
+
+def test_operation_turning_support_withdraw_allowed_but_unearned_tailstock_refused():
+    # A tailstock setup may withdraw the centre for one chuck_only op (e.g. parting).
+    check(
+        _plan(
+            {
+                "lathe_hold": _hold(stickout_mm=100.0, support="tailstock"),
+                "turning_support": {
+                    "kind": "tailstock",
+                    "chuck_z_mm": 0,
+                    "centre_z_mm": 100,
+                },
+                "operations": [
+                    {
+                        "cut_kind": "parting",
+                        "turning_support": {"kind": "chuck_only", "chuck_z_mm": 0},
+                    }
+                ],
+            }
+        )
+    )
+    # An unsupported setup refuses an operation claiming tailstock or follower support.
+    for kind in ("tailstock", "follower"):
+        with pytest.raises(
+            CheckError,
+            match=f"Op 10: lathe_hold.support none contradicts operation turning_support.kind {kind}",
+        ):
+            check(
+                _plan(
+                    {
+                        "lathe_hold": _hold(support="none"),
+                        "operations": [
+                            {
+                                "cut_kind": "grooving",
+                                "turning_support": {"kind": kind, "chuck_z_mm": 0},
+                            }
+                        ],
+                    }
+                )
+            )
