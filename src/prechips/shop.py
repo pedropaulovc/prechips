@@ -5,20 +5,33 @@ and gauge facts, and only records a plan actually references are validated.
 """
 
 from itertools import pairwise
-from math import inf, isclose, isfinite
+from math import isclose, isfinite
 
 from prechips.checks import CheckError
 
 
+def _as_finite(value: object) -> float | None:
+    if type(value) not in (int, float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if isfinite(number) else None
+
+
 def _positive(value: object, where: str) -> float:
-    if type(value) in (int, float):
-        try:
-            number = float(value)
-        except OverflowError:
-            number = inf
-        if isfinite(number) and number > 0:
-            return number
-    raise CheckError(f"{where}: expected a positive number")
+    number = _as_finite(value)
+    if number is None or number <= 0:
+        raise CheckError(f"{where}: expected a positive number")
+    return number
+
+
+def _angle_positive(value: object, where: str) -> float:
+    number = _positive(value, where)
+    if number > 360:
+        raise CheckError(f"{where}: expected an angle up to 360 deg")
+    return number
 
 
 def _fraction(value: object, where: str) -> float:
@@ -36,18 +49,9 @@ def _count(value: object, where: str) -> int:
 def _pair(value: object, where: str) -> tuple[float, float]:
     if not isinstance(value, list) or len(value) != 2:
         raise CheckError(f"{where}: expected [low, high]")
-    bounds = []
-    for item in value:
-        if type(item) not in (int, float):
-            raise CheckError(f"{where}: expected two finite numbers")
-        try:
-            number = float(item)
-        except OverflowError:
-            number = inf
-        if not isfinite(number):
-            raise CheckError(f"{where}: expected two finite numbers")
-        bounds.append(number)
-    low, high = bounds
+    low, high = _as_finite(value[0]), _as_finite(value[1])
+    if low is None or high is None:
+        raise CheckError(f"{where}: expected two finite numbers")
     if low < 0 or low > high:
         raise CheckError(f"{where}: expected 0 <= low <= high")
     return low, high
@@ -76,11 +80,12 @@ def _sizes(value: object, where: str) -> list[float]:
 
 
 def _angle_sizes(value: object, where: str) -> list[float]:
-    sizes = _sizes(value, where)
-    for index, size in enumerate(sizes, 1):
-        if size > 360:
-            raise CheckError(f"{where}[{index}]: expected an angle up to 360 deg")
-    return sizes
+    if not isinstance(value, list) or not value:
+        raise CheckError(f"{where}: expected a nonempty array of sizes")
+    return [
+        _angle_positive(item, f"{where}[{index}]")
+        for index, item in enumerate(value, 1)
+    ]
 
 
 def _axes(value: object, where: str) -> dict[str, float]:
@@ -241,7 +246,7 @@ _RECORDS = {
         "resolution_mm": _positive,
         "sizes_mm": _sizes,
         "range_deg": _angle_pair,
-        "resolution_deg": _positive,
+        "resolution_deg": _angle_positive,
         "sizes_deg": _angle_sizes,
         "status": _choice(*STATUSES),
     },

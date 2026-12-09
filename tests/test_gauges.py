@@ -188,6 +188,9 @@ sizes_mm = [10.16]
 [gauges.dup-sizes]
 sizes_mm = [1.524, 1.524]
 
+[gauges.tight-sizes]
+sizes_mm = [1.5239991, 1.5240009]
+
 [gauges.radius-pair]
 kind = "radius"
 sizes_mm = [1.524, 2.032]
@@ -274,6 +277,35 @@ kind = "go_nogo"
             '{ gauge = "micrometers", offset_band_mm = [0.0254, 0.05842], nominal_mm = 80.0 }',
             "nominal 80 mm is outside shop.gauges.micrometers range 0–76.2 mm",
         ),
+        # Target band nominal + offset must fit range; bare offset must fit span
+        (
+            '{ gauge = "mic-1-2", offset_band_mm = [-0.05842, -0.0254], nominal_mm = 25.4 }',
+            "target band .* is outside shop.gauges.mic-1-2 range 25.4–50.8 mm",
+        ),
+        (
+            '{ gauge = "micrometers", offset_band_mm = [-10.0, -5.0], nominal_mm = 2.0 }',
+            "target band -8–-3 mm .* is outside shop.gauges.micrometers range 0–76.2 mm",
+        ),
+        (
+            '{ gauge = "micrometers", offset_band_mm = [0.0254, 0.05842], nominal_mm = 76.2 }',
+            "target band .* is outside shop.gauges.micrometers range 0–76.2 mm",
+        ),
+        (
+            '{ gauge = "mic-1-2", offset_band_mm = [-0.1, -0.05], nominal_mm = 25.5 }',
+            None,
+        ),
+        (
+            '{ gauge = "dti", offset_band_mm = [1.0, 1.05] }',
+            "offset 1.05 mm exceeds shop.gauges.dti span 0.14 mm",
+        ),
+        (
+            '{ gauge = "dti", offset_band_mm = [-0.2, -0.15] }',
+            "offset 0.2 mm exceeds shop.gauges.dti span 0.14 mm",
+        ),
+        (
+            '{ gauge = "dti", offset_band_mm = [0.04, 0.14] }',
+            None,
+        ),
         (
             '{ gauge = "radius-pair", band_width_mm = 0.5 }',
             "discrete sizes_mm and cannot check a relative band",
@@ -318,19 +350,22 @@ def test_relative_and_mate_offset_bands(tmp_path, entry, message):
             "max limit 0.0254 mm is outside shop.gauges.feeler-gauges range",
         ),
         ('{ gauge = "radius-pair", max_mm = 2.032 }', None),
-        ('{ gauge = "radius-pair", max_mm = 1.9 }', None),
+        (
+            '{ gauge = "radius-pair", max_mm = 1.9 }',
+            "max limit 1.9 mm is not a shop.gauges.radius-pair size",
+        ),
         (
             '{ gauge = "radius-pair", max_mm = 1.0 }',
-            "max limit 1 mm is outside shop.gauges.radius-pair sizes 1.524–2.032 mm",
+            "max limit 1 mm is not a shop.gauges.radius-pair size",
         ),
         (
             '{ gauge = "radius-pair", max_mm = 5.0 }',
-            "max limit 5 mm is outside shop.gauges.radius-pair sizes 1.524–2.032 mm",
+            "max limit 5 mm is not a shop.gauges.radius-pair size",
         ),
         ('{ gauge = "single-nogo", max_mm = 10.16 }', None),
         (
             '{ gauge = "single-nogo", max_mm = 10.0 }',
-            "max limit 10 mm is outside shop.gauges.single-nogo sizes 10.16–10.16 mm",
+            "max limit 10 mm is not a shop.gauges.single-nogo size",
         ),
         # One-sided lower bounds (thickness, length, discrete leaves)
         ('{ gauge = "calipers", min_mm = 2.8448 }', None),
@@ -348,10 +383,13 @@ def test_relative_and_mate_offset_bands(tmp_path, entry, message):
             "min limit 10 mm is outside shop.gauges.mic-1-2 range 25.4–50.8 mm",
         ),
         ('{ gauge = "radius-pair", min_mm = 1.524 }', None),
-        ('{ gauge = "radius-pair", min_mm = 1.8 }', None),
+        (
+            '{ gauge = "radius-pair", min_mm = 1.8 }',
+            "min limit 1.8 mm is not a shop.gauges.radius-pair size",
+        ),
         (
             '{ gauge = "radius-pair", min_mm = 2.5 }',
-            "min limit 2.5 mm is outside shop.gauges.radius-pair sizes 1.524–2.032 mm",
+            "min limit 2.5 mm is not a shop.gauges.radius-pair size",
         ),
         ('{ gauge = "dti", max_mm = 0 }', "expected a positive number in mm"),
         ('{ gauge = "calipers", min_mm = -1.0 }', "expected a positive number in mm"),
@@ -402,11 +440,20 @@ def test_one_sided_bounds(tmp_path, entry, message):
             "nominal 100 deg is outside shop.gauges.angle-gauge range 0–90 deg",
         ),
         (
+            '{ gauge = "angle-gauge", offset_band_deg = [-2.0, 2.0], nominal_deg = 90.0 }',
+            "target band 88–92 deg .* is outside shop.gauges.angle-gauge range 0–90 deg",
+        ),
+        (
             '{ gauge = "angle-gauge", band_width_deg = 0.05 }',
             "resolution 0.1 deg exceeds band width 0.05 deg",
         ),
         # Discrete angular blocks
         ('{ gauge = "angle-blocks", band_deg = [15.0, 45.0] }', None),
+        ('{ gauge = "angle-blocks", max_deg = 30.0 }', None),
+        (
+            '{ gauge = "angle-blocks", max_deg = 22.5 }',
+            "max limit 22.5 deg is not a shop.gauges.angle-blocks size",
+        ),
         (
             '{ gauge = "angle-blocks", band_deg = [20.0, 40.0] }',
             "needs at least two distinct sizes inside band 20–40 deg",
@@ -463,6 +510,10 @@ def test_angular_gauges_and_unit_mismatches(tmp_path, entry, message):
             "needs at least two distinct sizes inside band 1.5–1.6 mm",
         ),
         (
+            '{ gauge = "tight-sizes", band_mm = [1.524, 1.524] }',
+            "band 1.524–1.524 mm has zero width",
+        ),
+        (
             '{ gauge = "radius-pair", band_mm = [-1.0, 3.0] }',
             "band -1–3 mm is outside non-negative mm",
         ),
@@ -507,6 +558,10 @@ def test_angular_gauges_and_unit_mismatches(tmp_path, entry, message):
         ('{ gauge = "zz-pair", go_mm = 7.9756, nogo_mm = 7.9629 }', None),
         ('{ gauge = "zz-pair", band_mm = [7.9629, 7.9756] }', None),
         ('{ gauge = "single-nogo", nogo_mm = 10.16 }', None),
+        (
+            '{ gauge = "single-nogo", go_mm = 10.1599991, nogo_mm = 10.1600009 }',
+            "go_mm and nogo_mm match the same shop.gauges.single-nogo size",
+        ),
         ('{ gauge = "radius-pair", go_mm = 1.524, nogo_mm = 2.032 }', None),
         ('{ gauge = "radius-pair", go_mm = 1.5240005, nogo_mm = 2.032 }', None),
         (

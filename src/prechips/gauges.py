@@ -14,20 +14,23 @@ check mode:
   ``offset_band_mm`` (``[low, high]`` offset pair, width ``high - low``), with
   optional ``nominal_mm`` (and the matching ``*_deg`` fields for angles). On a
   graduated gauge, the span must cover the width, the resolution must not exceed
-  the width, and any declared ``nominal_*`` must lie within ``range_*``.
-  Discrete-size gauges cannot check an arbitrary floating offset band.
+  the width, and any declared ``nominal_*`` must lie within ``range_*``. For
+  ``offset_band_*``, when ``nominal_*`` is declared both ``nominal + low`` and
+  ``nominal + high`` must also lie within ``range_*``; without ``nominal_*``,
+  ``max(abs(low), abs(high))`` must not exceed the gauge's span. Discrete-size
+  gauges cannot check an arbitrary floating offset band.
 - **One-sided bound** — ``max_mm`` or ``min_mm`` (or ``max_deg`` / ``min_deg``),
   positive finite limit (e.g. TIR ``<= limit`` or minimum thickness). On a
   graduated gauge, ``range_*`` must contain the limit and ``resolution_*`` must
-  not exceed it; on a discrete-size gauge, the limit must lie within
-  ``min(sizes)`` to ``max(sizes)``.
+  not exceed it; on a discrete-size gauge, the limit must match a declared size
+  in ``sizes_*``.
 - **Sized GO / NO-GO** — ``go_mm`` and/or ``nogo_mm`` (or ``go_deg`` /
   ``nogo_deg``), positive sizes; when both are declared they must differ
   (internal ``go < nogo`` and external ``go > nogo`` are both accepted). On a
-  discrete-size gauge, every declared size must match a member of ``sizes_*``;
-  on a graduated gauge, every size must lie in ``range_*`` and ``resolution_*``
-  must not exceed ``abs(nogo - go)`` (or the declared size when only one is
-  given).
+  discrete-size gauge, every declared size must match a member of ``sizes_*``
+  (and paired GO/NO-GO sizes must match two distinct discrete sizes); on a
+  graduated gauge, every size must lie in ``range_*`` and ``resolution_*`` must
+  not exceed ``abs(nogo - go)`` (or the declared size when only one is given).
 - **Fixed attribute GO / NO-GO** — ``kind = "go_nogo"`` alone, accepted only for
   shop gauges declared ``kind = "go_nogo"`` without numeric ``sizes_*`` (such as
   a thread plug gauge or custom alignment bar).
@@ -35,7 +38,7 @@ check mode:
 
 from __future__ import annotations
 
-from math import inf, isclose, isfinite
+from math import isclose, isfinite
 from typing import TYPE_CHECKING
 
 from prechips import shop
@@ -80,26 +83,28 @@ def _in_band(value: float, low: float, high: float) -> bool:
     return (low <= value <= high) or _close(value, low) or _close(value, high)
 
 
+def _as_finite(value: object) -> float | None:
+    if type(value) not in (int, float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:  # TOML integers are unbounded
+        return None
+    return number if isfinite(number) else None
+
+
 def _finite(value: object, where: str, unit: str) -> float:
-    if type(value) in (int, float):
-        try:
-            number = float(value)
-        except OverflowError:  # TOML integers are unbounded
-            number = inf
-        if isfinite(number):
-            return number
-    raise CheckError(f"{where}: expected a finite number in {unit}")
+    number = _as_finite(value)
+    if number is None:
+        raise CheckError(f"{where}: expected a finite number in {unit}")
+    return number
 
 
 def _positive(value: object, where: str, unit: str) -> float:
-    if type(value) in (int, float):
-        try:
-            number = float(value)
-        except OverflowError:  # TOML integers are unbounded
-            number = inf
-        if isfinite(number) and number > 0:
-            return number
-    raise CheckError(f"{where}: expected a positive number in {unit}")
+    number = _as_finite(value)
+    if number is None or number <= 0:
+        raise CheckError(f"{where}: expected a positive number in {unit}")
+    return number
 
 
 def _band(value: object, where: str, unit: str) -> tuple[float, float]:
@@ -107,13 +112,11 @@ def _band(value: object, where: str, unit: str) -> tuple[float, float]:
         raise CheckError(
             f"{where}: expected [low, high] as two finite numbers in {unit}"
         )
-    try:
-        low = _finite(value[0], where, unit)
-        high = _finite(value[1], where, unit)
-    except CheckError:
+    low, high = _as_finite(value[0]), _as_finite(value[1])
+    if low is None or high is None:
         raise CheckError(
             f"{where}: expected [low, high] as two finite numbers in {unit}"
-        ) from None
+        )
     if low > high:
         raise CheckError(f"{where}: expected low <= high")
     return low, high
@@ -196,6 +199,11 @@ def _check_band(item: dict, gauge: dict, unit: str, where: str) -> None:
             raise CheckError(
                 f"{where}: band {low:g}–{high:g} {unit} is outside {bound}"
             )
+        if _close(low, high):
+            raise CheckError(
+                f"{where}: band {low:g}–{high:g} {unit} has zero width; "
+                f"{gauge['where']} needs two distinct sizes"
+            )
         inside = [size for size in gauge[sizes_key] if _in_band(size, low, high)]
         if len(inside) < 2 or _close(min(inside), max(inside)):
             raise CheckError(
@@ -226,16 +234,19 @@ def _check_relative(item: dict, gauge: dict, unit: str, where: str) -> None:
             "check a relative band"
         )
     width_key = f"band_width_{unit}"
+    offset: tuple[float, float] | None = None
     if width_key in item:
         width = _positive(item[width_key], f"{where}.{width_key}", unit)
         desc = f"band width {width:g} {unit}"
     else:
         offset_key = f"offset_band_{unit}"
         low, high = _band(item[offset_key], f"{where}.{offset_key}", unit)
+        offset = (low, high)
         width = high - low
         desc = f"offset band {low:g}–{high:g} {unit} width {width:g} {unit}"
     span_low, span_high = shop.fact(gauge, f"range_{unit}")
     resolution = shop.fact(gauge, f"resolution_{unit}")
+    span = span_high - span_low
     nominal_key = f"nominal_{unit}"
     if nominal_key in item:
         nominal = _finite(item[nominal_key], f"{where}.{nominal_key}", unit)
@@ -244,7 +255,29 @@ def _check_relative(item: dict, gauge: dict, unit: str, where: str) -> None:
                 f"{where}: nominal {nominal:g} {unit} is outside {gauge['where']} "
                 f"range {span_low:g}–{span_high:g} {unit}"
             )
-    span = span_high - span_low
+        if offset is not None:
+            target_low = nominal + offset[0]
+            target_high = nominal + offset[1]
+            if (
+                target_low < span_low
+                and not isclose(target_low, span_low, rel_tol=1e-9, abs_tol=1e-12)
+            ) or (
+                target_high > span_high
+                and not isclose(target_high, span_high, rel_tol=1e-9, abs_tol=1e-12)
+            ):
+                raise CheckError(
+                    f"{where}: target band {target_low:g}–{target_high:g} {unit} "
+                    f"(nominal {nominal:g} + offset {offset[0]:g}–{offset[1]:g}) is "
+                    f"outside {gauge['where']} range {span_low:g}–{span_high:g} {unit}"
+                )
+    elif offset is not None:
+        reach = max(abs(offset[0]), abs(offset[1]))
+        if reach > span and not isclose(reach, span):
+            raise CheckError(
+                f"{where}: offset band {offset[0]:g}–{offset[1]:g} {unit} "
+                f"offset {reach:g} {unit} exceeds {gauge['where']} span "
+                f"{span:g} {unit}"
+            )
     if width > span and not isclose(width, span):
         raise CheckError(
             f"{where}: {desc} exceeds {gauge['where']} span {span:g} {unit}"
@@ -260,11 +293,12 @@ def _check_bound(item: dict, gauge: dict, unit: str, bound: str, where: str) -> 
     limit = _positive(item[key], f"{where}.{key}", unit)
     sizes_key = f"sizes_{unit}"
     if sizes_key in gauge:
-        low, high = min(gauge[sizes_key]), max(gauge[sizes_key])
-        if not _in_band(limit, low, high):
+        sizes = gauge[sizes_key]
+        if not any(_close(limit, size) for size in sizes):
+            listed = ", ".join(f"{size:g}" for size in sizes)
             raise CheckError(
-                f"{where}: {bound} limit {limit:g} {unit} is outside "
-                f"{gauge['where']} sizes {low:g}–{high:g} {unit}"
+                f"{where}: {bound} limit {limit:g} {unit} is not a "
+                f"{gauge['where']} size ({listed} {unit})"
             )
         return
     span_low, span_high = shop.fact(gauge, f"range_{unit}")
@@ -294,13 +328,25 @@ def _check_sized_go_nogo(item: dict, gauge: dict, unit: str, where: str) -> None
     sizes_key = f"sizes_{unit}"
     if sizes_key in gauge:
         sizes = gauge[sizes_key]
+        matches: list[list[float]] = []
         for label, value in targets:
-            if not any(_close(value, size) for size in sizes):
+            found = [size for size in sizes if _close(value, size)]
+            if not found:
                 listed = ", ".join(f"{size:g}" for size in sizes)
                 raise CheckError(
                     f"{where}: {label}_{unit} {value:g} {unit} is not a "
                     f"{gauge['where']} size ({listed} {unit})"
                 )
+            matches.append(found)
+        if len(matches) == 2 and not any(
+            not _close(go_size, nogo_size)
+            for go_size in matches[0]
+            for nogo_size in matches[1]
+        ):
+            raise CheckError(
+                f"{where}: go_{unit} and nogo_{unit} match the same "
+                f"{gauge['where']} size ({matches[0][0]:g} {unit})"
+            )
         return
     span_low, span_high = shop.fact(gauge, f"range_{unit}")
     resolution = shop.fact(gauge, f"resolution_{unit}")
