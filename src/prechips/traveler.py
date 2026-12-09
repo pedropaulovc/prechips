@@ -13,7 +13,7 @@ from math import floor, isfinite
 from pathlib import Path
 from xml.etree import ElementTree
 
-from prechips import availability, indexing, materials, palette, speeds
+from prechips import availability, indexing, materials, palette, speeds, turning
 from prechips import shop as shop_records
 from prechips.cad import (
     Agreed,
@@ -542,14 +542,20 @@ def _diagram(table: dict, where: str) -> None:
 def _turning_numbers(table: dict, keys: set[str], where: str) -> None:
     for key in keys & table.keys():
         value = table[key]
-        if type(value) not in (int, float) or not isfinite(value):
+        if type(value) not in (int, float):
+            raise PlanError(f"{where}.{key}: expected a finite number")
+        try:
+            finite = isfinite(value)
+        except OverflowError:
+            finite = False
+        if not finite:
             raise PlanError(f"{where}.{key}: expected a finite number")
 
 
-def _turning_support(setup: dict, where: str) -> None:
-    if "turning_support" not in setup:
+def _turning_support(table: dict, where: str) -> None:
+    if "turning_support" not in table:
         return
-    support = setup["turning_support"]
+    support = table["turning_support"]
     where = f"{where}.turning_support"
     if not isinstance(support, dict):
         raise PlanError(f"{where}: expected a table")
@@ -565,26 +571,29 @@ def _turning_support(setup: dict, where: str) -> None:
     _turning_numbers(support, numbers, where)
 
 
+_ALL_CUT_NUMBERS = set().union(*turning.CUT_NUMERIC_FIELDS.values())
+_ALL_CUT_ENUMS: dict[str, set[str]] = {}
+for _cut_enums in turning.CUT_ENUM_FIELDS.values():
+    for _enum_key, _enum_choices in _cut_enums.items():
+        _ALL_CUT_ENUMS.setdefault(_enum_key, set()).update(_enum_choices)
+
+
 def _turning_cuts(operation: dict, where: str) -> None:
     if "turning_cuts" not in operation:
         return
-    numbers = {
-        "start_z_mm",
-        "end_z_mm",
-        "start_diameter_mm",
-        "end_diameter_mm",
-        "max_radial_doc_mm",
-        "feed_mm_rev",
-        "minimum_diameter_mm",
-        "max_deflection_mm",
-        "kept_start_z_mm",
-        "kept_end_z_mm",
-    }
+    kind = operation.get("cut_kind")
+    if kind in turning.CUT_NUMERIC_FIELDS:
+        numbers = set(turning.CUT_NUMERIC_FIELDS[kind])
+        enums = {k: set(v) for k, v in turning.CUT_ENUM_FIELDS[kind].items()}
+    else:
+        numbers = _ALL_CUT_NUMBERS
+        enums = _ALL_CUT_ENUMS
     for index, cut in enumerate(_tables(operation, "turning_cuts", where), 1):
         cut_where = f"{where}.turning_cuts[{index}]"
-        _keys(cut, {"name", "phase"} | numbers, cut_where)
+        _keys(cut, {"name", *enums, *numbers}, cut_where)
         _text(cut, "name", cut_where)
-        _choice(cut, "phase", {"rough", "finish"}, cut_where)
+        for enum_key, choices in enums.items():
+            _choice(cut, enum_key, choices, cut_where)
         _turning_numbers(cut, numbers, cut_where)
 
 
@@ -884,7 +893,8 @@ def load_plan(path: Path) -> LoadedPlan:
         native = {
             "tools": check_fields("tool"),
             "setups": {"turning_support"} | check_fields("setup"),
-            "operations": {"turning_cuts", "turning_step"} | check_fields("operation"),
+            "operations": {"turning_cuts", "turning_step", "turning_support"}
+            | check_fields("operation"),
         }
         named = parts or None
 
@@ -1161,6 +1171,7 @@ def load_plan(path: Path) -> LoadedPlan:
                     "cut_kind",
                     "turning_cuts",
                     "turning_step",
+                    "turning_support",
                     "part",
                     "fluid",
                     "power_feed",
@@ -1169,12 +1180,13 @@ def load_plan(path: Path) -> LoadedPlan:
                 | check_fields("operation"),
                 op_where,
             )
-            _choice(operation, "cut_kind", {"longitudinal_turning", "other"}, op_where)
+            _choice(operation, "cut_kind", set(turning.CUT_KINDS), op_where)
             _choice(operation, "power_feed", set(speeds.FEED_MOTIONS), op_where)
             if "power_feed" in operation and "settings" not in operation:
                 raise PlanError(
                     f"{op_where}.power_feed: requires a settings feed_mm_rev"
                 )
+            _turning_support(operation, op_where)
             _turning_cuts(operation, op_where)
             _turning_step(operation, op_where)
             _cutting_settings(operation, op_where)

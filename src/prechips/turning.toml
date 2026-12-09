@@ -1,4 +1,4 @@
-# Prototype static longitudinal-turning, milling and drilling screens, not
+# Prototype static turning, milling and drilling screens, not
 # machining approval.
 # References: Machinery's Handbook corpus/pages/NNNN.md (PDF page NNNN).
 # Coefficients below are condition/family proxies, not measured stock properties.
@@ -129,8 +129,92 @@ drill_kd = 14000.0
 # cases2-3 (pinned supports at actual load position). Round I=pi*D^4/64:
 # PDF0576/p255. Follower uses chuck/pad point supports only AFTER land engagement.
 # Uniform minimum section is conservative for stepped solid round sections;
-# no hollow stock, gaps, profiles, machine compliance, chatter, thermal effects,
-# plasticity, axial-force buckling, or motion/physical setup certification.
+# no hollow stock (except bored parting/boring annuli), gaps, profiles, machine
+# compliance, chatter, thermal effects, plasticity, axial-force buckling, or
+# motion/physical setup certification.
+
+[parting]
+# Parting (cut_kind = "parting") and grooving (cut_kind = "grooving") screens.
+# Full-width radial plunging: tangential cutting force Ft pushes the blade
+# downward and the work upward away from the blade while plunge thrust
+# Fr = Ft * radial_ratio pushes radially away; resultant transverse workpiece
+# load is Ft * sqrt(1 + radial_ratio^2).
+# AUTHORED plunge thrust ratio, not a universal measurement (orthogonal plunge
+# thrust is typically 0.4-0.6 of Ft).
+radial_ratio = 0.5
+# Table 5, PDF 1408 / printed 1087: normal roughing/plunge wear factor.
+wear = 1.30
+# Maximum unsupported chuck overhang L/D at a parting cut station (rule of thumb:
+# part off close to the chuck jaws, typically <= 1.5-2 diameters unsupported).
+overhang_ld_max = 2.0
+# Maximum blade projection over blade width (L_b / w). Standard parting/grooving
+# blade catalogs (e.g. Sandvik CoroCut QD, Kennametal A4) rate parting blades up
+# to roughly 10-12x blade width before excessive lateral wander and chatter.
+blade_stickout_width_max = 12.0
+# Minimum blade projection past the radial cut depth so the holder clears the OD.
+blade_clearance_mm = 0.5
+# Tool shank/blade moduli used when blade_height_mm is declared: steel/HSS 30 Mpsi
+# proxy (PDF0795/p474); cemented tungsten carbide ~84 Mpsi family proxy (~2.8x steel).
+steel_modulus_gpa = 207.0
+carbide_modulus_gpa = 580.0
+# Minimum weak-axis Euler buckling factor of safety (cantilever column, K = 2)
+# under plunge thrust Fr when blade_height_mm is declared.
+buckling_safety_factor = 3.0
+
+[boring]
+# Internal boring (cut_kind = "boring"): boring-bar cantilever bending, bar L/D
+# slenderness, bore clearance, reach, and optional annular workpiece bending in
+# series. Deflection limit is [limits] rough_mm / finish_mm (diameter error ~ 2x).
+# AUTHORED radial force ratio Fr/Ft, same basis as [force].radial_ratio.
+radial_ratio = 1.0
+# Standard boring-bar L/D overhang limits (Sandvik Coromant Boring Handbook,
+# Kennametal boring guidelines): 4xD for steel/HSS shanks, 6xD for solid carbide.
+steel_max_ld = 4.0
+carbide_max_ld = 6.0
+# Shank moduli: steel 30 Mpsi proxy (PDF0795/p474), carbide ~84 Mpsi proxy.
+steel_modulus_gpa = 207.0
+carbide_modulus_gpa = 580.0
+# Minimum ratio of starting bore diameter to boring-bar diameter (D_start / D_bar)
+# for cutting head and chip-evacuation clearance (typical catalog range 1.20-1.33).
+min_bore_ratio = 1.20
+# Minimum bar stickout past bore_depth_mm so the bar holder clears the work face.
+holder_clearance_mm = 0.5
+
+[facing]
+# Facing (cut_kind = "facing"): end facing (chuck_only) and shoulder facing
+# (chuck_only or tailstock). Transverse deflection does not double into diameter
+# error as in longitudinal turning; finish_mm matches [milling].finish_mm (~.001 in).
+rough_mm = 0.10
+finish_mm = 0.025
+# AUTHORED cross-feed thrust ratio Fr/Ft; resultant transverse load is
+# Ft * sqrt(1 + radial_ratio^2).
+radial_ratio = 0.5
+# Maximum unsupported chuck overhang L/D for facing the end of a cantilevered bar.
+overhang_ld_max = 3.0
+
+[threading]
+# External single-point 60-degree threading (cut_kind = "threading"): pass-depth
+# fraction screen and workpiece radial bending over the threaded traverse.
+# Pitch-diameter tolerances (ASME B1.1 2A / ISO 6g) are wider than tight turned
+# journals; finish_mm (~.001 in radial) screens spring/sizing passes without
+# false positives on rigid short stubs.
+rough_mm = 0.10
+finish_mm = 0.025
+# AUTHORED radial separating force ratio Fr/Ft for a 60-degree V-point tool
+# (near tan 30 deg = 0.577 on a flank cut).
+radial_ratio = 0.6
+# Standard 60-degree external thread radial depth / pitch: 17/24 * sqrt(3)/2 =
+# 0.61343 (ASME B1.1 / ISO 68-1 h3). Override together with flank_half_angle_deg
+# for other symmetric V-thread forms (e.g. 55-degree Whitworth); flat-root
+# trapezoidal forms such as Acme are not modeled by the V-groove area.
+depth_factor = 0.61343
+# Symmetric V-thread flank half-angle in degrees (30 deg for 60-degree Unified/ISO).
+flank_half_angle_deg = 30.0
+# Maximum radial depth of any single pass as a fraction of full thread depth
+# (Sandvik CoroThread / handbook multi-pass schedules cap the heaviest first
+# pass near 30-35% of thread depth and finishing passes much lighter).
+rough_pass_depth_fraction = 0.35
+finish_pass_depth_fraction = 0.15
 
 [milling]
 # Milling and drilling bending at the cut station, compared per declared

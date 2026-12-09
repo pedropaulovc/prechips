@@ -877,7 +877,7 @@ def test_output_cannot_replace_active_turning_config(
     ("old", "new", "message"),
     [
         ('machine_kind = "lathe"', 'machine_kind = "mill"', "machine_kind"),
-        ('cut_kind = "longitudinal_turning"', 'cut_kind = "facing"', "cut_kind"),
+        ('cut_kind = "longitudinal_turning"', 'cut_kind = "knurling"', "cut_kind"),
         ('phase = "finish"', 'phase = "polish"', "phase"),
         ('kind = "chuck_only"', 'kind = "steady"', "kind"),
         (
@@ -1031,3 +1031,135 @@ def test_explicitly_out_of_scope_operations_need_no_turning_inputs(
     result, out = run_turning_cli(tmp_path, text, "--profile", str(profile))
     assert result.returncode == 0, result.stderr
     assert "turning_deflection" not in out.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("cut_kind", "cut_toml", "op_support"),
+    [
+        (
+            "parting",
+            (
+                'name = "Part off"\nphase = "rough"\ncut_z_mm = 10.0\n'
+                "start_diameter_mm = 12.7\nfeed_mm_rev = 0.0254\n"
+                "blade_width_mm = 1.5875\nblade_stickout_mm = 10.0\n"
+                'blade_height_mm = 12.7\nblade_material = "steel"\n'
+            ),
+            'turning_support = { kind = "chuck_only", chuck_z_mm = 0.0 }\n',
+        ),
+        (
+            "grooving",
+            (
+                'name = "Relief"\nphase = "rough"\ncut_z_mm = 10.0\n'
+                "start_diameter_mm = 12.7\nend_diameter_mm = 9.0\n"
+                "feed_mm_rev = 0.0254\nblade_width_mm = 1.5875\nblade_stickout_mm = 5.0\n"
+            ),
+            "",
+        ),
+        (
+            "boring",
+            (
+                'name = "Bore"\nphase = "finish"\nstart_diameter_mm = 16.0\n'
+                "end_diameter_mm = 18.0\nbore_depth_mm = 25.0\nbar_diameter_mm = 12.7\n"
+                'bar_stickout_mm = 38.0\nbar_material = "carbide"\n'
+                "max_radial_doc_mm = 0.1\nfeed_mm_rev = 0.0508\n"
+            ),
+            "",
+        ),
+        (
+            "facing",
+            (
+                'name = "Face"\nphase = "rough"\ncut_z_mm = 12.7\n'
+                "start_diameter_mm = 12.7\nmax_axial_doc_mm = 0.5\nfeed_mm_rev = 0.1016\n"
+            ),
+            "",
+        ),
+        (
+            "threading",
+            (
+                'name = "Thread"\nphase = "rough"\nstart_z_mm = 20.0\nend_z_mm = 5.0\n'
+                "major_diameter_mm = 10.0\npitch_mm = 1.5\nmax_pass_depth_mm = 0.15\n"
+            ),
+            "",
+        ),
+    ],
+)
+def test_cli_accepts_new_turning_cut_kinds_silently(
+    tmp_path, cut_kind, cut_toml, op_support, run_turning_cli
+):
+    profile, config = turning_profile(tmp_path)
+    config.write_text("[limits]\nfinish_mm = 0.005\n", encoding="utf-8")
+    base = TURNING_PLAN.split("\n[[setups.operations.turning_cuts]]")[0]
+    text = (
+        base.replace(
+            'cut_kind = "longitudinal_turning"',
+            f'cut_kind = "{cut_kind}"\n{op_support}'.rstrip(),
+        )
+        + f"\n[[setups.operations.turning_cuts]]\n{cut_toml}"
+    )
+    result, out = run_turning_cli(tmp_path, text, "--profile", str(profile))
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert "turning_deflection" not in out.read_text(encoding="utf-8")
+
+
+def test_cli_rejects_invalid_boring_and_parting_enums_when_check_disabled(
+    tmp_path, run_turning_cli
+):
+    base = TURNING_PLAN.split("\n[[setups.operations.turning_cuts]]")[0]
+    bad_bore = (
+        base.replace('cut_kind = "longitudinal_turning"', 'cut_kind = "boring"')
+        + '\n[[setups.operations.turning_cuts]]\nname = "Bore"\nphase = "rough"\n'
+        'bar_material = "titanium"\n'
+    )
+    result, out = run_turning_cli(
+        tmp_path, bad_bore, "--profile", stock_free_profile(tmp_path)
+    )
+    assert result.returncode == 2
+    assert "bar_material" in result.stderr
+    assert not out.exists()
+
+    wrong_field = (
+        base.replace('cut_kind = "longitudinal_turning"', 'cut_kind = "facing"')
+        + '\n[[setups.operations.turning_cuts]]\nname = "Face"\nphase = "rough"\n'
+        "blade_width_mm = 1.5\n"
+    )
+    result, out = run_turning_cli(
+        tmp_path, wrong_field, "--profile", stock_free_profile(tmp_path)
+    )
+    assert result.returncode == 2
+    assert "unknown field(s): blade_width_mm" in result.stderr
+    assert not out.exists()
+
+
+def test_operation_turning_support_binds_native_precision(tmp_path, run_turning_cli):
+    from prechips.traveler import load_plan
+
+    profile, config = turning_profile(tmp_path)
+    config.write_text("[limits]\nfinish_mm = 0.005\n", encoding="utf-8")
+    chuck_z = -0.123456789
+    base = TURNING_PLAN.split("\n[[setups.operations.turning_cuts]]")[0]
+    text = (
+        base.replace(
+            "[[tools]]", f"[parameters]\nchuck_z = {chuck_z!r}\n\n[[tools]]", 1
+        )
+        .replace(
+            'turning_support = { kind = "chuck_only", chuck_z_mm = 0.0 }',
+            'turning_support = { kind = "tailstock", chuck_z_mm = 0.0, centre_z_mm = 60.0 }',
+        )
+        .replace(
+            'cut_kind = "longitudinal_turning"',
+            'cut_kind = "parting"\n'
+            'turning_support = { kind = "chuck_only", chuck_z_mm = "{{process.chuck_z}}" }',
+        )
+        + '\n[[setups.operations.turning_cuts]]\nname = "Part off"\nphase = "rough"\n'
+        "cut_z_mm = 10.0\nstart_diameter_mm = 12.7\nfeed_mm_rev = 0.0254\n"
+        "blade_width_mm = 1.5875\nblade_stickout_mm = 10.0\n"
+    )
+    result, out = run_turning_cli(tmp_path, text, "--profile", str(profile))
+    assert result.returncode == 0, result.stderr
+    assert out.exists()
+    loaded = load_plan(tmp_path / "plan.toml")
+    assert (
+        loaded.data["setups"][0]["operations"][0]["turning_support"]["chuck_z_mm"]
+        == chuck_z
+    )

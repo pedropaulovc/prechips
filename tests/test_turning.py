@@ -671,3 +671,813 @@ def test_turning_step_outside_longitudinal_turning_contradicts(machine):
     ]
     with pytest.raises(TurningError, match="contradicts"):
         check_turning_deflection(plan, load_config(None))
+
+
+def _mode_plan(
+    cut_kind,
+    cut,
+    *,
+    support=None,
+    op_support=None,
+    material="steel_1018",
+    include_support=True,
+):
+    operation = {"cut_kind": cut_kind, "turning_cuts": [cut]}
+    if op_support is not None:
+        operation["turning_support"] = op_support
+    setup = {
+        "title": "Lathe op",
+        "machine_kind": "lathe",
+        "operations": [operation],
+    }
+    if include_support:
+        setup["turning_support"] = support or {"kind": "chuck_only", "chuck_z_mm": 0.0}
+    return LoadedPlan(
+        data={"turning_material": material, "setups": [setup]},
+        path=Path("synthetic.toml"),
+        cad=None,
+        parameters={},
+        shop=None,
+        shop_data={},
+    )
+
+
+def _parting_cut(**changes):
+    cut = {
+        "name": "part off",
+        "phase": "rough",
+        "cut_z_mm": 10.0,
+        "start_diameter_mm": 12.7,
+        "feed_mm_rev": 0.0254,
+        "blade_width_mm": 1.5875,
+        "blade_stickout_mm": 10.0,
+    }
+    cut.update(changes)
+    return cut
+
+
+def _grooving_cut(**changes):
+    cut = {
+        "name": "relief groove",
+        "phase": "rough",
+        "cut_z_mm": 10.0,
+        "start_diameter_mm": 12.7,
+        "end_diameter_mm": 9.0,
+        "feed_mm_rev": 0.0254,
+        "blade_width_mm": 1.5875,
+        "blade_stickout_mm": 5.0,
+    }
+    cut.update(changes)
+    return cut
+
+
+def _boring_cut(**changes):
+    cut = {
+        "name": "bore finish",
+        "phase": "finish",
+        "start_diameter_mm": 16.0,
+        "end_diameter_mm": 18.0,
+        "bore_depth_mm": 25.0,
+        "bar_diameter_mm": 12.7,
+        "bar_stickout_mm": 38.0,
+        "bar_material": "steel",
+        "max_radial_doc_mm": 0.10,
+        "feed_mm_rev": 0.0508,
+    }
+    cut.update(changes)
+    return cut
+
+
+def _facing_cut(**changes):
+    cut = {
+        "name": "face end",
+        "phase": "rough",
+        "cut_z_mm": 12.7,
+        "start_diameter_mm": 12.7,
+        "max_axial_doc_mm": 0.508,
+        "feed_mm_rev": 0.1016,
+    }
+    cut.update(changes)
+    return cut
+
+
+def _threading_cut(**changes):
+    cut = {
+        "name": "M10x1.5 rough",
+        "phase": "rough",
+        "start_z_mm": 20.0,
+        "end_z_mm": 5.0,
+        "major_diameter_mm": 10.0,
+        "pitch_mm": 1.5,
+        "max_pass_depth_mm": 0.15,
+    }
+    cut.update(changes)
+    return cut
+
+
+# --- Parting and grooving ---
+
+
+def test_parting_solid_and_annular_analytic_oracles(tmp_path):
+    config_path = _oracle_config(tmp_path)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + "[parting]\nradial_ratio=0.5\nwear=1.0\noverhang_ld_max=2.0\n"
+        "blade_stickout_width_max=12.0\nblade_clearance_mm=0.5\n"
+        "steel_modulus_gpa=200.0\ncarbide_modulus_gpa=600.0\n"
+        "buckling_safety_factor=3.0\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(config_path)
+    # 0.1 in wide blade x 0.01 in/rev feed => Ft = 396000 * 0.001 lbf = 396 lbf
+    ft = 396.0 * 4.4482216152605
+    transverse = ft * math.hypot(1.0, 0.5)
+    # Solid D20 bar at L15 cantilever, E=200000 N/mm2.
+    inertia_solid = math.pi * 20.0**4 / 64
+    expected_solid = transverse * 15.0**3 / (3 * 200000 * inertia_solid)
+    cut = _parting_cut(
+        cut_z_mm=15.0,
+        start_diameter_mm=20.0,
+        feed_mm_rev=0.254,
+        blade_width_mm=2.54,
+        blade_stickout_mm=12.0,
+        max_deflection_mm=expected_solid * 1.000001,
+    )
+    check_turning_deflection(_mode_plan("parting", cut), cfg)
+    cut["max_deflection_mm"] = expected_solid * 0.999999
+    with pytest.raises(TurningError, match="estimated parting deflection"):
+        check_turning_deflection(_mode_plan("parting", cut), cfg)
+
+    # Hollow (bored) OD20 / ID16 tube: annular I drops by 1 - (16/20)^4 = 0.5904,
+    # while required radial cut depth shrinks to (20 - 16)/2 = 2 mm.
+    inertia_hollow = math.pi * (20.0**4 - 16.0**4) / 64
+    expected_hollow = transverse * 15.0**3 / (3 * 200000 * inertia_hollow)
+    hollow = _parting_cut(
+        cut_z_mm=15.0,
+        start_diameter_mm=20.0,
+        end_diameter_mm=16.0,
+        feed_mm_rev=0.254,
+        blade_width_mm=2.54,
+        blade_stickout_mm=3.0,
+        max_deflection_mm=expected_hollow * 1.000001,
+    )
+    check_turning_deflection(_mode_plan("parting", hollow), cfg)
+    hollow["max_deflection_mm"] = expected_hollow * 0.999999
+    with pytest.raises(TurningError, match="annulus OD Ø20 / bore Ø16 mm"):
+        check_turning_deflection(_mode_plan("parting", hollow), cfg)
+
+
+def test_parting_blade_bending_and_buckling_screens(tmp_path):
+    cfg = load_config(None)
+    # Standard P1 HSS blade (1/16 x 1/2 in) on Ø1/2 in 1018 passes cleanly.
+    cut = _parting_cut(blade_height_mm=12.7)
+    check_turning_deflection(_mode_plan("parting", cut), cfg)
+
+    # Blade bending adds in series with workpiece bending; carbide is ~2.8x stiffer.
+    short_bar = _parting_cut(
+        cut_z_mm=1.0,
+        start_diameter_mm=25.4,
+        blade_width_mm=1.5875,
+        blade_stickout_mm=15.0,
+        blade_height_mm=6.0,
+        blade_material="steel",
+        max_deflection_mm=0.02,
+    )
+    with pytest.raises(TurningError, match="steel blade"):
+        check_turning_deflection(_mode_plan("parting", short_bar), cfg)
+    short_bar["blade_material"] = "carbide"
+    check_turning_deflection(_mode_plan("parting", short_bar), cfg)
+
+    # Weak-axis Euler buckling under plunge thrust refuses an overly thin blade
+    # when blade_stickout_width_max is relaxed in a custom config.
+    relaxed = tmp_path / "relaxed.toml"
+    relaxed.write_text("[parting]\nblade_stickout_width_max=50.0\n", encoding="utf-8")
+    relaxed_cfg = load_config(relaxed)
+    thin = _parting_cut(
+        cut_z_mm=5.0,
+        start_diameter_mm=20.0,
+        feed_mm_rev=0.1016,
+        blade_width_mm=0.4,
+        blade_stickout_mm=14.0,
+        blade_height_mm=4.0,
+        blade_material="steel",
+    )
+    with pytest.raises(TurningError, match="Euler buckling limit"):
+        check_turning_deflection(_mode_plan("parting", thin), relaxed_cfg)
+
+    # Wide, shallow grooving blade (width > height): weak axis is vertical
+    # (i_vert < i_lat), so buckling checks min(blade_rigidity, lat_rigidity).
+    wide_shallow = _grooving_cut(
+        cut_z_mm=5.0,
+        start_diameter_mm=25.0,
+        end_diameter_mm=20.0,
+        feed_mm_rev=0.1016,
+        blade_width_mm=8.0,
+        blade_height_mm=0.8,
+        blade_stickout_mm=16.0,
+        blade_material="steel",
+    )
+    with pytest.raises(TurningError, match="Euler buckling limit"):
+        check_turning_deflection(_mode_plan("grooving", wide_shallow), relaxed_cfg)
+
+    # Overflowing cutting force reports numerical range before buckling.
+    huge = tmp_path / "huge.toml"
+    huge.write_text(
+        "[materials.steel_1018]\nunit_power_hp_min_per_in3=1e305\n"
+        "elastic_modulus_gpa=207.0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        TurningError, match="numerical range exceeded in bending estimate"
+    ):
+        check_turning_deflection(
+            _mode_plan("parting", _parting_cut(blade_height_mm=12.7)),
+            load_config(huge),
+        )
+
+
+def test_parting_light_feed_bounds_conservatively_at_first_table_row():
+    cfg = load_config(None)
+    # 0.02 mm/rev (< 0.001 in/rev) is bounded at row 1 rather than refused for extrapolation.
+    cut = _parting_cut(feed_mm_rev=0.02)
+    check_turning_deflection(_mode_plan("parting", cut), cfg)
+    cut["max_deflection_mm"] = 1e-9
+    with pytest.raises(TurningError, match=r"bounded at the 0\.001 in/rev table row"):
+        check_turning_deflection(_mode_plan("parting", cut), cfg)
+    # Feeds above the top of Table 4 still refuse with no extrapolation.
+    with pytest.raises(TurningError, match="no extrapolation"):
+        check_turning_deflection(
+            _mode_plan("parting", _parting_cut(feed_mm_rev=2.0)), cfg
+        )
+
+
+def test_parting_operation_support_overrides_tailstock_setup():
+    cfg = load_config(None)
+    tailstock = {"kind": "tailstock", "chuck_z_mm": 0.0, "centre_z_mm": 60.0}
+    with pytest.raises(TurningError, match="parting requires chuck_only support"):
+        check_turning_deflection(
+            _mode_plan("parting", _parting_cut(), support=tailstock), cfg
+        )
+    # Withdrawing the tailstock for part-off via operation-level turning_support passes.
+    check_turning_deflection(
+        _mode_plan(
+            "parting",
+            _parting_cut(),
+            support=tailstock,
+            op_support={"kind": "chuck_only", "chuck_z_mm": 0.0},
+        ),
+        cfg,
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        (
+            {"cut_z_mm": 26.0},
+            r"parting overhang 26 mm.*exceeds parting\.overhang_ld_max 2",
+        ),
+        ({"blade_stickout_mm": 6.5}, "less than radial cut depth"),
+        (
+            {"blade_stickout_mm": 20.0},
+            r"blade stickout/width.*exceeds parting\.blade_stickout_width_max",
+        ),
+        ({"end_diameter_mm": 12.7}, "start_diameter_mm must exceed end_diameter_mm"),
+        (
+            {"end_diameter_mm": 8.0, "minimum_diameter_mm": 7.5},
+            "must be smaller than workpiece section",
+        ),
+        ({"blade_material": "carbide"}, "blade_material requires blade_height_mm"),
+        ({"cut_z_mm": 0.0}, "cut_z_mm must differ from chuck_z_mm"),
+    ],
+)
+def test_parting_refusals(changes, message):
+    with pytest.raises(TurningError, match=message):
+        check_turning_deflection(
+            _mode_plan("parting", _parting_cut(**changes)), load_config(None)
+        )
+
+
+def test_grooving_chuck_only_and_tailstock_support_and_refusals():
+    cfg = load_config(None)
+    # Chuck-only and tailstock grooving pass.
+    check_turning_deflection(_mode_plan("grooving", _grooving_cut()), cfg)
+    tailstock = {"kind": "tailstock", "chuck_z_mm": 0.0, "centre_z_mm": 60.0}
+    check_turning_deflection(
+        _mode_plan("grooving", _grooving_cut(cut_z_mm=30.0), support=tailstock), cfg
+    )
+    # Follower rest is refused for single-station grooving.
+    with pytest.raises(TurningError, match="grooving supports chuck_only or tailstock"):
+        check_turning_deflection(
+            _mode_plan("grooving", _grooving_cut(cut_z_mm=30.0), support=_follower()),
+            cfg,
+        )
+    # end_diameter_mm is mandatory and positive on grooving.
+    missing_end = _grooving_cut()
+    del missing_end["end_diameter_mm"]
+    with pytest.raises(TurningError, match="end_diameter_mm: expected a finite"):
+        check_turning_deflection(_mode_plan("grooving", missing_end), cfg)
+    with pytest.raises(TurningError, match="end_diameter_mm: expected a positive"):
+        check_turning_deflection(
+            _mode_plan("grooving", _grooving_cut(end_diameter_mm=0.0)), cfg
+        )
+    # Station at or outside chuck-to-centre span refuses.
+    with pytest.raises(TurningError, match="strictly within the chuck-to-centre span"):
+        check_turning_deflection(
+            _mode_plan("grooving", _grooving_cut(cut_z_mm=60.0), support=tailstock), cfg
+        )
+    # Slender unsupported cantilever bends excessively at groove root.
+    with pytest.raises(TurningError, match="estimated grooving deflection"):
+        check_turning_deflection(
+            _mode_plan(
+                "grooving",
+                _grooving_cut(
+                    cut_z_mm=45.0,
+                    start_diameter_mm=6.35,
+                    end_diameter_mm=4.0,
+                    blade_stickout_mm=3.0,
+                ),
+            ),
+            cfg,
+        )
+
+
+# --- Internal boring ---
+
+
+def test_boring_steel_vs_carbide_ld_and_stiffness_oracle():
+    cfg = load_config(None)
+    # Steel bar at L/D = 38 / 12.7 = 2.99 passes finish limit 0.005 mm.
+    check_turning_deflection(
+        _mode_plan("boring", _boring_cut(), include_support=False), cfg
+    )
+    # Steel bar at L/D = 52 / 12.7 = 4.09 refuses steel_max_ld = 4.0.
+    long_bar = _boring_cut(bar_stickout_mm=52.0, bore_depth_mm=45.0)
+    with pytest.raises(
+        TurningError,
+        match=r"steel boring bar L/D 4\.09.*exceeds boring\.steel_max_ld 4",
+    ):
+        check_turning_deflection(
+            _mode_plan("boring", long_bar, include_support=False), cfg
+        )
+    # Same overhang with carbide bar (L/D 4.09 <= 6.0) passes!
+    carbide = dict(long_bar, bar_material="carbide")
+    check_turning_deflection(_mode_plan("boring", carbide, include_support=False), cfg)
+    # Carbide bar above L/D 6.0 refuses.
+    too_long = dict(carbide, bar_stickout_mm=78.0)
+    with pytest.raises(
+        TurningError, match=r"carbide boring bar L/D.*exceeds boring\.carbide_max_ld 6"
+    ):
+        check_turning_deflection(
+            _mode_plan("boring", too_long, include_support=False), cfg
+        )
+
+    # Deflection scales strictly with 1/E_bar (207 vs 580 GPa).
+    deflections = {}
+    for mat in ("steel", "carbide"):
+        cut = _boring_cut(bar_material=mat, max_deflection_mm=1e-9)
+        with pytest.raises(TurningError) as caught:
+            check_turning_deflection(
+                _mode_plan("boring", cut, include_support=False), cfg
+            )
+        found = re.search(
+            r"estimated radial boring deflection ([\d.e+-]+) mm", str(caught.value)
+        )
+        deflections[mat] = float(found.group(1))
+    assert deflections["carbide"] / deflections["steel"] == pytest.approx(
+        207.0 / 580.0, rel=1e-5
+    )
+
+
+def test_boring_clearance_reach_and_series_workpiece_deflection():
+    cfg = load_config(None)
+    # Exact 1.20 ratio passes (5/8 bar in 3/4 pilot: 19.05 / 15.875 == 1.20).
+    exact_fit = _boring_cut(
+        bar_diameter_mm=15.875,
+        start_diameter_mm=19.05,
+        end_diameter_mm=22.0,
+        bar_stickout_mm=40.0,
+    )
+    check_turning_deflection(
+        _mode_plan("boring", exact_fit, include_support=False), cfg
+    )
+    # Below 1.20 ratio refuses.
+    tight = _boring_cut(bar_diameter_mm=12.7, start_diameter_mm=15.0)
+    with pytest.raises(TurningError, match=r"below boring\.min_bore_ratio 1\.2"):
+        check_turning_deflection(
+            _mode_plan("boring", tight, include_support=False), cfg
+        )
+    # Insufficient bar stickout for bore depth refuses.
+    short_reach = _boring_cut(bore_depth_mm=38.0, bar_stickout_mm=38.2)
+    with pytest.raises(TurningError, match="less than bore_depth_mm"):
+        check_turning_deflection(
+            _mode_plan("boring", short_reach, include_support=False), cfg
+        )
+    # end_diameter_mm <= start_diameter_mm refuses.
+    with pytest.raises(
+        TurningError, match="end_diameter_mm must exceed start_diameter_mm"
+    ):
+        check_turning_deflection(
+            _mode_plan(
+                "boring", _boring_cut(end_diameter_mm=16.0), include_support=False
+            ),
+            cfg,
+        )
+    # Tailstock support refuses unless overridden to chuck_only on the operation.
+    tailstock = {"kind": "tailstock", "chuck_z_mm": 0.0, "centre_z_mm": 80.0}
+    with pytest.raises(TurningError, match="boring requires chuck_only support"):
+        check_turning_deflection(
+            _mode_plan("boring", _boring_cut(), support=tailstock), cfg
+        )
+    check_turning_deflection(
+        _mode_plan(
+            "boring",
+            _boring_cut(),
+            support=tailstock,
+            op_support={"kind": "chuck_only", "chuck_z_mm": 0.0},
+        ),
+        cfg,
+    )
+    # Thin-walled overhanging tube adds workpiece deflection in series and fails
+    # finish limit even though the carbide bar alone easily passes.
+    tube = _boring_cut(
+        bar_material="carbide",
+        workpiece_od_mm=19.0,
+        cut_z_mm=80.0,
+    )
+    with pytest.raises(
+        TurningError,
+        match=r"carbide bar .* \+ workpiece .* \(annulus OD Ø19 / bore Ø18 mm\)",
+    ):
+        check_turning_deflection(_mode_plan("boring", tube), cfg)
+    # Thick rigid wall at short overhang passes with workpiece deflection included.
+    rigid_tube = _boring_cut(
+        bar_material="carbide",
+        workpiece_od_mm=35.0,
+        cut_z_mm=30.0,
+    )
+    check_turning_deflection(_mode_plan("boring", rigid_tube), cfg)
+    # Bore through OD refuses.
+    with pytest.raises(
+        TurningError, match="workpiece_od_mm Ø18 mm must exceed end_diameter_mm"
+    ):
+        check_turning_deflection(
+            _mode_plan("boring", _boring_cut(workpiece_od_mm=18.0, cut_z_mm=20.0)), cfg
+        )
+    # Incomplete workpiece pair or missing turning_support refuses.
+    with pytest.raises(TurningError, match="must be declared together"):
+        check_turning_deflection(
+            _mode_plan("boring", _boring_cut(workpiece_od_mm=30.0)), cfg
+        )
+    with pytest.raises(TurningError, match="require turning_support"):
+        check_turning_deflection(
+            _mode_plan(
+                "boring",
+                _boring_cut(workpiece_od_mm=30.0, cut_z_mm=20.0),
+                include_support=False,
+            ),
+            cfg,
+        )
+
+
+# --- Facing ---
+
+
+def test_facing_short_stickout_passes_and_analytic_oracle(tmp_path):
+    cfg = load_config(None)
+    # Standard short-stickout rough and finish facing pass without false positives
+    # (including a slender Ø3/16 in O1 rod 0.5 in out of a collet).
+    check_turning_deflection(_mode_plan("facing", _facing_cut()), cfg)
+    slender_o1 = _facing_cut(
+        phase="finish",
+        cut_z_mm=12.7,
+        start_diameter_mm=4.7625,
+        max_axial_doc_mm=0.127,
+        feed_mm_rev=0.1016,
+    )
+    check_turning_deflection(_mode_plan("facing", slender_o1, material="steel_o1"), cfg)
+
+    # Analytic oracle on chuck_only cantilever.
+    config_path = _oracle_config(tmp_path)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + "[facing]\nrough_mm=1.0\nfinish_mm=1.0\nradial_ratio=0.5\noverhang_ld_max=3.0\n",
+        encoding="utf-8",
+    )
+    ocfg = load_config(config_path)
+    ft = 396.0 * 4.4482216152605  # 0.1 in axial DOC x 0.01 in/rev feed
+    transverse = ft * math.hypot(1.0, 0.5)
+    expected = transverse * 20.0**3 / (3 * 200000 * math.pi * 10.0**4 / 64)
+    cut = _facing_cut(
+        phase="finish",
+        cut_z_mm=20.0,
+        start_diameter_mm=10.0,
+        max_axial_doc_mm=2.54,
+        feed_mm_rev=0.254,
+        max_deflection_mm=expected * 1.000001,
+    )
+    check_turning_deflection(_mode_plan("facing", cut), ocfg)
+    cut["max_deflection_mm"] = expected * 0.999999
+    with pytest.raises(TurningError, match="estimated transverse facing bending"):
+        check_turning_deflection(_mode_plan("facing", cut), ocfg)
+
+
+def test_facing_overhang_shoulder_and_tailstock_rules():
+    cfg = load_config(None)
+    # Excessive unsupported overhang refuses facing.overhang_ld_max = 3.0.
+    with pytest.raises(
+        TurningError, match=r"facing overhang 40 mm.*exceeds facing\.overhang_ld_max 3"
+    ):
+        check_turning_deflection(
+            _mode_plan("facing", _facing_cut(cut_z_mm=40.0, start_diameter_mm=12.7)),
+            cfg,
+        )
+    # Shoulder facing on tailstock with positive end_diameter_mm passes.
+    tailstock = {"kind": "tailstock", "chuck_z_mm": 0.0, "centre_z_mm": 80.0}
+    shoulder = _facing_cut(
+        cut_z_mm=30.0,
+        start_diameter_mm=16.0,
+        end_diameter_mm=8.0,
+        max_axial_doc_mm=0.25,
+    )
+    check_turning_deflection(_mode_plan("facing", shoulder, support=tailstock), cfg)
+    # Facing to centre (end_diameter_mm omitted / 0) refuses on tailstock.
+    with pytest.raises(TurningError, match="facing to centre.*contradicts tailstock"):
+        check_turning_deflection(
+            _mode_plan("facing", _facing_cut(cut_z_mm=30.0), support=tailstock), cfg
+        )
+    # Follower rest refuses on facing.
+    with pytest.raises(TurningError, match="facing supports chuck_only or tailstock"):
+        check_turning_deflection(
+            _mode_plan("facing", shoulder, support=_follower()), cfg
+        )
+
+
+# --- Single-point threading ---
+
+
+def test_threading_passes_and_analytic_oracle(tmp_path):
+    cfg = load_config(None)
+    # M10x1.5 rough & finish on short chuck_only overhang pass cleanly.
+    check_turning_deflection(_mode_plan("threading", _threading_cut()), cfg)
+    check_turning_deflection(
+        _mode_plan(
+            "threading",
+            _threading_cut(
+                name="M10x1.5 finish", phase="finish", max_pass_depth_mm=0.02
+            ),
+        ),
+        cfg,
+    )
+    # Tailstock and follower rest both work on threading.
+    tailstock = {"kind": "tailstock", "chuck_z_mm": 0.0, "centre_z_mm": 50.0}
+    check_turning_deflection(
+        _mode_plan(
+            "threading",
+            _threading_cut(
+                start_z_mm=35.0,
+                end_z_mm=20.0,
+                major_diameter_mm=6.35,
+                pitch_mm=1.27,
+                max_pass_depth_mm=0.05,
+            ),
+            support=tailstock,
+        ),
+        cfg,
+    )
+    # Analytic oracle verifying 60-deg V-groove area, root diameter, and cantilever bending.
+    config_path = _oracle_config(tmp_path)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8")
+        + "[threading]\nrough_mm=1.0\nfinish_mm=1.0\nradial_ratio=0.6\n"
+        "depth_factor=0.61343\nrough_pass_depth_fraction=0.35\n"
+        "finish_pass_depth_fraction=0.15\n",
+        encoding="utf-8",
+    )
+    ocfg = load_config(config_path)
+    pitch = 1.5
+    h = 0.61343 * pitch
+    dd = 0.15
+    root_dia = 10.0 - 2 * h
+    area_in2 = (dd * (2 * h - dd) / math.sqrt(3)) / (25.4**2)
+    ft = 396000.0 * area_in2 * 4.4482216152605
+    fr = ft * 0.6
+    expected = fr * 20.0**3 / (3 * 200000 * math.pi * root_dia**4 / 64)
+    cut = _threading_cut(max_deflection_mm=expected * 1.000001)
+    check_turning_deflection(_mode_plan("threading", cut), ocfg)
+    cut["max_deflection_mm"] = expected * 0.999999
+    with pytest.raises(TurningError) as caught:
+        check_turning_deflection(_mode_plan("threading", cut), ocfg)
+    assert "estimated radial threading bending" in str(caught.value)
+    assert "over Z 20..5 mm" in str(caught.value)
+    assert "whole traverse" not in str(caught.value)
+
+    # Overriding flank_half_angle_deg scales V-groove area by tan(angle)/tan(30 deg).
+    whitworth = tmp_path / "whitworth.toml"
+    whitworth.write_text(
+        config_path.read_text(encoding="utf-8") + "flank_half_angle_deg=27.5\n",
+        encoding="utf-8",
+    )
+    scale = math.tan(math.radians(27.5)) / math.tan(math.radians(30.0))
+    wcut = _threading_cut(max_deflection_mm=expected * scale * 1.000001)
+    check_turning_deflection(_mode_plan("threading", wcut), load_config(whitworth))
+    wcut["max_deflection_mm"] = expected * scale * 0.999999
+    with pytest.raises(TurningError, match="estimated radial threading bending"):
+        check_turning_deflection(_mode_plan("threading", wcut), load_config(whitworth))
+
+
+def test_threading_pass_depth_kept_range_and_bending_refusals():
+    cfg = load_config(None)
+    # Rough pass > 35% of thread depth refuses.
+    with pytest.raises(
+        TurningError, match=r"exceeds threading\.rough_pass_depth_fraction"
+    ):
+        check_turning_deflection(
+            _mode_plan("threading", _threading_cut(max_pass_depth_mm=0.35)), cfg
+        )
+    # Finish pass > 15% of thread depth refuses.
+    with pytest.raises(
+        TurningError, match=r"exceeds threading\.finish_pass_depth_fraction"
+    ):
+        check_turning_deflection(
+            _mode_plan(
+                "threading", _threading_cut(phase="finish", max_pass_depth_mm=0.15)
+            ),
+            cfg,
+        )
+    # Pitch larger than major diameter refuses nonpositive root.
+    with pytest.raises(TurningError, match="nonpositive root diameter"):
+        check_turning_deflection(
+            _mode_plan(
+                "threading",
+                _threading_cut(
+                    major_diameter_mm=2.0, pitch_mm=2.0, max_pass_depth_mm=0.1
+                ),
+            ),
+            cfg,
+        )
+    # Slender unsupported shaft bends beyond limit.
+    with pytest.raises(TurningError, match="estimated radial threading bending"):
+        check_turning_deflection(
+            _mode_plan(
+                "threading",
+                _threading_cut(
+                    start_z_mm=45.0,
+                    end_z_mm=30.0,
+                    major_diameter_mm=6.35,
+                    pitch_mm=1.27,
+                    max_pass_depth_mm=0.05,
+                ),
+            ),
+            cfg,
+        )
+    # Optional kept range narrows the checked extent (e.g. run-in stub at Z45).
+    kept_cut = _threading_cut(
+        start_z_mm=45.0,
+        end_z_mm=5.0,
+        kept_start_z_mm=15.0,
+        kept_end_z_mm=5.0,
+        major_diameter_mm=6.35,
+        pitch_mm=1.27,
+        max_pass_depth_mm=0.05,
+    )
+    check_turning_deflection(_mode_plan("threading", kept_cut), cfg)
+    with pytest.raises(
+        TurningError,
+        match=r"over kept Z 15\.\.5 mm; whole traverse .* at Z 45 mm",
+    ):
+        check_turning_deflection(
+            _mode_plan("threading", dict(kept_cut, max_deflection_mm=1e-9)), cfg
+        )
+    # Only one of kept_start_z_mm / kept_end_z_mm refuses.
+    with pytest.raises(TurningError, match="must be declared together"):
+        check_turning_deflection(
+            _mode_plan("threading", _threading_cut(kept_start_z_mm=15.0)), cfg
+        )
+    # Light finish spring pass below 0.001 in bounds conservatively at row 1.
+    with pytest.raises(TurningError, match=r"bounded at the 0\.001 in table row"):
+        check_turning_deflection(
+            _mode_plan(
+                "threading",
+                _threading_cut(
+                    phase="finish", max_pass_depth_mm=0.0127, max_deflection_mm=1e-9
+                ),
+            ),
+            cfg,
+        )
+    # Threading refusal distinguishes root diameter vs thinner minimum_diameter_mm.
+    with pytest.raises(TurningError, match=r"model diameter 4 mm"):
+        check_turning_deflection(
+            _mode_plan(
+                "threading",
+                _threading_cut(minimum_diameter_mm=4.0, max_deflection_mm=1e-9),
+            ),
+            cfg,
+        )
+    with pytest.raises(TurningError, match=r"model root diameter 8\.15971 mm"):
+        check_turning_deflection(
+            _mode_plan("threading", _threading_cut(max_deflection_mm=1e-9)), cfg
+        )
+
+
+def test_setup_turning_support_is_validated_even_when_ops_override_or_other():
+    cfg = load_config(None)
+    # Incomplete setup turning_support (missing chuck_z_mm/centre_z_mm) refuses
+    # even when the active op overrides it with a valid chuck_only table.
+    plan = _mode_plan(
+        "parting",
+        _parting_cut(),
+        support={"kind": "tailstock"},
+        op_support={"kind": "chuck_only", "chuck_z_mm": 0.0},
+    )
+    with pytest.raises(TurningError, match=r"turning_support\.chuck_z_mm"):
+        check_turning_deflection(plan, cfg)
+    # Also refuses when all operations in the lathe setup are cut_kind = "other".
+    other_plan = _plan(support={"kind": "tailstock", "chuck_z_mm": 0.0})
+    other_plan.data["setups"][0]["operations"] = [{"cut_kind": "other"}]
+    with pytest.raises(TurningError, match=r"turning_support\.centre_z_mm"):
+        check_turning_deflection(other_plan, cfg)
+    # Programmatic turning_support: None on a boring op refuses as non-table
+    # instead of silently dropping setup support.
+    boring_none = _mode_plan(
+        "boring",
+        _boring_cut(),
+        support={"kind": "tailstock", "chuck_z_mm": 0.0, "centre_z_mm": 80.0},
+    )
+    boring_none.data["setups"][0]["operations"][0]["turning_support"] = None
+    with pytest.raises(TurningError, match=r"Op 10\.turning_support: expected a table"):
+        check_turning_deflection(boring_none, cfg)
+
+
+@pytest.mark.parametrize(
+    "cut_kind", ["parting", "grooving", "boring", "facing", "threading"]
+)
+def test_turning_step_and_machine_other_contradictions_for_new_cut_kinds(cut_kind):
+    cfg = load_config(None)
+    # turning_step is strictly for longitudinal_turning.
+    cut_by_kind = {
+        "parting": _parting_cut(),
+        "grooving": _grooving_cut(),
+        "boring": _boring_cut(),
+        "facing": _facing_cut(),
+        "threading": _threading_cut(),
+    }
+    plan = _mode_plan(cut_kind, cut_by_kind[cut_kind])
+    plan.data["setups"][0]["operations"][0]["turning_step"] = {
+        "length_mm": 2.0,
+        "load_diameter_mm": 10.0,
+    }
+    with pytest.raises(
+        TurningError, match=f"cut_kind {cut_kind} contradicts turning_step"
+    ):
+        check_turning_deflection(plan, cfg)
+    # Non-lathe machine_kind contradicts any active cut_kind.
+    other_plan = _mode_plan(cut_kind, cut_by_kind[cut_kind], include_support=False)
+    other_plan.data["setups"][0]["machine_kind"] = "other"
+    other_plan.data["setups"][0]["operations"][0].pop("turning_cuts")
+    with pytest.raises(
+        TurningError, match="machine_kind other contradicts turning data"
+    ):
+        check_turning_deflection(other_plan, cfg)
+
+
+def test_cut_kind_other_rejects_operation_turning_support():
+    plan = _plan()
+    setup = plan.data["setups"][0]
+    setup["operations"] = [
+        {
+            "cut_kind": "other",
+            "turning_support": {"kind": "chuck_only", "chuck_z_mm": 0},
+        }
+    ]
+    with pytest.raises(
+        TurningError, match="cut_kind other contradicts turning_support"
+    ):
+        check_turning_deflection(plan, load_config(None))
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ("[parting]\nblade_clearance_mm=-0.1\n", "must be >= 0"),
+        ("[parting]\nbuckling_safety_factor=0.5\n", "must be >= 1"),
+        ("[boring]\nmin_bore_ratio=1.0\n", "must be > 1"),
+        ("[boring]\nholder_clearance_mm=-1\n", "must be >= 0"),
+        ("[threading]\nrough_pass_depth_fraction=1.2\n", "must be <= 1"),
+        ("[threading]\nflank_half_angle_deg=90.0\n", "must be < 90"),
+        (
+            "[threading]\nflank_half_angle_deg=60.0\n",
+            "groove crest width cannot exceed pitch",
+        ),
+        ("[threading]\nflank_half_angle_deg=0.0\n", "expected a positive number"),
+        (
+            "[threading]\nrough_pass_depth_fraction=0.2\nfinish_pass_depth_fraction=0.3\n",
+            "must not exceed rough_pass_depth_fraction",
+        ),
+    ],
+)
+def test_new_config_sections_validate_bounds(tmp_path, override, message):
+    path = tmp_path / "bad.toml"
+    path.write_text(override, encoding="utf-8")
+    with pytest.raises(TurningError, match=message):
+        load_config(path)

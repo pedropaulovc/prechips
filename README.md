@@ -120,7 +120,7 @@ Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `
 | --- | --- |
 | `setup_diagrams` | Every setup declares a diagram file that loads and renders (enforced by `hobby`, and available to custom profiles that enable `setup_diagrams` in `features`). |
 | `stock_fit` | Declared blank dimensions cover the CAD envelope, sawn length, or developed blank. |
-| `turning_deflection` | Static bending screen for solid-round longitudinal lathe cuts and step turning. |
+| `turning_deflection` | Static bending and rigidity screens for lathe cuts: `longitudinal_turning` (uniform section and `turning_step`), `parting`, `grooving`, `boring` (steel/carbide bar L/D, bore clearance, and optional annular workpiece bending), `facing`, and external single-point `threading`. |
 | `cutting_speeds` | Every tooled operation declares `speed_kind` (untooled operations omit `speed_kind` and `rpm`), and each `spindle` operation's `rpm` falls within its setup machine's `rpm_ranges` (shared settings calculate `rpm` from `sfm`, feeds, and lathe feed/thread-chart selections at load time). |
 | `tool_sizing` | Cutter, drill, reamer, and tap-drill diameters and flute reach against feature limits. |
 | `indexing` | Dividing-head direct or plate hole-circle calculations and angular tolerance. |
