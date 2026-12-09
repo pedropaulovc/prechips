@@ -848,10 +848,11 @@ def test_parting_blade_bending_and_buckling_screens(tmp_path):
     short_bar["blade_material"] = "carbide"
     check_turning_deflection(_mode_plan("parting", short_bar), cfg)
 
-    # Lateral Euler buckling under plunge thrust refuses an overly thin tall blade
+    # Weak-axis Euler buckling under plunge thrust refuses an overly thin blade
     # when blade_stickout_width_max is relaxed in a custom config.
     relaxed = tmp_path / "relaxed.toml"
     relaxed.write_text("[parting]\nblade_stickout_width_max=50.0\n", encoding="utf-8")
+    relaxed_cfg = load_config(relaxed)
     thin = _parting_cut(
         cut_z_mm=5.0,
         start_diameter_mm=20.0,
@@ -861,8 +862,38 @@ def test_parting_blade_bending_and_buckling_screens(tmp_path):
         blade_height_mm=4.0,
         blade_material="steel",
     )
-    with pytest.raises(TurningError, match="lateral Euler buckling limit"):
-        check_turning_deflection(_mode_plan("parting", thin), load_config(relaxed))
+    with pytest.raises(TurningError, match="Euler buckling limit"):
+        check_turning_deflection(_mode_plan("parting", thin), relaxed_cfg)
+
+    # Wide, shallow grooving blade (width > height): weak axis is vertical
+    # (i_vert < i_lat), so buckling checks min(blade_rigidity, lat_rigidity).
+    wide_shallow = _grooving_cut(
+        cut_z_mm=5.0,
+        start_diameter_mm=25.0,
+        end_diameter_mm=20.0,
+        feed_mm_rev=0.1016,
+        blade_width_mm=8.0,
+        blade_height_mm=0.8,
+        blade_stickout_mm=16.0,
+        blade_material="steel",
+    )
+    with pytest.raises(TurningError, match="Euler buckling limit"):
+        check_turning_deflection(_mode_plan("grooving", wide_shallow), relaxed_cfg)
+
+    # Overflowing cutting force reports numerical range before buckling.
+    huge = tmp_path / "huge.toml"
+    huge.write_text(
+        "[materials.steel_1018]\nunit_power_hp_min_per_in3=1e305\n"
+        "elastic_modulus_gpa=207.0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        TurningError, match="numerical range exceeded in bending estimate"
+    ):
+        check_turning_deflection(
+            _mode_plan("parting", _parting_cut(blade_height_mm=12.7)),
+            load_config(huge),
+        )
 
 
 def test_parting_light_feed_bounds_conservatively_at_first_table_row():
@@ -1235,8 +1266,24 @@ def test_threading_passes_and_analytic_oracle(tmp_path):
     cut = _threading_cut(max_deflection_mm=expected * 1.000001)
     check_turning_deflection(_mode_plan("threading", cut), ocfg)
     cut["max_deflection_mm"] = expected * 0.999999
-    with pytest.raises(TurningError, match="estimated radial threading bending"):
+    with pytest.raises(TurningError) as caught:
         check_turning_deflection(_mode_plan("threading", cut), ocfg)
+    assert "estimated radial threading bending" in str(caught.value)
+    assert "over Z 20..5 mm" in str(caught.value)
+    assert "whole traverse" not in str(caught.value)
+
+    # Overriding flank_half_angle_deg scales V-groove area by tan(angle)/tan(30 deg).
+    whitworth = tmp_path / "whitworth.toml"
+    whitworth.write_text(
+        config_path.read_text(encoding="utf-8") + "flank_half_angle_deg=27.5\n",
+        encoding="utf-8",
+    )
+    scale = math.tan(math.radians(27.5)) / math.tan(math.radians(30.0))
+    wcut = _threading_cut(max_deflection_mm=expected * scale * 1.000001)
+    check_turning_deflection(_mode_plan("threading", wcut), load_config(whitworth))
+    wcut["max_deflection_mm"] = expected * scale * 0.999999
+    with pytest.raises(TurningError, match="estimated radial threading bending"):
+        check_turning_deflection(_mode_plan("threading", wcut), load_config(whitworth))
 
 
 def test_threading_pass_depth_kept_range_and_bending_refusals():
@@ -1285,21 +1332,23 @@ def test_threading_pass_depth_kept_range_and_bending_refusals():
             cfg,
         )
     # Optional kept range narrows the checked extent (e.g. run-in stub at Z45).
-    check_turning_deflection(
-        _mode_plan(
-            "threading",
-            _threading_cut(
-                start_z_mm=45.0,
-                end_z_mm=5.0,
-                kept_start_z_mm=15.0,
-                kept_end_z_mm=5.0,
-                major_diameter_mm=6.35,
-                pitch_mm=1.27,
-                max_pass_depth_mm=0.05,
-            ),
-        ),
-        cfg,
+    kept_cut = _threading_cut(
+        start_z_mm=45.0,
+        end_z_mm=5.0,
+        kept_start_z_mm=15.0,
+        kept_end_z_mm=5.0,
+        major_diameter_mm=6.35,
+        pitch_mm=1.27,
+        max_pass_depth_mm=0.05,
     )
+    check_turning_deflection(_mode_plan("threading", kept_cut), cfg)
+    with pytest.raises(
+        TurningError,
+        match=r"over kept Z 15\.\.5 mm; whole traverse .* at Z 45 mm",
+    ):
+        check_turning_deflection(
+            _mode_plan("threading", dict(kept_cut, max_deflection_mm=1e-9)), cfg
+        )
     # Only one of kept_start_z_mm / kept_end_z_mm refuses.
     with pytest.raises(TurningError, match="must be declared together"):
         check_turning_deflection(
@@ -1373,6 +1422,8 @@ def test_cut_kind_other_rejects_operation_turning_support():
         ("[boring]\nmin_bore_ratio=1.0\n", "must be > 1"),
         ("[boring]\nholder_clearance_mm=-1\n", "must be >= 0"),
         ("[threading]\nrough_pass_depth_fraction=1.2\n", "must be <= 1"),
+        ("[threading]\nflank_half_angle_deg=90.0\n", "must be < 90"),
+        ("[threading]\nflank_half_angle_deg=0.0\n", "expected a positive number"),
         (
             "[threading]\nrough_pass_depth_fraction=0.2\nfinish_pass_depth_fraction=0.3\n",
             "must not exceed rough_pass_depth_fraction",

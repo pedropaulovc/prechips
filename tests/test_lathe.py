@@ -1103,6 +1103,75 @@ def test_operation_turning_support_withdraw_allowed_but_unearned_tailstock_refus
             }
         )
     )
+    # Without setup-level turning_support, a tailstock setup still passes when at
+    # least one operation uses tailstock and another withdraws to chuck_only.
+    check(
+        _plan(
+            {
+                "lathe_hold": _hold(stickout_mm=100.0, support="tailstock"),
+                "operations": [
+                    {
+                        "cut_kind": "longitudinal_turning",
+                        "turning_support": {
+                            "kind": "tailstock",
+                            "chuck_z_mm": 0,
+                            "centre_z_mm": 100,
+                        },
+                    },
+                    {
+                        "cut_kind": "boring",
+                        "turning_support": {"kind": "chuck_only", "chuck_z_mm": 0},
+                    },
+                ],
+            }
+        )
+    )
+    # A steady rest supports the OD and does not block internal boring.
+    check(
+        _plan(
+            {
+                "lathe_hold": _hold(stickout_mm=100.0, support="steady_rest"),
+                "operations": [{"cut_kind": "boring"}],
+            }
+        )
+    )
+    # Claiming tailstock/steady_rest while every operation declaring turning_support
+    # is chuck_only (and no setup turning_support) refuses.
+    for support in ("tailstock", "steady_rest"):
+        with pytest.raises(
+            CheckError,
+            match=f"lathe_hold\\.support {support} contradicts operations declaring only turning_support chuck_only",
+        ):
+            check(
+                _plan(
+                    {
+                        "lathe_hold": _hold(stickout_mm=100.0, support=support),
+                        "operations": [
+                            {
+                                "cut_kind": "parting",
+                                "turning_support": {
+                                    "kind": "chuck_only",
+                                    "chuck_z_mm": 0,
+                                },
+                            }
+                        ],
+                    }
+                )
+            )
+    # Boring under lathe_hold.support tailstock requires an explicit chuck_only
+    # operation override, even when setup turning_support is omitted.
+    with pytest.raises(
+        CheckError,
+        match="Op 10: boring contradicts lathe_hold\\.support tailstock",
+    ):
+        check(
+            _plan(
+                {
+                    "lathe_hold": _hold(stickout_mm=100.0, support="tailstock"),
+                    "operations": [{"cut_kind": "boring"}],
+                }
+            )
+        )
     # An unsupported setup refuses an operation claiming tailstock or follower support.
     for kind in ("tailstock", "follower"):
         with pytest.raises(
@@ -1122,3 +1191,36 @@ def test_operation_turning_support_withdraw_allowed_but_unearned_tailstock_refus
                     }
                 )
             )
+
+
+def test_step_turned_hold_uses_operation_turning_support():
+    # Setup omits turning_support; step operation supplies its own chuck_only.
+    setup = _step_setup()
+    del setup["turning_support"]
+    setup["operations"][1]["turning_support"] = {
+        "kind": "chuck_only",
+        "chuck_z_mm": 0.0,
+    }
+    check(_plan(setup))
+
+    # Operation overrides chuck_z_mm to 40: a pass 10 -> 27.78 moves toward Z40
+    # and passes, while 30.7 -> 12.92 moves away from Z40 and refuses.
+    setup = _step_setup()
+    setup["operations"][1]["turning_support"] = {
+        "kind": "chuck_only",
+        "chuck_z_mm": 40.0,
+    }
+    with pytest.raises(
+        CheckError, match="Op 20, cut 'spigot': runs away from the chuck"
+    ):
+        check(_plan(setup))
+    setup["operations"][1]["turning_cuts"][0].update(start_z_mm=10.0, end_z_mm=27.78)
+    check(_plan(setup))
+
+    # Step-turned setup with neither setup nor operation turning_support refuses.
+    empty_step = _step_setup(
+        {"cut_kind": "other", "tool": "ar", "load_diameter_mm": 6.35}
+    )
+    del empty_step["turning_support"]
+    with pytest.raises(CheckError, match="needs turning_support chuck_only"):
+        check(_plan(empty_step))

@@ -168,6 +168,7 @@ _SECTIONS = {
         "finish_mm",
         "radial_ratio",
         "depth_factor",
+        "flank_half_angle_deg",
         "rough_pass_depth_fraction",
         "finish_pass_depth_fraction",
     },
@@ -291,6 +292,8 @@ def load_config(path: Path | None) -> dict:
         raise TurningError("parting.buckling_safety_factor: must be >= 1")
     if config["boring"]["min_bore_ratio"] <= 1.0:
         raise TurningError("boring.min_bore_ratio: must be > 1")
+    if config["threading"]["flank_half_angle_deg"] >= 90.0:
+        raise TurningError("threading.flank_half_angle_deg: must be < 90")
     for key in ("rough_pass_depth_fraction", "finish_pass_depth_fraction"):
         if config["threading"][key] > 1.0:
             raise TurningError(f"threading.{key}: must be <= 1")
@@ -571,9 +574,7 @@ def _check_cut(
         },
         "turning cut",
     )
-    phase = cut.get("phase")
-    if phase not in {"rough", "finish"}:
-        raise TurningError("phase: expected rough or finish")
+    phase, limit = _phase_and_limit(cut, config["limits"])
     start_z = _number(cut.get("start_z_mm"), "start_z_mm")
     end_z = _number(cut.get("end_z_mm"), "end_z_mm")
     numbers = {
@@ -587,11 +588,6 @@ def _check_cut(
         )
         if key in numeric
     }
-    phase_limit = config["limits"][f"{phase}_mm"]
-    limit = min(
-        phase_limit,
-        _positive(cut.get("max_deflection_mm", phase_limit), "max_deflection_mm"),
-    )
     # The author states which part of the traverse is retained; sacrificial
     # stubs, run-in and parted-off ends are traversed but not held to the limit.
     kept = (
@@ -738,32 +734,50 @@ def _phase_and_limit(cut: dict, limits_table: dict) -> tuple[str, float]:
     return phase, limit
 
 
-def _point_bending_factor(
-    support: dict, cut_z: float, *, allow_tailstock: bool, cut_kind: str
-) -> tuple[float, float, str]:
-    """Return ``(delta*EI/F, overhang_from_chuck_mm, support_state)`` at ``cut_z``."""
+def _cut_keys(kind: str, cut: dict) -> None:
+    """Validate cut table keys against ``CUT_ENUM_FIELDS`` and ``CUT_NUMERIC_FIELDS``."""
+    _keys(
+        cut,
+        {"name", *CUT_ENUM_FIELDS[kind], *CUT_NUMERIC_FIELDS[kind]},
+        f"{kind} cut",
+    )
+
+
+def _chuck_only_z(support: dict, cut_kind: str) -> float:
+    """Validate a ``chuck_only`` support table and return ``chuck_z_mm``."""
     kind = support.get("kind")
     if kind not in {"chuck_only", "tailstock", "follower"}:
         raise TurningError(
             "turning_support.kind: expected chuck_only, tailstock or follower"
         )
-    if not allow_tailstock and kind != "chuck_only":
+    if kind != "chuck_only":
         raise TurningError(
             f"{cut_kind} requires chuck_only support, not {kind} "
             "(withdraw tailstock/follower or declare operation turning_support)"
         )
-    if kind == "follower":
-        raise TurningError(f"{cut_kind} supports chuck_only or tailstock, not follower")
-    keys = {"kind", "chuck_z_mm"}
-    if kind == "tailstock":
-        keys.add("centre_z_mm")
-    _keys(support, keys, "turning_support")
-    chuck = _number(support.get("chuck_z_mm"), "turning_support.chuck_z_mm")
-    if kind == "chuck_only":
+    _keys(support, {"kind", "chuck_z_mm"}, "turning_support")
+    return _number(support.get("chuck_z_mm"), "turning_support.chuck_z_mm")
+
+
+def _point_bending_factor(
+    support: dict, cut_z: float, *, allow_tailstock: bool, cut_kind: str
+) -> tuple[float, float, str]:
+    """Return ``(delta*EI/F, overhang_from_chuck_mm, support_state)`` at ``cut_z``."""
+    if not allow_tailstock or support.get("kind") == "chuck_only":
+        chuck = _chuck_only_z(support, cut_kind)
         overhang = abs(cut_z - chuck)
         if overhang == 0:
             raise TurningError("cut_z_mm must differ from chuck_z_mm")
         return overhang**3 / 3, overhang, "chuck only"
+    kind = support.get("kind")
+    if kind == "follower":
+        raise TurningError(f"{cut_kind} supports chuck_only or tailstock, not follower")
+    if kind != "tailstock":
+        raise TurningError(
+            "turning_support.kind: expected chuck_only, tailstock or follower"
+        )
+    _keys(support, {"kind", "chuck_z_mm", "centre_z_mm"}, "turning_support")
+    chuck = _number(support.get("chuck_z_mm"), "turning_support.chuck_z_mm")
     centre = _number(support.get("centre_z_mm"), "turning_support.centre_z_mm")
     span = abs(centre - chuck)
     if span == 0:
@@ -795,11 +809,7 @@ def _check_parting_or_grooving(
     """Screen a parting or grooving plunge for overhang, blade reach/rigidity,
     and workpiece (+ optional blade) deflection."""
     parting = kind == "parting"
-    _keys(
-        cut,
-        {"name", "phase", "blade_material"} | CUT_NUMERIC_FIELDS[kind],
-        f"{kind} cut",
-    )
+    _cut_keys(kind, cut)
     _, limit = _phase_and_limit(cut, config["limits"])
     cut_z = _number(cut.get("cut_z_mm"), "cut_z_mm")
     start_dia = _positive(cut.get("start_diameter_mm"), "start_diameter_mm")
@@ -890,6 +900,8 @@ def _check_parting_or_grooving(
     )
     radial = tangential * pcfg["radial_ratio"]
     transverse = math.hypot(tangential, radial)
+    if not all(math.isfinite(v) for v in (tangential, radial, transverse)):
+        raise TurningError("numerical range exceeded in bending estimate")
     modulus = material["elastic_modulus_gpa"] * 1000
     rigidity = modulus * inertia
     if not math.isfinite(rigidity) or rigidity <= 0:
@@ -909,13 +921,14 @@ def _check_parting_or_grooving(
             or lat_rigidity <= 0
         ):
             raise TurningError("numerical range exceeded in blade stiffness")
-        p_cr = math.pi**2 * lat_rigidity / (4 * blade_stickout**2)
+        weak_rigidity = min(blade_rigidity, lat_rigidity)
+        p_cr = math.pi**2 * weak_rigidity / (4 * blade_stickout**2)
         allowable_plunge = p_cr / pcfg["buckling_safety_factor"]
         if not math.isfinite(p_cr) or not math.isfinite(allowable_plunge):
             raise TurningError("numerical range exceeded in blade buckling estimate")
         if radial > allowable_plunge:
             raise TurningError(
-                f"blade plunge thrust {radial:.6g} N exceeds lateral Euler buckling "
+                f"blade plunge thrust {radial:.6g} N exceeds Euler buckling "
                 f"limit {allowable_plunge:.6g} N (critical load {p_cr:.6g} N / "
                 f"safety factor {pcfg['buckling_safety_factor']:g}) for "
                 f"{blade_material} blade {blade_width:.6g} × {blade_height:.6g} mm "
@@ -972,11 +985,7 @@ def _check_boring(
 ) -> None:
     """Screen internal boring: bore clearance, bar reach, bar L/D (steel vs
     carbide), bar bending, and optional annular workpiece bending in series."""
-    _keys(
-        cut,
-        {"name", "phase", "bar_material"} | CUT_NUMERIC_FIELDS["boring"],
-        "boring cut",
-    )
+    _cut_keys("boring", cut)
     phase, limit = _phase_and_limit(cut, config["limits"])
     start_dia = _positive(cut.get("start_diameter_mm"), "start_diameter_mm")
     end_dia = _positive(cut.get("end_diameter_mm"), "end_diameter_mm")
@@ -992,20 +1001,7 @@ def _check_boring(
         raise TurningError("bar_material: expected steel or carbide")
     max_doc = _positive(cut.get("max_radial_doc_mm"), "max_radial_doc_mm")
     feed_mm = _positive(cut.get("feed_mm_rev"), "feed_mm_rev")
-    chuck_z = None
-    if support is not None:
-        sup_kind = support.get("kind")
-        if sup_kind not in {"chuck_only", "tailstock", "follower"}:
-            raise TurningError(
-                "turning_support.kind: expected chuck_only, tailstock or follower"
-            )
-        if sup_kind != "chuck_only":
-            raise TurningError(
-                f"boring requires chuck_only support, not {sup_kind} "
-                "(withdraw tailstock/follower or declare operation turning_support)"
-            )
-        _keys(support, {"kind", "chuck_z_mm"}, "turning_support")
-        chuck_z = _number(support.get("chuck_z_mm"), "turning_support.chuck_z_mm")
+    chuck_z = _chuck_only_z(support, "boring") if support is not None else None
     has_od = "workpiece_od_mm" in cut
     has_z = "cut_z_mm" in cut
     if has_od != has_z:
@@ -1105,7 +1101,7 @@ def _check_boring(
 
 def _check_facing(cut: dict, support: dict, material: dict, config: dict) -> None:
     """Screen end facing (chuck_only) or shoulder facing (chuck_only / tailstock)."""
-    _keys(cut, {"name", "phase"} | CUT_NUMERIC_FIELDS["facing"], "facing cut")
+    _cut_keys("facing", cut)
     fcfg = config["facing"]
     phase, limit = _phase_and_limit(cut, fcfg)
     cut_z = _number(cut.get("cut_z_mm"), "cut_z_mm")
@@ -1176,9 +1172,9 @@ def _check_facing(cut: dict, support: dict, material: dict, config: dict) -> Non
 
 
 def _check_threading(cut: dict, support: dict, material: dict, config: dict) -> None:
-    """Screen external single-point 60-degree threading: pass-depth fraction
-    and workpiece radial bending over the threaded traverse."""
-    _keys(cut, {"name", "phase"} | CUT_NUMERIC_FIELDS["threading"], "threading cut")
+    """Screen external single-point V-threading: pass-depth fraction and
+    workpiece radial bending over the threaded traverse."""
+    _cut_keys("threading", cut)
     tcfg = config["threading"]
     phase, limit = _phase_and_limit(cut, tcfg)
     start_z = _number(cut.get("start_z_mm"), "start_z_mm")
@@ -1201,7 +1197,11 @@ def _check_threading(cut: dict, support: dict, material: dict, config: dict) -> 
     pitch = _positive(cut.get("pitch_mm"), "pitch_mm")
     pass_depth = _positive(cut.get("max_pass_depth_mm"), "max_pass_depth_mm")
     factor, worst_z, support_state = _bending_factor(support, start_z, end_z, kept)
-    traverse = _bending_factor(support, start_z, end_z, (start_z, end_z))
+    traverse = (
+        _bending_factor(support, start_z, end_z, (start_z, end_z))
+        if has_ks
+        else (factor, worst_z, support_state)
+    )
     thread_depth = tcfg["depth_factor"] * pitch
     root_dia = major_dia - 2 * thread_depth
     if not math.isfinite(root_dia) or root_dia <= 0:
@@ -1223,7 +1223,8 @@ def _check_threading(cut: dict, support: dict, material: dict, config: dict) -> 
         dd / INCH_MM, force_config["feed_factors"], "pass depth", "in"
     )
     eff_dd = min(eff_in * INCH_MM, thread_depth) if bounded else dd
-    area_mm2 = eff_dd * (2 * thread_depth - eff_dd) / math.sqrt(3)
+    flank_tan = math.tan(math.radians(tcfg["flank_half_angle_deg"]))
+    area_mm2 = eff_dd * (2 * thread_depth - eff_dd) * flank_tan
     tangential = cutting_force_n(
         material["unit_power_hp_min_per_in3"],
         feed_factor,
@@ -1241,7 +1242,7 @@ def _check_threading(cut: dict, support: dict, material: dict, config: dict) -> 
     if not math.isfinite(rigidity) or rigidity <= 0:
         raise TurningError("numerical range exceeded in bending stiffness")
     deflection = radial * factor / rigidity
-    traverse_deflection = radial * traverse[0] / rigidity
+    traverse_deflection = radial * traverse[0] / rigidity if has_ks else deflection
     if not all(
         math.isfinite(v) for v in (tangential, radial, deflection, traverse_deflection)
     ):
@@ -1253,15 +1254,20 @@ def _check_threading(cut: dict, support: dict, material: dict, config: dict) -> 
         if bounded
         else ""
     )
+    span_note = (
+        f"over kept Z {kept[0]:.6g}..{kept[1]:.6g} mm; whole traverse "
+        f"{traverse_deflection:.6g} mm at Z {traverse[1]:.6g} mm ({traverse[2]})"
+        if has_ks
+        else f"over Z {start_z:.6g}..{end_z:.6g} mm"
+    )
     raise TurningError(
         f"estimated radial threading bending {deflection:.6g} mm "
         f"(about {2 * deflection:.6g} mm on pitch diameter) exceeds limit "
-        f"{limit:.6g} mm at Z {worst_z:.6g} mm ({support_state}) over kept Z "
-        f"{kept[0]:.6g}..{kept[1]:.6g} mm; whole traverse {traverse_deflection:.6g} mm "
-        f"at Z {traverse[1]:.6g} mm ({traverse[2]}); radial force {radial:.6g} N, "
-        f"tangential {tangential:.6g} N{bound_note}, pass depth {pass_depth:.6g} mm, "
-        f"pitch {pitch:.6g} mm, model root diameter {diameter:.6g} mm; "
-        "static estimate, not measured pitch-diameter error"
+        f"{limit:.6g} mm at Z {worst_z:.6g} mm ({support_state}) {span_note}; "
+        f"radial force {radial:.6g} N, tangential {tangential:.6g} N{bound_note}, "
+        f"pass depth {pass_depth:.6g} mm, pitch {pitch:.6g} mm, model root "
+        f"diameter {diameter:.6g} mm; static estimate, not measured "
+        "pitch-diameter error"
     )
 
 

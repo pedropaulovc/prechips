@@ -156,7 +156,7 @@ blade_clearance_mm = 0.5
 # proxy (PDF0795/p474); cemented tungsten carbide ~84 Mpsi family proxy (~2.8x steel).
 steel_modulus_gpa = 207.0
 carbide_modulus_gpa = 580.0
-# Minimum Euler lateral buckling factor of safety (cantilever column, K = 2)
+# Minimum weak-axis Euler buckling factor of safety (cantilever column, K = 2)
 # under plunge thrust Fr when blade_height_mm is declared.
 buckling_safety_factor = 3.0
 
@@ -203,8 +203,12 @@ finish_mm = 0.025
 # (near tan 30 deg = 0.577 on a flank cut).
 radial_ratio = 0.6
 # Standard 60-degree external thread radial depth / pitch: 17/24 * sqrt(3)/2 =
-# 0.61343 (ASME B1.1 / ISO 68-1 h3). Override for other thread forms.
+# 0.61343 (ASME B1.1 / ISO 68-1 h3). Override together with flank_half_angle_deg
+# for other symmetric V-thread forms (e.g. 55-degree Whitworth); flat-root
+# trapezoidal forms such as Acme are not modeled by the V-groove area.
 depth_factor = 0.61343
+# Symmetric V-thread flank half-angle in degrees (30 deg for 60-degree Unified/ISO).
+flank_half_angle_deg = 30.0
 # Maximum radial depth of any single pass as a fraction of full thread depth
 # (Sandvik CoroThread / handbook multi-pass schedules cap the heaviest first
 # pass near 30-35% of thread depth and finishing passes much lighter).
