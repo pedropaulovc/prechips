@@ -9,7 +9,7 @@ from prechips.cad import CadData
 from prechips.checks import CheckError
 from prechips.cli import main
 from prechips.drill_entry import check
-from prechips.traveler import LoadedPlan
+from prechips.traveler import LoadedPlan, load_plan
 
 
 def _plan(
@@ -769,3 +769,87 @@ def test_family_plan_route_errors_preserve_parts_order(tmp_path):
         )
         with pytest.raises(CheckError, match=f"part '{order[0]}'"):
             check(family)
+
+
+def test_flat_bar_manifest_drill_hazards_loads_without_leaking_binding(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    base_manifest = (root / "examples/cad/flat-bar-v51.toml").read_text(
+        encoding="utf-8"
+    )
+    manifest = tmp_path / "flat-bar.toml"
+    plan = tmp_path / "plan.toml"
+    plan_template = """\
+title = "Flat bar drill hazards"
+part = "{{cad.drawing_number}}"
+revision = "{{cad.revision}}"
+material = "Al"
+stock = "3/8 sq bar"
+
+[cad]
+file = "flat-bar.toml"
+adapter = "flat_bar"
+part = "notched-bar"
+
+[parameters]
+blank_length_axis = 1
+blank_thickness_axis = 2
+blank_length_in = 6.25
+blank_width_in = 0.375
+blank_thickness_in = 0.375
+
+[[tools]]
+id = "spot"
+description = "#2 centre drill"
+
+[[tools]]
+id = "drill"
+description = "1/8 in drill"
+
+[[setups]]
+title = "Cross hole"
+machine = "Mill"
+
+[[setups.operations]]
+tool = "spot"
+drilling = "none"
+instruction = "Spot."
+
+[[setups.operations]]
+tool = "drill"
+drilling = "twist_drill"
+instruction = "Drill cross hole."
+{entry}
+"""
+    # Empty drill_hazards = [] must load cleanly without crashing flat_bar.
+    manifest.write_text(
+        base_manifest + '\n"drill_hazards" = []\n',
+        encoding="utf-8",
+    )
+    plan.write_text(plan_template.format(entry=""), encoding="utf-8")
+    loaded = load_plan(plan)
+    assert loaded.cad is not None
+    assert "cross_hole_drill_hazards" not in loaded.cad.values
+    check(loaded)
+
+    # Nonempty drill_hazards = ["entry"] must neither leak cad.*_drill_hazards
+    # nor go unenforced by drill_entry.
+    manifest.write_text(
+        base_manifest + '\n"drill_hazards" = ["entry"]\n',
+        encoding="utf-8",
+    )
+    loaded = load_plan(plan)
+    assert loaded.cad is not None
+    assert "cross_hole_drill_hazards" not in loaded.cad.values
+    with pytest.raises(CheckError, match="cross_hole.*'entry'"):
+        check(loaded)
+
+    plan.write_text(
+        plan_template.format(
+            entry=(
+                'drill_entry = { feature = "cross_hole", condition = "entry", '
+                'mitigation = "spotted", spot = "spot" }'
+            )
+        ),
+        encoding="utf-8",
+    )
+    check(load_plan(plan))

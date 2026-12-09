@@ -82,8 +82,17 @@ _KINDS = {"face", "boss", "profile", "hole", "threaded_hole", "notch", "slot"}
 _AXES = ("x", "y", "z")
 _ROLES = ("length", "width", "thickness")
 _NAME = re.compile(r"[a-z][a-z0-9_]*")
-# Manifest bookkeeping and fields the requirement pass binds itself.
-_SKIP = {"kind", "frame", "requirements", "cite", "faces", "precision", "plane"}
+# Manifest bookkeeping and fields the requirement pass or other checks read.
+_SKIP = {
+    "kind",
+    "frame",
+    "requirements",
+    "cite",
+    "faces",
+    "precision",
+    "plane",
+    "drill_hazards",
+}
 _TOLERANCE = 1e-6
 _INF = float("inf")
 # Printed properties: true, never false. ``thru`` binds nothing (a through

@@ -478,6 +478,10 @@ def test_malformed_arc_flags_do_not_crash():
         "M 0 0 A 10 10 0 -1 0 20 20",
         "M 0 0 A 10 10 0 .5 0 20 20",
         "M 0 0 A 10 10 0 2 0 20 20",
+        "M 0 0 A 10 10 0 0 1e2 20 20",
+        "M 0 0 A 10 10 0 0 1. 20 20",
+        "M 0 0 A 10 10 0 1e2 0 20 20",
+        "M 0 0 A 10 10 0 1. 0 20 20",
     ):
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" font-size="12">'
@@ -485,6 +489,41 @@ def test_malformed_arc_flags_do_not_crash():
             '<text x="10" y="30">Safe</text></svg>'
         )
         assert svg_findings(svg, "bad_arc") == []
+
+
+def test_text_anchor_dx_and_y_only_tspan_continuation():
+    # Leading dx shifts the anchor point rather than cancelling on end/middle anchor.
+    dx_end = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 40" font-size="12">'
+        '<text x="90" y="24" dx="30" text-anchor="end">Label</text></svg>'
+    )
+    assert any(
+        f.kind == "CLIP" and f.text == "Label" for f in svg_findings(dx_end, "dx_end")
+    )
+
+    dx_mid = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 40" font-size="12">'
+        '<text x="90" y="24" dx="30" text-anchor="middle">Label</text></svg>'
+    )
+    assert any(
+        f.kind == "CLIP" and f.text == "Label" for f in svg_findings(dx_mid, "dx_mid")
+    )
+
+    # A y-only <tspan> under text-anchor="end"/"middle" continues from the
+    # aligned end of the preceding chunk rather than unshifted x + W.
+    y_only_end = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 50" font-size="12">'
+        '<text x="100" y="20" text-anchor="end">'
+        '<tspan>Long first line</tspan><tspan y="36">Second</tspan></text></svg>'
+    )
+    assert svg_findings(y_only_end, "y_only_end") == []
+
+    y_only_mid = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 50" font-size="12">'
+        '<text x="60" y="20" text-anchor="middle">'
+        '<tspan>First</tspan><tspan y="36">Second</tspan></text></svg>'
+    )
+    assert svg_findings(y_only_mid, "y_only_mid") == []
 
 
 def test_non_utf8_xml_encoded_svg_passes_and_clips_without_decode_error(tmp_path):

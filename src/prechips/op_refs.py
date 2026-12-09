@@ -41,19 +41,32 @@ _POSITION_ATTRS = ("x", "y", "dx", "dy")
 # A measurement, thread/drill spec, or count that may follow a comma or
 # conjunction without being another op/setup number (e.g. "Ops 10–20, 4-40 tap",
 # "Ops 10–20, 11/32 drill", "Ops 10–20, 1/2 in end mill", "Op 70, 1.00 out",
-# "Setups 2–3, 1-2-3 blocks", "Setup 2 and 3 holes").
-_SPEC_NOUNS = (
-    r"in\b|mm\b|[\"″]|tpi\b|unc\b|unf\b|unef\b|taps?\b|drills?\b|reamers?\b"
+# "Setups 2–3, 1-2-3 blocks", "Setup 2 and 3 holes"). Keep hyphenated thread
+# specs separate from slashed fractions so "Ops 10, 20-99 in the vise" or
+# "Ops 10, 20/99 in Setup 2" are never suppressed by the English preposition "in".
+_THREAD_NOUNS = (
+    r"tpi\b|unc\b|unf\b|unef\b|taps?\b|screws?\b|bolts?\b|nuts?\b|studs?\b"
+    r"|dies?\b|threads?\b"
+)
+_FRACTION_NOUNS = (
+    r"mm\b|[\"″]|tpi\b|unc\b|unf\b|unef\b|taps?\b|drills?\b|reamers?\b"
     r"|end\s+mills?\b|mills?\b|bolts?\b|screws?\b|nuts?\b|studs?\b|dies?\b"
     r"|pins?\b|shanks?\b|bits?\b|bars?\b|plates?\b|stock\b|blanks?\b"
     r"|threads?\b|holes?\b|bores?\b"
+)
+_INCH_FRACTION = (
+    r"/(?:2|4|8|16|32|64)\s*in\b"
+    r"(?!\s+(?:the|a|an|this|that|each|both|all|one|setup|setups|op|ops"
+    r"|vise|chuck|collet)\b)"
 )
 _NOT_A_REF_TAIL = (
     r"(?="
     r"\.\d"
     r"|-\d+-\d+"
     r"|/\d+-\d+"
-    rf"|(?:[-/]\d+)\s*(?:{_SPEC_NOUNS})"
+    rf"|-\d+\s*(?:{_THREAD_NOUNS})"
+    rf"|/\d+\s*(?:{_FRACTION_NOUNS})"
+    rf"|{_INCH_FRACTION}"
     r"|\s*(?:in/(?:min|rev)\b|mm\b|rpm\b|sfm\b|deg\b|°|%|tpi\b|unc\b|unf\b"
     r"|unef\b|min\b|hr\b|hrs\b|passes\b|holes\b|blanks\b|parts\b|times\b"
     r"|pcs\b|pieces\b|parallels\b|blocks\b|clamps\b|straps\b|screws\b|pins\b"

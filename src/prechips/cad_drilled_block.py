@@ -113,6 +113,7 @@ _SKIP = {
     "precision",
     "configuration",
     "nominal_dia",
+    "drill_hazards",
 }
 # Jobber twist drills' 118° point: a blind drilled hole's point runs past its
 # full-diameter depth.

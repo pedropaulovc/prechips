@@ -377,7 +377,10 @@ def _path(d: str) -> list[list[tuple[float, float]]]:
         nonlocal i
         if i + count > len(tokens) or any(t.isalpha() for t in tokens[i : i + count]):
             return None
-        values = [float(t) for t in tokens[i : i + count]]
+        try:
+            values = [float(t) for t in tokens[i : i + count]]
+        except ValueError:
+            return None
         i += count
         return values
 
@@ -394,6 +397,8 @@ def _path(d: str) -> list[list[tuple[float, float]]]:
             flags.append(float(digits[0]))
             rest = digits[1:]
             if rest:
+                if not _NUMBER.fullmatch(rest):
+                    return None
                 tokens[i] = rest
             else:
                 i += 1
@@ -521,6 +526,27 @@ def _text_boxes(
         run["advance"] += width
         position[0] += width
 
+    def finalize_run(run: dict) -> tuple[float, float]:
+        # Trim trailing whitespace (e.g. multi-line XML indentation) before
+        # computing anchor shift and x1.
+        while run["pieces"]:
+            offset, _w, y, sz, bld, mn, base, text = run["pieces"][-1]
+            trimmed = text.rstrip()
+            if not trimmed:
+                run["pieces"].pop()
+                continue
+            if trimmed != text:
+                new_w = text_width(trimmed, sz, bold=bld, mono=mn)
+                run["pieces"][-1] = (offset, new_w, y, sz, bld, mn, base, trimmed)
+            break
+        if not run["pieces"]:
+            return 0.0, 0.0
+        run_advance = max(p[0] + p[1] for p in run["pieces"])
+        shift = {"end": -run_advance, "middle": -run_advance / 2}.get(
+            run["anchor"], 0.0
+        )
+        return run_advance, shift
+
     def visit(
         node: ElementTree.Element,
         sz: float,
@@ -537,6 +563,9 @@ def _text_boxes(
         base = _baseline(node, base)
         x, y = _first(node.get("x")), _first(node.get("y"))
         if first or x is not None or y is not None:
+            if not first and x is None and runs:
+                prev_adv, prev_shift = finalize_run(runs[-1])
+                position[0] = runs[-1]["x"] + prev_shift + prev_adv
             position[:] = [
                 x if x is not None else position[0],
                 y if y is not None else position[1],
@@ -545,7 +574,10 @@ def _text_boxes(
         dx, dy = _first(node.get("dx")) or 0.0, _first(node.get("dy")) or 0.0
         position[0] += dx
         position[1] += dy
-        runs[-1]["advance"] += dx
+        if runs[-1]["pieces"]:
+            runs[-1]["advance"] += dx
+        else:
+            runs[-1]["x"] += dx
         piece(node.text, sz, bld, mn, base)
         for child in node:
             if child.tag.removeprefix(_SVG_PREFIX) == "tspan" and not _is_hidden(child):
@@ -555,24 +587,9 @@ def _text_boxes(
     visit(element, size, bold, mono, anchor, baseline, True)
     boxes: list[tuple[float, float, float, float, str]] = []
     for run in runs:
-        # Trim trailing whitespace (e.g. multi-line XML indentation) before
-        # computing anchor shift and x1.
-        while run["pieces"]:
-            offset, _w, y, sz, bld, mn, base, text = run["pieces"][-1]
-            trimmed = text.rstrip()
-            if not trimmed:
-                run["pieces"].pop()
-                continue
-            if trimmed != text:
-                new_w = text_width(trimmed, sz, bold=bld, mono=mn)
-                run["pieces"][-1] = (offset, new_w, y, sz, bld, mn, base, trimmed)
-            break
+        _adv, shift = finalize_run(run)
         if not run["pieces"]:
             continue
-        run_advance = max(p[0] + p[1] for p in run["pieces"])
-        shift = {"end": -run_advance, "middle": -run_advance / 2}.get(
-            run["anchor"], 0.0
-        )
         lines: dict[float, list] = {}
         for offset, width, y, sz, _bld, _mn, base, text in run["pieces"]:
             lines.setdefault(round(y, 3), []).append((offset, width, sz, base, text))
