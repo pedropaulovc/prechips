@@ -418,13 +418,13 @@ def test_shop_bindings_work_across_prose_checks_parameters_and_diagrams(
     (tmp_path / "shop.toml").write_text(SHOP_TOML, encoding="utf-8")
     (tmp_path / "mill.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40">'
-        "<text>Jaw {{shop.workholding.vise-6.jaw_width_mm:in.3f}} in, "
+        '<text x="10" y="24">Jaw {{shop.workholding.vise-6.jaw_width_mm:in.3f}} in, '
         "tape {{shop.bonds.blue-tape-ca.thickness_mm:in.3dot}} in</text></svg>",
         encoding="utf-8",
     )
     (tmp_path / "lathe.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40">'
-        "<text>Bore {{shop.machines.lathe-1.spindle_bore_mm:in.2f}} in</text></svg>",
+        '<text x="10" y="24">Bore {{shop.machines.lathe-1.spindle_bore_mm:in.2f}} in</text></svg>',
         encoding="utf-8",
     )
     plan_text = """\
