@@ -124,7 +124,7 @@ Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `
 | `cutting_speeds` | Every tooled operation declares `speed_kind` (untooled operations omit `speed_kind` and `rpm`), and each `spindle` operation's `rpm` falls within its setup machine's `rpm_ranges` (shared settings calculate `rpm` from `sfm`, feeds, and lathe feed/thread-chart selections at load time). |
 | `tool_sizing` | Cutter, drill, reamer, and tap-drill diameters and flute reach against feature limits. |
 | `indexing` | Dividing-head direct or plate hole-circle calculations and angular tolerance. |
-| `gauge_capability` | Declared inspection instruments cover each measured feature's range and resolution. |
+| `gauge_capability` | Declared inspection instruments cover each measured feature's linear or angular band, relative/mate-offset width, one-sided bound (`min`/`max`), discrete leaf/pin sizes, or fixed GO/NO-GO attribute check. |
 | `lathe_holding` | Chuck grip range, unsupported stick-out (L/D), and step-turning load sections. |
 | `vise_holding` | Vise opening, parallel clearance (flat or hex-corner seating), grip depth and fraction, centring or balance, and jaw-face rules for parts, plates, or fixtures. |
 | `milling_deflection` | Static beam bending (cantilever, pinned span, solid seat, fixture-plate clamp/tab/bond holds; a vise-gripped plate's overhang past the jaws, propped by declared `supports`), drill thrust, and maker chip-load limits. |

@@ -5,15 +5,20 @@ and gauge facts, and only records a plan actually references are validated.
 """
 
 from itertools import pairwise
-from math import isclose, isfinite
+from math import inf, isclose, isfinite
 
 from prechips.checks import CheckError
 
 
 def _positive(value: object, where: str) -> float:
-    if type(value) not in (int, float) or not isfinite(value) or value <= 0:
-        raise CheckError(f"{where}: expected a positive number")
-    return float(value)
+    if type(value) in (int, float):
+        try:
+            number = float(value)
+        except OverflowError:
+            number = inf
+        if isfinite(number) and number > 0:
+            return number
+    raise CheckError(f"{where}: expected a positive number")
 
 
 def _fraction(value: object, where: str) -> float:
@@ -31,11 +36,27 @@ def _count(value: object, where: str) -> int:
 def _pair(value: object, where: str) -> tuple[float, float]:
     if not isinstance(value, list) or len(value) != 2:
         raise CheckError(f"{where}: expected [low, high]")
-    low, high = (float(item) if type(item) in (int, float) else None for item in value)
-    if low is None or high is None or not isfinite(low) or not isfinite(high):
-        raise CheckError(f"{where}: expected two finite numbers")
+    bounds = []
+    for item in value:
+        if type(item) not in (int, float):
+            raise CheckError(f"{where}: expected two finite numbers")
+        try:
+            number = float(item)
+        except OverflowError:
+            number = inf
+        if not isfinite(number):
+            raise CheckError(f"{where}: expected two finite numbers")
+        bounds.append(number)
+    low, high = bounds
     if low < 0 or low > high:
         raise CheckError(f"{where}: expected 0 <= low <= high")
+    return low, high
+
+
+def _angle_pair(value: object, where: str) -> tuple[float, float]:
+    low, high = _pair(value, where)
+    if high > 360:
+        raise CheckError(f"{where}: expected 0 <= low <= high <= 360")
     return low, high
 
 
@@ -52,6 +73,14 @@ def _sizes(value: object, where: str) -> list[float]:
     if not isinstance(value, list) or not value:
         raise CheckError(f"{where}: expected a nonempty array of sizes")
     return [_positive(item, f"{where}[{index}]") for index, item in enumerate(value, 1)]
+
+
+def _angle_sizes(value: object, where: str) -> list[float]:
+    sizes = _sizes(value, where)
+    for index, size in enumerate(sizes, 1):
+        if size > 360:
+            raise CheckError(f"{where}[{index}]: expected an angle up to 360 deg")
+    return sizes
 
 
 def _axes(value: object, where: str) -> dict[str, float]:
@@ -168,6 +197,15 @@ _MOTION = _choice("longitudinal", "cross")
 # ("to_make": a shop-made item not yet made). Absent means not recorded.
 STATUSES = ("on_hand", "not_received", "to_order", "to_make")
 
+# Optional gauge classification: linear (default when range_mm/resolution_mm or
+# sizes_mm is declared), angular (*_deg), radius (mm leaves/range), or go_nogo
+# (fixed attribute or discrete-size limit gauge).
+GAUGE_KINDS = ("linear", "angular", "radius", "go_nogo")
+_GAUGE_LINEAR_SCALE = frozenset({"range_mm", "resolution_mm"})
+_GAUGE_ANGULAR_SCALE = frozenset({"range_deg", "resolution_deg"})
+_GAUGE_LINEAR_FIELDS = _GAUGE_LINEAR_SCALE | {"sizes_mm"}
+_GAUGE_ANGULAR_FIELDS = _GAUGE_ANGULAR_SCALE | {"sizes_deg"}
+
 _RECORDS = {
     "machines": {
         "kind": _choice("mill", "lathe", "dividing_head"),
@@ -198,8 +236,13 @@ _RECORDS = {
         "status": _choice(*STATUSES),
     },
     "gauges": {
+        "kind": _choice(*GAUGE_KINDS),
         "range_mm": _pair,
         "resolution_mm": _positive,
+        "sizes_mm": _sizes,
+        "range_deg": _angle_pair,
+        "resolution_deg": _positive,
+        "sizes_deg": _angle_sizes,
         "status": _choice(*STATUSES),
     },
 }
@@ -210,6 +253,32 @@ _LIMITS = {
     "vise_grip_fraction_min": _fraction,
     "vise_centre_fraction_max": _fraction,
 }
+
+
+def _validate_gauge(result: dict, name: str) -> None:
+    keys = result.keys()
+    has_mm = bool(_GAUGE_LINEAR_FIELDS & keys)
+    has_deg = bool(_GAUGE_ANGULAR_FIELDS & keys)
+    if has_mm and has_deg:
+        raise CheckError(f"{name}: cannot mix mm and deg fields on one gauge")
+    if "sizes_mm" in keys and (_GAUGE_LINEAR_SCALE & keys):
+        raise CheckError(
+            f"{name}: declare sizes_mm or range_mm/resolution_mm, not both"
+        )
+    if "sizes_deg" in keys and (_GAUGE_ANGULAR_SCALE & keys):
+        raise CheckError(
+            f"{name}: declare sizes_deg or range_deg/resolution_deg, not both"
+        )
+    kind = result.get("kind")
+    if kind in ("linear", "radius") and has_deg:
+        raise CheckError(f'{name}: kind "{kind}" cannot declare deg fields')
+    if kind == "angular" and has_mm:
+        raise CheckError(f'{name}: kind "angular" cannot declare mm fields')
+    if kind == "go_nogo" and ((_GAUGE_LINEAR_SCALE | _GAUGE_ANGULAR_SCALE) & keys):
+        raise CheckError(
+            f'{name}: kind "go_nogo" cannot declare range or resolution '
+            "(use sizes_mm/sizes_deg or omit range/resolution)"
+        )
 
 
 def record(shop: dict, section: str, key: object, where: str) -> dict:
@@ -238,6 +307,8 @@ def record(shop: dict, section: str, key: object, where: str) -> dict:
     charted = {"feed_chart", "feed_chart_fallback", "thread_chart"} & result.keys()
     if charted and result.get("kind") != "lathe":
         raise CheckError(f'{name}.{min(charted)}: requires kind = "lathe"')
+    if section == "gauges":
+        _validate_gauge(result, name)
     result["where"] = name
     return result
 
