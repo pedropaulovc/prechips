@@ -1,4 +1,4 @@
-"""Machine capacity: lathe swing/length and mill travel/spindle-to-table range."""
+"""Machine capacity: lathe swing/bore/length and mill travel/spindle-to-table range."""
 
 from __future__ import annotations
 
@@ -66,19 +66,27 @@ def _check_lathe(shop_data: dict, setup: dict, held: dict, at: str) -> None:
     name = machine["where"]
     chuck = held["chuck"]
     body = shop.fact(chuck, "body_diameter_mm")
-    stock = held["stock_diameter_mm"]
+    swing_dia = held["swing_diameter_mm"]
+    swing_label = held["swing_label"]
     swing = shop.fact(machine, "swing_over_bed_mm")
-    if max(stock, body) > swing:
+    if max(swing_dia, body) > swing:
         raise CheckError(
-            f"{at}: stock Ø{stock:g} mm / {chuck['where']} body Ø{body:g} mm "
+            f"{at}: {swing_label} / {chuck['where']} body Ø{body:g} mm "
             f"exceeds {name} swing over bed {swing:g} mm"
         )
     slide = shop.fact(machine, "swing_over_cross_slide_mm")
-    if stock > slide:
+    if swing_dia > slide:
         raise CheckError(
-            f"{at}: stock Ø{stock:g} mm exceeds {name} swing over cross slide "
-            f"{slide:g} mm"
+            f"{at}: {swing_label} exceeds {name} swing over cross slide {slide:g} mm"
         )
+    if held["rear"] == "spindle":
+        bore = shop.fact(machine, "spindle_bore_mm")
+        rear_dia = held["rear_diameter_mm"]
+        if rear_dia > bore:
+            raise CheckError(
+                f"{at}: rear enclosing {held['rear_label']} exceeds {name} "
+                f"spindle bore {bore:g} mm"
+            )
     stickout = held["stickout_mm"]
     length = shop.fact(chuck, "body_length_mm")
     centres = shop.fact(machine, "between_centres_mm")

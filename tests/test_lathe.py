@@ -10,7 +10,33 @@ from prechips.traveler import LoadedPlan
 SHOP = {
     "workholding": {
         "chuck": {"kind": "chuck", "grip_range_mm": [3.0, 140.0]},
-        "collet": {"kind": "collet", "grip_sizes_mm": [6.35, 10.0]},
+        "chuck_3jaw": {
+            "kind": "chuck",
+            "jaws": "three_scroll",
+            "grip_range_mm": [4.445, 140.0],
+        },
+        "chuck_4scroll": {
+            "kind": "chuck",
+            "jaws": "four_scroll",
+            "grip_range_mm": [6.0, 140.0],
+        },
+        "chuck_4jaw": {
+            "kind": "chuck",
+            "jaws": "four_independent",
+            "grip_range_mm": [7.2771, 140.0],
+            "through_bore_mm": 44.45,
+        },
+        "chuck_4jaw_ulp": {
+            "kind": "chuck",
+            "jaws": "four_independent",
+            "grip_range_mm": [7.9375, 140.0],
+        },
+        "chuck_ulp_high": {
+            "kind": "chuck",
+            "jaws": "four_independent",
+            "grip_range_mm": [3.0, 7.62],
+        },
+        "collet": {"kind": "collet", "grip_sizes_mm": [6.35, 10.0, 12.7]},
         "vise": {"kind": "vise", "grip_range_mm": [3.0, 140.0]},
     },
     "limits": {"stickout_ld_max": 4.0},
@@ -80,11 +106,27 @@ def test_support_lifts_stickout_limit(support):
         ),
         (
             {"lathe_hold": _hold(chuck="collet", grip_diameter_mm=8.0)},
-            r"grip Ø8 mm is not a shop.workholding.collet size \(6.35, 10 mm\)",
+            r"grip Ø8 mm is not a shop.workholding.collet size \(6.35, 10, 12.7 mm\)",
         ),
         (
             {"lathe_hold": _hold(chuck="vise")},
             "lathe_hold.chuck: shop.workholding.vise is not a chuck or collet",
+        ),
+        (
+            {"lathe_hold": _hold(support=[])},
+            r"lathe_hold\.support: expected none, tailstock or steady_rest",
+        ),
+        (
+            {"lathe_hold": _hold(grips=[])},
+            r"lathe_hold\.grips: expected part, split_bush or mandrel",
+        ),
+        (
+            {"lathe_hold": _hold(rear={})},
+            r"lathe_hold\.rear: expected none, chuck or spindle",
+        ),
+        (
+            {"machine_kind": []},
+            r"machine_kind must declare lathe or other",
         ),
         (
             {
@@ -282,3 +324,760 @@ def _cuts_again(change):
 def test_step_turned_hold_refuses_cutting_the_finished_length_again(setup, message):
     with pytest.raises(CheckError, match=message):
         check(_plan(setup))
+
+
+def _rect_hold(**changes):
+    hold = {
+        "chuck": "chuck_4jaw",
+        "stock_section_mm": [25.4, 25.4],
+        "stickout_mm": 60.0,
+        "minimum_diameter_mm": 25.4,
+        "support": "none",
+    }
+    hold.update(changes)
+    return hold
+
+
+def test_four_jaw_non_round_stock_and_packing_pass():
+    # Uniform square at both ends of grip_range_mm, plus L/D equality (4 x 25.4 = 101.6).
+    check(_plan({"lathe_hold": _rect_hold(stickout_mm=101.6)}))
+    check(
+        _plan(
+            {
+                "lathe_hold": _rect_hold(
+                    stock_section_mm=[7.2771, 7.2771],
+                    minimum_diameter_mm=7.2771,
+                    stickout_mm=20.0,
+                )
+            }
+        )
+    )
+    check(
+        _plan(
+            {
+                "lathe_hold": _rect_hold(
+                    stock_section_mm=[140.0, 140.0],
+                    minimum_diameter_mm=140.0,
+                    stickout_mm=20.0,
+                )
+            }
+        )
+    )
+    # Rectangular tapered bar with narrower grip_section_mm (axis order swapped).
+    check(
+        _plan(
+            {
+                "lathe_hold": _rect_hold(
+                    stock_section_mm=[25.4, 9.525],
+                    grip_section_mm=[9.525, 13.5],
+                    minimum_diameter_mm=9.525,
+                    stickout_mm=10.0,
+                    rear="spindle",
+                )
+            }
+        )
+    )
+    # Square bar in a four_scroll chuck passes.
+    check(_plan({"lathe_hold": _rect_hold(chuck="chuck_4scroll")}))
+    # Small square bar below chuck min grip held over soft packing strips.
+    check(
+        _plan(
+            {
+                "lathe_hold": _rect_hold(
+                    stock_section_mm=[5.0, 5.0],
+                    packing_mm=1.27,
+                    minimum_diameter_mm=5.0,
+                    stickout_mm=12.7,
+                    rear="spindle",
+                )
+            }
+        )
+    )
+    # Packing on exact lower grip bound: 5.0 + 2 * 1.13855 = 7.2771.
+    check(
+        _plan(
+            {
+                "lathe_hold": _rect_hold(
+                    stock_section_mm=[5.0, 5.0],
+                    packing_mm=1.13855,
+                    minimum_diameter_mm=5.0,
+                    stickout_mm=12.7,
+                )
+            }
+        )
+    )
+    # Packing on round bar in a chuck brings bare diameter into jaw range.
+    check(
+        _plan(
+            {
+                "lathe_hold": _hold(
+                    chuck="chuck_4jaw",
+                    grip_diameter_mm=6.0,
+                    stock_diameter_mm=6.0,
+                    packing_mm=1.0,
+                    minimum_diameter_mm=6.0,
+                    stickout_mm=20.0,
+                )
+            }
+        )
+    )
+    # Inch-converted sums landing 1 ULP outside exact grip bounds still pass:
+    # 3/16 in + 2*(1/16 in) = 7.937499999999999 vs 5/16 in = 7.9375;
+    # 0.1 in + 2*(0.1 in) = 7.620000000000001 vs 0.3 in = 7.62.
+    check(
+        _plan(
+            {
+                "lathe_hold": _rect_hold(
+                    chuck="chuck_4jaw_ulp",
+                    stock_section_mm=[0.1875 * 25.4, 0.1875 * 25.4],
+                    packing_mm=0.0625 * 25.4,
+                    minimum_diameter_mm=0.1875 * 25.4,
+                    stickout_mm=10.0,
+                )
+            }
+        )
+    )
+    check(
+        _plan(
+            {
+                "lathe_hold": _hold(
+                    chuck="chuck_4jaw_ulp",
+                    grip_diameter_mm=0.1875 * 25.4,
+                    stock_diameter_mm=0.1875 * 25.4,
+                    packing_mm=0.0625 * 25.4,
+                    minimum_diameter_mm=0.1875 * 25.4,
+                    stickout_mm=10.0,
+                )
+            }
+        )
+    )
+    check(
+        _plan(
+            {
+                "lathe_hold": _rect_hold(
+                    chuck="chuck_ulp_high",
+                    stock_section_mm=[0.1 * 25.4, 0.1 * 25.4],
+                    packing_mm=0.1 * 25.4,
+                    minimum_diameter_mm=0.1 * 25.4,
+                    stickout_mm=5.0,
+                )
+            }
+        )
+    )
+    check(
+        _plan(
+            {
+                "lathe_hold": _hold(
+                    chuck="chuck_ulp_high",
+                    grip_diameter_mm=0.1 * 25.4,
+                    stock_diameter_mm=0.1 * 25.4,
+                    packing_mm=0.1 * 25.4,
+                    minimum_diameter_mm=0.1 * 25.4,
+                    stickout_mm=5.0,
+                )
+            }
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("hold_data", "message"),
+    [
+        (
+            _rect_hold(chuck="chuck_3jaw"),
+            r"non-round grip 25\.4 × 25\.4 mm cannot be held in three_scroll chuck",
+        ),
+        (
+            _rect_hold(chuck="chuck"),
+            r'requires shop\.workholding\.chuck to declare jaws = "four_independent" or "four_scroll"',
+        ),
+        (
+            _rect_hold(
+                chuck="chuck", stock_section_mm=[10.0, 20.0], minimum_diameter_mm=10.0
+            ),
+            r'requires shop\.workholding\.chuck to declare jaws = "four_independent"',
+        ),
+        (
+            _rect_hold(chuck="collet"),
+            r"non-round grip 25\.4 × 25\.4 mm cannot be held in collet",
+        ),
+        (
+            _rect_hold(
+                chuck="chuck_4scroll",
+                stock_section_mm=[10.0, 20.0],
+                minimum_diameter_mm=10.0,
+            ),
+            r"rectangular grip 10 × 20 mm requires four_independent jaws, not four_scroll",
+        ),
+        (
+            _rect_hold(
+                stock_section_mm=[5.0, 5.0],
+                minimum_diameter_mm=5.0,
+                stickout_mm=12.7,
+            ),
+            r"grip 5 × 5 mm is outside shop\.workholding\.chuck_4jaw grip range 7\.2771–140 mm",
+        ),
+        (
+            _rect_hold(
+                stock_section_mm=[5.0, 5.0],
+                packing_mm=1.0,
+                minimum_diameter_mm=5.0,
+                stickout_mm=12.7,
+            ),
+            r"grip 7 × 7 mm \(5 × 5 mm with 1 mm packing\) is outside",
+        ),
+        (
+            _rect_hold(
+                stock_section_mm=[10.0, 141.0],
+                minimum_diameter_mm=10.0,
+                stickout_mm=10.0,
+            ),
+            r"grip 10 × 141 mm is outside",
+        ),
+        (
+            _rect_hold(
+                stock_section_mm=[135.0, 135.0],
+                packing_mm=3.0,
+                minimum_diameter_mm=10.0,
+                stickout_mm=10.0,
+            ),
+            r"grip 141 × 141 mm \(135 × 135 mm with 3 mm packing\) is outside",
+        ),
+        (
+            _rect_hold(stock_section_mm=[10.0, 25.0], minimum_diameter_mm=15.0),
+            r"minimum_diameter_mm 15 mm exceeds the smaller stock flat 10 mm",
+        ),
+        (
+            _rect_hold(
+                stock_section_mm=[10.0, 25.0],
+                grip_section_mm=[12.0, 20.0],
+                minimum_diameter_mm=10.0,
+            ),
+            r"grip_section_mm 12 × 20 mm exceeds stock_section_mm 10 × 25 mm",
+        ),
+        (
+            _rect_hold(stock_diameter_mm=25.4),
+            r"declare stock_diameter_mm or stock_section_mm, not both",
+        ),
+        (
+            _rect_hold(grip_diameter_mm=25.4),
+            r"rectangular stock_section_mm uses grip_section_mm",
+        ),
+        (
+            _hold(grip_section_mm=[10.0, 10.0]),
+            r"declare grip_diameter_mm or grip_section_mm, not both",
+        ),
+        (
+            {
+                "chuck": "chuck_4jaw",
+                "stock_diameter_mm": 20.0,
+                "grip_section_mm": [10.0, 10.0],
+                "stickout_mm": 10.0,
+                "minimum_diameter_mm": 10.0,
+                "support": "none",
+            },
+            r"rectangular grip requires stock_section_mm or grips = mandrel",
+        ),
+        (
+            _rect_hold(stock_section_mm=[25.4]),
+            r"stock_section_mm: expected \[a, b\] in mm",
+        ),
+        (
+            _rect_hold(stock_section_mm=[True, 25.4]),
+            r"stock_section_mm\[1\]: expected a positive number",
+        ),
+        (
+            _rect_hold(stock_section_mm=[1.5e308, 1.5e308]),
+            r"stock_section_mm: numerical range exceeded",
+        ),
+        (
+            _hold(
+                grip_diameter_mm=1e308,
+                stock_diameter_mm=1e308,
+                packing_mm=1e308,
+            ),
+            r"packing_mm: numerical range exceeded",
+        ),
+        (
+            _rect_hold(
+                stock_section_mm=[1e308, 1e308],
+                packing_mm=1e308,
+            ),
+            r"packing_mm: numerical range exceeded",
+        ),
+        (
+            _rect_hold(
+                stock_section_mm=[1e308, 1e308],
+                packing_mm=2e307,
+            ),
+            r"packing_mm: numerical range exceeded",
+        ),
+        (
+            _hold(chuck="collet", grip_diameter_mm=6.35, packing_mm=0.5),
+            r"packing strips cannot be used in collet",
+        ),
+        (
+            _rect_hold(chuck="collet", packing_mm=0.5),
+            r"non-round grip 25\.4 × 25\.4 mm cannot be held in collet",
+        ),
+        (
+            _rect_hold(packing_mm=0),
+            r"packing_mm: expected a positive number",
+        ),
+        (
+            _rect_hold(
+                stock_section_mm=[5.0, 5.0],
+                packing_mm=1.27,
+                minimum_diameter_mm=3.15,
+                stickout_mm=12.7,
+            ),
+            # Packing never inflates stickout L/D: 12.7 > 4 x 3.15 = 12.6.
+            r"unsupported stickout 12\.7 mm exceeds 4 × Ø3\.15 = 12\.6 mm",
+        ),
+    ],
+)
+def test_four_jaw_non_round_refusals(hold_data, message):
+    with pytest.raises(CheckError, match=message):
+        check(_plan({"lathe_hold": hold_data}))
+
+
+def test_rear_through_bore_clearance_in_lathe_holding():
+    # Exact boundary on chuck_4jaw through_bore_mm = 44.45 (round and diagonal).
+    check(
+        _plan(
+            {
+                "lathe_hold": _hold(
+                    chuck="chuck_4jaw",
+                    grip_diameter_mm=44.45,
+                    stock_diameter_mm=44.45,
+                    minimum_diameter_mm=44.45,
+                    stickout_mm=10.0,
+                    rear="chuck",
+                )
+            }
+        )
+    )
+    # 31.4 x 31.4 diagonal = 44.406 <= 44.45 passes; 31.5 x 31.5 = 44.548 refuses.
+    check(
+        _plan(
+            {
+                "lathe_hold": _rect_hold(
+                    stock_section_mm=[31.4, 31.4],
+                    minimum_diameter_mm=31.4,
+                    stickout_mm=10.0,
+                    rear="chuck",
+                )
+            }
+        )
+    )
+    with pytest.raises(
+        CheckError,
+        match=r"rear enclosing Ø44\.5477 mm \(31\.5 × 31\.5 mm diagonal\) exceeds shop\.workholding\.chuck_4jaw through-bore 44\.45 mm",
+    ):
+        check(
+            _plan(
+                {
+                    "lathe_hold": _rect_hold(
+                        stock_section_mm=[31.5, 31.5],
+                        minimum_diameter_mm=31.5,
+                        stickout_mm=10.0,
+                        rear="chuck",
+                    )
+                }
+            )
+        )
+    # rear = "spindle" checks chuck through_bore_mm when declared, skips when absent.
+    with pytest.raises(
+        CheckError,
+        match=r"exceeds shop\.workholding\.chuck_4jaw through-bore 44\.45 mm",
+    ):
+        check(
+            _plan(
+                {
+                    "lathe_hold": _hold(
+                        chuck="chuck_4jaw",
+                        grip_diameter_mm=45.0,
+                        stock_diameter_mm=45.0,
+                        minimum_diameter_mm=45.0,
+                        stickout_mm=10.0,
+                        rear="spindle",
+                    )
+                }
+            )
+        )
+    check(
+        _plan(
+            {
+                "lathe_hold": _hold(
+                    chuck="chuck_3jaw",
+                    grip_diameter_mm=10.0,
+                    stock_diameter_mm=10.0,
+                    rear="spindle",
+                )
+            }
+        )
+    )
+    # rear = "chuck" requires through_bore_mm on the chuck record.
+    with pytest.raises(
+        CheckError, match=r"shop\.workholding\.chuck_3jaw\.through_bore_mm: required"
+    ):
+        check(_plan({"lathe_hold": _hold(chuck="chuck_3jaw", rear="chuck")}))
+    # Packing does not enter the chuck bore: 31.4 square + 10 mm packing still passes 44.45 bore.
+    check(
+        _plan(
+            {
+                "lathe_hold": _rect_hold(
+                    stock_section_mm=[31.4, 31.4],
+                    packing_mm=10.0,
+                    minimum_diameter_mm=31.4,
+                    stickout_mm=10.0,
+                    rear="chuck",
+                )
+            }
+        )
+    )
+    with pytest.raises(
+        CheckError, match=r"lathe_hold\.rear: expected none, chuck or spindle"
+    ):
+        check(_plan({"lathe_hold": _hold(rear="outboard")}))
+
+
+def test_split_bush_hold_checks_bush_grip_and_part_stickout():
+    # Ø1.5875 rod held in Ø12.7 split bush in 4-jaw (min grip 7.2771): passes.
+    bush_hold = {
+        "chuck": "chuck_4jaw",
+        "grips": "split_bush",
+        "grip_diameter_mm": 12.7,
+        "stock_diameter_mm": 1.5875,
+        "stickout_mm": 6.268,
+        "minimum_diameter_mm": 1.567,
+        "support": "none",
+    }
+    check(_plan({"lathe_hold": bush_hold}))
+    # Split bush in a collet matches the bush OD against collet sizes.
+    check(_plan({"lathe_hold": {**bush_hold, "chuck": "collet"}}))
+    # Headed part in split bush: head Ø16 > bush Ø12.7 while shank min Ø5.1 < 12.7.
+    check(
+        _plan(
+            {
+                "lathe_hold": {
+                    **bush_hold,
+                    "stock_diameter_mm": 16.0,
+                    "minimum_diameter_mm": 5.1,
+                    "stickout_mm": 10.16,
+                    "rear": "chuck",
+                }
+            }
+        )
+    )
+    # Stickout L/D uses part minimum_diameter_mm (4 x 1.567 = 6.268), NOT bush Ø12.7!
+    with pytest.raises(
+        CheckError,
+        match=r"unsupported stickout 6\.27 mm exceeds 4 × Ø1\.567 = 6\.268 mm",
+    ):
+        check(_plan({"lathe_hold": {**bush_hold, "stickout_mm": 6.27}}))
+    # Step-turned slender pin inside a split bush!
+    step_bush = {
+        "lathe_hold": {
+            "chuck": "chuck_4jaw",
+            "grips": "split_bush",
+            "grip_diameter_mm": 12.7,
+            "stock_diameter_mm": 1.5875,
+            "stickout_mm": 6.268,
+            "minimum_diameter_mm": 0.927,
+            "load_diameter_mm": 1.567,
+            "support": "none",
+        },
+        "turning_support": {"kind": "chuck_only", "chuck_z_mm": 0},
+        "operations": [
+            {"cut_kind": "other", "tool": "ar", "load_diameter_mm": 1.567},
+            {
+                "cut_kind": "longitudinal_turning",
+                "turning_step": {"length_mm": 0.762, "load_diameter_mm": 1.567},
+                "turning_cuts": [
+                    {
+                        "name": "tip",
+                        "start_z_mm": 4.5,
+                        "end_z_mm": 2.0,
+                        "start_diameter_mm": 1.5875,
+                        "end_diameter_mm": 0.927,
+                    }
+                ],
+            },
+        ],
+    }
+    check(_plan(step_bush))
+    # Rear clearance on split bush checks part stock_diameter_mm, not bush OD.
+    check(
+        _plan(
+            {
+                "lathe_hold": {
+                    **bush_hold,
+                    "grip_diameter_mm": 50.0,
+                    "stock_diameter_mm": 10.0,
+                    "minimum_diameter_mm": 10.0,
+                    "rear": "chuck",
+                }
+            }
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        # Bush OD below chuck minimum grip.
+        ({"grip_diameter_mm": 6.0}, r"split-bush grip Ø6 mm is outside"),
+        # Bush OD not a collet size.
+        (
+            {"chuck": "collet", "grip_diameter_mm": 8.0},
+            r"split-bush grip Ø8 mm is not a",
+        ),
+        # Conflating bush OD with part minimum diameter is refused.
+        (
+            {"stock_diameter_mm": 12.7, "minimum_diameter_mm": 12.7},
+            r"minimum_diameter_mm 12\.7 mm must be smaller than split-bush grip_diameter_mm 12\.7 mm",
+        ),
+        (
+            {"minimum_diameter_mm": 2.0},
+            r"stock_diameter_mm 1\.5875 mm is smaller than minimum_diameter_mm 2 mm",
+        ),
+        (
+            {"packing_mm": 1.0},
+            r"packing strips are not used with a split bush",
+        ),
+        (
+            {"grip_section_mm": [12.7, 12.7], "grip_diameter_mm": None},
+            r"a split bush is round",
+        ),
+        (
+            {"stock_section_mm": [5.0, 5.0], "stock_diameter_mm": None},
+            r"a split bush holds round stock",
+        ),
+        (
+            {"load_diameter_mm": 12.7, "stock_diameter_mm": 16.0},
+            r"load_diameter_mm: must be smaller than split-bush grip_diameter_mm 12\.7 mm",
+        ),
+        (
+            {
+                "stock_diameter_mm": 16.0,
+                "minimum_diameter_mm": 5.1,
+                "load_diameter_mm": 4.0,
+            },
+            r"load_diameter_mm: expected at least minimum_diameter_mm \(5\.1 mm\) and smaller than split-bush grip_diameter_mm \(12\.7 mm\)",
+        ),
+        (
+            {
+                "stock_diameter_mm": 5.0,
+                "minimum_diameter_mm": 2.0,
+                "load_diameter_mm": 6.0,
+            },
+            r"load_diameter_mm: expected between minimum_diameter_mm \(2 mm\) and 5 mm",
+        ),
+    ],
+)
+def test_split_bush_refusals(changes, message):
+    hold_data = {
+        "chuck": "chuck_4jaw",
+        "grips": "split_bush",
+        "grip_diameter_mm": 12.7,
+        "stock_diameter_mm": 1.5875,
+        "stickout_mm": 4.0,
+        "minimum_diameter_mm": 1.567,
+        "support": "none",
+    }
+    for key, val in changes.items():
+        if val is None:
+            hold_data.pop(key, None)
+        else:
+            hold_data[key] = val
+    with pytest.raises(CheckError, match=message):
+        check(_plan({"lathe_hold": hold_data}))
+
+
+def test_mandrel_and_backing_plate_holds():
+    # Bolt mandrel: Ø9.525 shank gripped in 3-jaw, Ø67.49 disc on nose, Ø7.5 root.
+    check(
+        _plan(
+            {
+                "lathe_hold": {
+                    "chuck": "chuck_3jaw",
+                    "grips": "mandrel",
+                    "grip_diameter_mm": 9.525,
+                    "stock_diameter_mm": 67.49,
+                    "stickout_mm": 21.0,
+                    "minimum_diameter_mm": 7.5,
+                    "support": "none",
+                }
+            }
+        )
+    )
+    # Stub mandrel: Ø25.4 body gripped in 3-jaw, smaller Ø15.0 sleeve mounted on Ø10.0 stub.
+    check(
+        _plan(
+            {
+                "lathe_hold": {
+                    "chuck": "chuck_3jaw",
+                    "grips": "mandrel",
+                    "grip_diameter_mm": 25.4,
+                    "stock_diameter_mm": 15.0,
+                    "stickout_mm": 25.0,
+                    "minimum_diameter_mm": 10.0,
+                    "support": "none",
+                }
+            }
+        )
+    )
+    # Square backing plate in 4-jaw holding round blank bonded on front face.
+    check(
+        _plan(
+            {
+                "lathe_hold": {
+                    "chuck": "chuck_4jaw",
+                    "grips": "mandrel",
+                    "grip_section_mm": [101.6, 101.6],
+                    "stock_diameter_mm": 92.57,
+                    "stickout_mm": 16.0,
+                    "minimum_diameter_mm": 92.57,
+                    "support": "none",
+                }
+            }
+        )
+    )
+    # Mandrel rear clearance checks mandrel shank (20 <= 44.45), not front disc (Ø80).
+    check(
+        _plan(
+            {
+                "lathe_hold": {
+                    "chuck": "chuck_4jaw",
+                    "grips": "mandrel",
+                    "grip_diameter_mm": 20.0,
+                    "stock_diameter_mm": 80.0,
+                    "stickout_mm": 20.0,
+                    "minimum_diameter_mm": 20.0,
+                    "support": "none",
+                    "rear": "chuck",
+                }
+            }
+        )
+    )
+    # Refusals: cheating minimum_diameter_mm above mandrel grip or above stock,
+    # missing grip, square plate in 3-jaw, invalid grips enum, rear mandrel shank over bore.
+    for hold_data, message in (
+        (
+            {
+                "chuck": "chuck_3jaw",
+                "grips": "mandrel",
+                "grip_diameter_mm": 9.525,
+                "stock_diameter_mm": 67.49,
+                "stickout_mm": 21.0,
+                "minimum_diameter_mm": 50.0,
+                "support": "none",
+            },
+            r"minimum_diameter_mm 50 mm exceeds mandrel grip size 9\.525 mm",
+        ),
+        (
+            {
+                "chuck": "chuck_3jaw",
+                "grips": "mandrel",
+                "grip_diameter_mm": 25.4,
+                "stock_diameter_mm": 15.0,
+                "stickout_mm": 25.0,
+                "minimum_diameter_mm": 20.0,
+                "support": "none",
+            },
+            r"minimum_diameter_mm 20 mm exceeds stock size 15 mm",
+        ),
+        (
+            {
+                "chuck": "chuck_3jaw",
+                "grips": "mandrel",
+                "grip_section_mm": [76.2, 76.2],
+                "stock_diameter_mm": 67.49,
+                "stickout_mm": 16.0,
+                "minimum_diameter_mm": 67.49,
+                "support": "none",
+            },
+            r"non-round mandrel grip 76\.2 × 76\.2 mm cannot be held in three_scroll chuck",
+        ),
+        (
+            {
+                "chuck": "chuck_3jaw",
+                "grips": "mandrel",
+                "stock_diameter_mm": 67.49,
+                "stickout_mm": 16.0,
+                "minimum_diameter_mm": 10.0,
+                "support": "none",
+            },
+            r"grips mandrel requires grip_diameter_mm or grip_section_mm",
+        ),
+        (
+            {
+                "chuck": "chuck_4jaw",
+                "grips": "mandrel",
+                "grip_diameter_mm": 50.0,
+                "stock_diameter_mm": 20.0,
+                "stickout_mm": 10.0,
+                "minimum_diameter_mm": 10.0,
+                "support": "none",
+                "rear": "chuck",
+            },
+            r"rear enclosing Ø50 mm exceeds shop\.workholding\.chuck_4jaw through-bore 44\.45 mm",
+        ),
+        (
+            _hold(grips="collet"),
+            r"lathe_hold\.grips: expected part, split_bush or mandrel",
+        ),
+    ):
+        with pytest.raises(CheckError, match=message):
+            check(_plan({"lathe_hold": hold_data}))
+
+
+FOUR_JAW_PLAN = """\
+shop = "shop.toml"
+title = "Square bar test"
+part = "T2"
+revision = "A"
+material = "Brass"
+stock = "5 mm square"
+
+[parameters]
+flat_mm = 5.0
+pack_mm = {pack}
+
+[[tools]]
+id = "hss"
+description = "HSS bit"
+
+[[setups]]
+title = "Face square end"
+machine = "Lathe"
+machine_kind = "lathe"
+machine_ref = "pm-1127vf-lb"
+lathe_hold = {{ chuck = "chuck-4jaw-6", stock_section_mm = ["{{{{process.flat_mm}}}}", "{{{{process.flat_mm}}}}"], packing_mm = "{{{{process.pack_mm}}}}", stickout_mm = 12.7, minimum_diameter_mm = "{{{{process.flat_mm}}}}", support = "none", rear = "spindle" }}
+
+[[setups.operations]]
+tool = "hss"
+instruction = "Face."
+"""
+
+
+@pytest.mark.parametrize(("pack", "code"), [(1.0, 0), (0.4, 2)])
+def test_cli_binds_section_and_packing_parameters(tmp_path, capsys, pack, code):
+    # examples/shop.toml chuck-4jaw-6 has grip_range_mm = [6.0, 150.0].
+    shop = Path(__file__).parents[1] / "examples/shop.toml"
+    (tmp_path / "shop.toml").write_bytes(shop.read_bytes())
+    plan = tmp_path / "plan.toml"
+    plan.write_text(FOUR_JAW_PLAN.format(pack=pack), encoding="utf-8")
+    profile = tmp_path / "profile.toml"
+    profile.write_text(
+        'name = "lathe"\nfeatures = []\nenforce = ["lathe_holding", "machine_capacity"]\n'
+    )
+    out = tmp_path / "out.html"
+    args = ["traveler", str(plan), "--out", str(out), "--profile", str(profile)]
+    assert main(args) == code
+    assert out.exists() == (code == 0)
+    if code:
+        assert "5.8 × 5.8 mm (5 × 5 mm with 0.4 mm packing) is outside" in (
+            capsys.readouterr().err
+        )

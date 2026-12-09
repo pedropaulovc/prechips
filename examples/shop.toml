@@ -21,6 +21,7 @@ rpm_ranges = [[70, 380], [380, 2000]]
 swing_over_bed_mm = 279.4
 swing_over_cross_slide_mm = 169.926
 between_centres_mm = 699.77
+spindle_bore_mm = 38.1
 
 [machines.bs-0]
 kind = "dividing_head"
@@ -30,12 +31,14 @@ plate_holes = { A = [15, 16, 17, 18, 19, 20], B = [21, 23, 27, 29, 31, 33], C = 
 
 [workholding.chuck-3jaw-6]
 kind = "chuck"
+jaws = "three_scroll"
 grip_range_mm = [3.0, 140.0]
 body_diameter_mm = 158.0
 body_length_mm = 72.0
 
 [workholding.chuck-4jaw-6]
 kind = "chuck"
+jaws = "four_independent"
 grip_range_mm = [6.0, 150.0]
 body_diameter_mm = 158.0
 body_length_mm = 70.0
