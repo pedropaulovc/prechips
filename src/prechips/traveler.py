@@ -562,16 +562,18 @@ def _turning_support(table: dict, where: str) -> None:
     where = f"{where}.turning_support"
     if not isinstance(support, dict):
         raise PlanError(f"{where}: expected a table")
-    numbers = {
-        "chuck_z_mm",
-        "centre_z_mm",
-        "engage_z_mm",
-        "offset_mm",
-        "pad_width_mm",
-    }
-    _keys(support, {"kind"} | numbers, where)
-    _choice(support, "kind", {"chuck_only", "tailstock", "follower"}, where)
-    _turning_numbers(support, numbers, where)
+    _choice(support, "kind", set(turning.SUPPORT_KINDS), where)
+    kind = support.get("kind")
+    if kind == "follower":
+        _choice(support, "side", set(turning.FOLLOWER_SIDES), where)
+        allowed = turning.support_keys(kind, support.get("side", "trailing"))
+    elif kind in turning.SUPPORT_KINDS:
+        allowed = turning.support_keys(kind, None)
+    else:
+        _choice(support, "side", set(turning.FOLLOWER_SIDES), where)
+        allowed = {"kind", "side", *turning.SUPPORT_NUMERIC_FIELDS}
+    _keys(support, allowed, where)
+    _turning_numbers(support, allowed & turning.SUPPORT_NUMERIC_FIELDS, where)
 
 
 _ALL_CUT_NUMBERS = set().union(*turning.CUT_NUMERIC_FIELDS.values())
