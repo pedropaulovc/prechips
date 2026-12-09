@@ -163,12 +163,15 @@ def main(argv: list[str] | None = None) -> int:
                 ) from error
         if "turning_deflection" in profile.enforce:
             check_turning_deflection(plan, config)
-        for name in checks.CHECKS:
-            if name in profile.enforce:
-                checks.run(name, plan, config)
+        for name, spec in checks.CHECKS.items():
+            if name in profile.enforce and spec.stage is checks.Stage.PRE_RENDER:
+                checks.run(name, plan, config, profile=profile)
         # A placeholder passes every check of the traveler it points to,
         # the rendering's own (its pictures) included.
         html = render_traveler(plan, profile=profile)
+        for name, spec in checks.CHECKS.items():
+            if name in profile.enforce and spec.stage is checks.Stage.POST_RENDER:
+                checks.run(name, plan, config, profile=profile, html=html)
         if args.placeholder is not None:
             html = render_placeholder(
                 plan, args.placeholder, shared_file=args.shared_file

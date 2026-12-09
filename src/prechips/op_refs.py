@@ -1,0 +1,425 @@
+"""Validate ``Op <N>`` and ``Setup <M>`` cross-references across plan prose and SVGs.
+
+Prechips numbers setups 1, 2, ... and operations 10, 20, ... in route order
+across all setups. Adding, deleting or reordering a setup or operation shifts
+every later number, while prose references ("as Op 120 says", "Ops 10–30",
+"Setups 2 and 4") and SVG labels do not move automatically. This check refuses:
+
+- Any ``Op <N>`` / ``Ops ...`` or ``Setup <M>`` / ``Setups ...`` reference in
+  printed plan text or readable local SVG diagrams that names a nonexistent op
+  or setup, or a range running backwards.
+- Any ``Op <N>'s picture`` or ``Setup <M>'s picture`` reference that names an
+  operation or setup without a diagram, or refers to itself inside its own
+  diagram.
+- Any diagram ``alt`` or SVG ``<text class="... title ...">`` whose opening
+  ``Setup <M>`` / ``Op <N>`` disagrees with its own setup or operation.
+
+Explicit references to another document (e.g. ``DWG-01's Op 30`` or
+``its own traveler's Op 30``) are ignored. Unreadable or missing SVG files are
+left to ``setup_diagrams`` / rendering when diagrams are enabled.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from pathlib import Path
+from typing import TYPE_CHECKING
+from xml.etree import ElementTree
+
+from prechips.checks import CheckError
+
+if TYPE_CHECKING:
+    from prechips.traveler import LoadedPlan
+
+_SVG_NS = "{http://www.w3.org/2000/svg}"
+_SKIPPED_SVG = frozenset(
+    {
+        "defs",
+        "symbol",
+        "clipPath",
+        "mask",
+        "pattern",
+        "marker",
+        "title",
+        "desc",
+        "style",
+    }
+)
+
+# A measurement or count that may follow a comma or conjunction without being
+# another op/setup number (e.g. "Ops 10–20, 1/2 in end mill", "Op 70, 1.00 out",
+# "Setups 2–3, 1-2-3 blocks", "Setup 2 and 3 holes").
+_NOT_A_REF_TAIL = (
+    r"(?="
+    r"\.\d"
+    r"|-\d+-\d+"
+    r"|/\d+\s*(?:in\b|mm\b|[\"″-])"
+    r"|\s*(?:in/(?:min|rev)\b|mm\b|rpm\b|sfm\b|deg\b|°|%|tpi\b|unc\b|unf\b"
+    r"|min\b|hr\b|hrs\b|passes\b|holes\b|blanks\b|parts\b|times\b|pcs\b"
+    r"|pieces\b|parallels\b|blocks\b|clamps\b|straps\b|screws\b|pins\b"
+    r"|flutes\b|jaws\b|x\b|×)"
+    r")"
+)
+_NUM = rf"\d+(?!\d|{_NOT_A_REF_TAIL})"
+
+# Plural references accept commas as well as ranges and conjunctions
+# ("Ops 40, 90, 100 and 110", "Setups 1–6, 9 and 12", "Ops 500/540").
+# Singular references accept ranges and conjunctions ("Op 10–30", "Op 10/20",
+# "Setup 2 and 3") but stop at a bare comma so "Setup 2, 2 parallels" stays one.
+_PLURAL_CONT = rf"(?:\s*(?:,|/|&|[–—-]|\b(?:and|or|to|through)\b)\s*{_NUM})"
+_SINGULAR_CONT = rf"(?:\s*(?:/|&|[–—-]|\b(?:and|or|to|through)\b)\s*{_NUM})"
+
+_REF_PATTERN = re.compile(
+    rf"\b(?P<plural>ops|setups)\s+(?P<pbody>\d+(?!\d|\.\d){_PLURAL_CONT}*)"
+    rf"|\b(?P<singular>op|setup)\s+(?P<sbody>\d+(?!\d|\.\d){_SINGULAR_CONT}*)",
+    re.IGNORECASE,
+)
+
+# Range token inside a matched reference body ("10–30", "10 to 30", "10 through 30").
+_RANGE = re.compile(
+    r"(\d+)\s*(?:[–—-]|\b(?:to|through)\b)\s*(\d+)",
+    re.IGNORECASE,
+)
+
+# Reference to another traveler/drawing, e.g. "DWG-01's Op 30" or
+# "its own traveler's Op 30".
+_FOREIGN_CODE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]+)+['’]s\s+$")
+_FOREIGN_DOC = re.compile(
+    r"\b(?:other|another|its\s+own|separate|mating|partner|companion)\s+"
+    r"(?:traveler|sheet|plan|part|drawing)['’]s\s+$",
+    re.IGNORECASE,
+)
+
+# "Op 80's picture", "Setup 2’s picture".
+_PICTURE_REF = re.compile(r"\b(op|setup)\s+(\d+)['’]s\s+picture\b", re.IGNORECASE)
+
+
+def _is_foreign(prefix: str) -> bool:
+    return bool(_FOREIGN_CODE.search(prefix) or _FOREIGN_DOC.search(prefix))
+
+
+def _parse_body(
+    body: str,
+) -> tuple[list[int], list[tuple[int, int]], list[tuple[int, int]]]:
+    """Return ``(endpoints_and_singles, ranges, reversed_ranges)`` from a body.
+
+    Because valid op numbers (10, 20, ...) and setup numbers (1, 2, ...) are
+    contiguous arithmetic progressions, checking endpoints and range bounds is
+    exact in O(1) memory even for huge typo ranges like ``Ops 10–999999999``.
+    """
+    numbers: list[int] = []
+    ranges: list[tuple[int, int]] = []
+    backwards: list[tuple[int, int]] = []
+    for low_s, high_s in _RANGE.findall(body):
+        low, high = int(low_s), int(high_s)
+        if low > high:
+            backwards.append((low, high))
+            continue
+        ranges.append((low, high))
+        numbers.append(low)
+        if high != low:
+            numbers.append(high)
+    remainder = _RANGE.sub(" ", body)
+    numbers.extend(int(token) for token in re.findall(r"\d+", remainder))
+    return numbers, ranges, backwards
+
+
+def iter_references(
+    text: str,
+) -> Iterator[tuple[str, str, list[int], list[tuple[int, int]], list[tuple[int, int]]]]:
+    """Yield ``(kind, raw_match, numbers, ranges, backwards)`` for each local reference.
+
+    ``kind`` is ``"op"`` or ``"setup"``.
+    """
+    for match in _REF_PATTERN.finditer(text):
+        if _is_foreign(text[: match.start()]):
+            continue
+        word = (match.group("plural") or match.group("singular") or "").lower()
+        body = match.group("pbody") if match.group("plural") else match.group("sbody")
+        kind = "op" if word.startswith("op") else "setup"
+        numbers, ranges, backwards = _parse_body(body)
+        yield kind, match.group(0), numbers, ranges, backwards
+
+
+def _opening_references(
+    text: str,
+) -> list[tuple[str, str, list[int], list[tuple[int, int]], list[tuple[int, int]]]]:
+    """Leading ``Setup <M>`` / ``Op <N>`` references at the start of a title or alt."""
+    found: list[
+        tuple[str, str, list[int], list[tuple[int, int]], list[tuple[int, int]]]
+    ] = []
+    rest = text.lstrip()
+    for _ in range(2):
+        match = _REF_PATTERN.match(rest)
+        if match is None:
+            break
+        word = (match.group("plural") or match.group("singular") or "").lower()
+        body = match.group("pbody") if match.group("plural") else match.group("sbody")
+        kind = "op" if word.startswith("op") else "setup"
+        numbers, ranges, backwards = _parse_body(body)
+        found.append((kind, match.group(0), numbers, ranges, backwards))
+        rest = rest[match.end() :].lstrip(" ,:")
+    return found
+
+
+def _contains_number(
+    target: int, numbers: list[int], ranges: list[tuple[int, int]]
+) -> bool:
+    return target in numbers or any(low <= target <= high for low, high in ranges)
+
+
+def _printed_plan_texts(plan: dict) -> Iterator[tuple[str, str]]:
+    """Yield ``(where, text)`` for every printed prose string in a loaded plan."""
+    for key in ("title", "material", "stock", "note"):
+        value = plan.get(key)
+        if isinstance(value, str):
+            yield f"plan.{key}", value
+    for index, block in enumerate(plan.get("notes", ()), 1):
+        where = f"notes[{index}]"
+        if isinstance(block.get("title"), str):
+            yield f"{where}.title", block["title"]
+        for item_idx, item in enumerate(block.get("items", ()), 1):
+            if isinstance(item, str):
+                yield f"{where}.items[{item_idx}]", item
+        for row_idx, row in enumerate(block.get("rows", ()), 1):
+            for col_idx, cell in enumerate(row):
+                if isinstance(cell, str):
+                    yield f"{where}.rows[{row_idx}][{col_idx}]", cell
+    for index, tool in enumerate(plan.get("tools", ()), 1):
+        where = f"tools[{index}]"
+        for key in ("name", "short", "description"):
+            value = tool.get(key)
+            if isinstance(value, str):
+                yield f"{where}.{key}", value
+    op_num = 0
+    for setup_num, setup in enumerate(plan.get("setups", ()), 1):
+        s_where = f"setup {setup_num} ({setup.get('title', 'untitled')})"
+        for key in ("title", "holding", "datum", "material"):
+            value = setup.get(key)
+            if isinstance(value, str):
+                yield f"{s_where}.{key}", value
+        for ins_idx, item in enumerate(setup.get("inspection", ()), 1):
+            if isinstance(item, str):
+                yield f"{s_where}.inspection[{ins_idx}]", item
+        diagram = setup.get("diagram")
+        if isinstance(diagram, dict) and isinstance(diagram.get("alt"), str):
+            yield f"{s_where}.diagram.alt", diagram["alt"]
+        for operation in setup.get("operations", ()):
+            op_num += 10
+            o_where = f"{s_where}, Op {op_num}"
+            for key in ("instruction", "instruction_detailed", "inspection", "feed"):
+                value = operation.get(key)
+                if isinstance(value, str):
+                    yield f"{o_where}.{key}", value
+            for key in ("steps", "steps_detailed"):
+                for step_idx, step in enumerate(operation.get(key, ()), 1):
+                    if isinstance(step, dict) and isinstance(step.get("text"), str):
+                        yield f"{o_where}.{key}[{step_idx}]", step["text"]
+            table = operation.get("table")
+            if isinstance(table, dict):
+                for col_idx, col in enumerate(table.get("columns", ()), 1):
+                    if isinstance(col, str):
+                        yield f"{o_where}.table.columns[{col_idx}]", col
+                for row_idx, row in enumerate(table.get("rows", ()), 1):
+                    for col_idx, cell in enumerate(row, 1):
+                        if isinstance(cell, str):
+                            yield f"{o_where}.table.rows[{row_idx}][{col_idx}]", cell
+            op_diagram = operation.get("diagram")
+            if isinstance(op_diagram, dict) and isinstance(op_diagram.get("alt"), str):
+                yield f"{o_where}.diagram.alt", op_diagram["alt"]
+
+
+def _svg_texts(svg_path: Path) -> list[tuple[str, str]]:
+    """Return ``[("title" | "text", text), ...]`` from a readable local SVG file."""
+    try:
+        raw = svg_path.read_text(encoding="utf-8")
+        root = ElementTree.fromstring(raw)
+    except (OSError, UnicodeError, ElementTree.ParseError):
+        return []
+    found: list[tuple[str, str]] = []
+
+    def walk(element: ElementTree.Element) -> None:
+        tag = element.tag.removeprefix(_SVG_NS)
+        if tag in _SKIPPED_SVG:
+            return
+        if tag == "text":
+            classes = (element.get("class") or "").split()
+            kind = "title" if "title" in classes else "text"
+            text = "".join(element.itertext()).strip()
+            if text:
+                found.append((kind, text))
+            return
+        for child in element:
+            walk(child)
+
+    walk(root)
+    return found
+
+
+def _check_refs_in_text(
+    where: str,
+    text: str,
+    valid_ops: set[int],
+    valid_setups: set[int],
+    max_op: int,
+    max_setup: int,
+    findings: list[str],
+) -> None:
+    for kind, raw, numbers, _ranges, backwards in iter_references(text):
+        for low, high in backwards:
+            findings.append(f"{where}: {raw!r} has a reversed range ({low} to {high})")
+        if kind == "op":
+            for number in numbers:
+                if number not in valid_ops:
+                    span = f"Op 10–{max_op}" if max_op else "no operations"
+                    findings.append(
+                        f"{where}: {raw!r} names Op {number}, not in the plan's {span}"
+                    )
+            continue
+        for number in numbers:
+            if number not in valid_setups:
+                span = f"Setup 1–{max_setup}" if max_setup else "no setups"
+                findings.append(
+                    f"{where}: {raw!r} names Setup {number}, not in the plan's {span}"
+                )
+
+
+def _check_picture_refs(
+    where: str,
+    text: str,
+    valid_ops: set[int],
+    valid_setups: set[int],
+    pictured_ops: set[int],
+    pictured_setups: set[int],
+    own_setup: int | None,
+    own_op: int | None,
+    findings: list[str],
+) -> None:
+    for match in _PICTURE_REF.finditer(text):
+        if _is_foreign(text[: match.start()]):
+            continue
+        kind_word = match.group(1)
+        number = int(match.group(2))
+        is_op = kind_word.lower() == "op"
+        if number not in (valid_ops if is_op else valid_setups):
+            continue  # Nonexistent op/setup is already reported by _check_refs_in_text.
+        targets = pictured_ops if is_op else pictured_setups
+        noun = "an operation" if is_op else "a setup"
+        if number not in targets:
+            findings.append(
+                f"{where}: {match.group(0)!r} names {noun} without a diagram"
+            )
+            continue
+        self_target = own_op if is_op else (own_setup if own_op is None else None)
+        if self_target is not None and number == self_target:
+            findings.append(f"{where}: {match.group(0)!r} refers to this same diagram")
+
+
+def check(plan: LoadedPlan) -> None:
+    """Refuse dangling or inconsistent Op/Setup cross-references in prose or SVGs."""
+    data = plan.data
+    setups = data.get("setups", ())
+    valid_setups = set(range(1, len(setups) + 1))
+    setup_ops: dict[int, list[int]] = {}
+    pictured_setups: set[int] = set()
+    pictured_ops: set[int] = set()
+    pictures: list[tuple[int, int | None, list[int], dict]] = []
+
+    op_num = 0
+    for setup_num, setup in enumerate(setups, 1):
+        own_ops: list[int] = []
+        for operation in setup.get("operations", ()):
+            op_num += 10
+            own_ops.append(op_num)
+            if isinstance(operation.get("diagram"), dict):
+                pictured_ops.add(op_num)
+                pictures.append((setup_num, op_num, own_ops, operation["diagram"]))
+        setup_ops[setup_num] = own_ops
+        if isinstance(setup.get("diagram"), dict):
+            pictured_setups.add(setup_num)
+            pictures.append((setup_num, None, own_ops, setup["diagram"]))
+
+    valid_ops = {n for ops in setup_ops.values() for n in ops}
+    max_op = max(valid_ops, default=0)
+    max_setup = max(valid_setups, default=0)
+    findings: list[str] = []
+
+    # 1. Printed plan prose (including diagram alt text).
+    for where, text in _printed_plan_texts(data):
+        _check_refs_in_text(
+            where, text, valid_ops, valid_setups, max_op, max_setup, findings
+        )
+        # Skip picture-ref check on diagram alt here; checked with self-reference
+        # awareness in step 2 below.
+        if not where.endswith(".diagram.alt"):
+            _check_picture_refs(
+                where,
+                text,
+                valid_ops,
+                valid_setups,
+                pictured_ops,
+                pictured_setups,
+                None,
+                None,
+                findings,
+            )
+
+    # 2. Referenced local SVG text, alt openings, and picture cross-references.
+    source_dir = plan.path.parent
+    for setup_num, own_op, own_ops, diagram in pictures:
+        file_name = diagram.get("file", "")
+        label = (
+            f"diagram {file_name!r} (Setup {setup_num}"
+            f"{f', Op {own_op}' if own_op is not None else ''})"
+        )
+        entries: list[tuple[str, str]] = []
+        if isinstance(file_name, str) and file_name:
+            entries.extend(_svg_texts(source_dir / file_name))
+        alt = diagram.get("alt")
+        if isinstance(alt, str):
+            entries.append(("alt", alt))
+        for role, text in entries:
+            where = f"{label} {role}"
+            if role != "alt":
+                _check_refs_in_text(
+                    where, text, valid_ops, valid_setups, max_op, max_setup, findings
+                )
+            _check_picture_refs(
+                where,
+                text,
+                valid_ops,
+                valid_setups,
+                pictured_ops,
+                pictured_setups,
+                setup_num,
+                own_op,
+                findings,
+            )
+            if role not in ("title", "alt"):
+                continue
+            for kind, raw, numbers, ranges, backwards in _opening_references(text):
+                if backwards:
+                    continue  # Already reported by _check_refs_in_text.
+                if kind == "setup":
+                    if not _contains_number(setup_num, numbers, ranges):
+                        findings.append(
+                            f"{where} opens with {raw!r}, not its own Setup {setup_num}"
+                        )
+                    continue
+                if own_op is not None and numbers and numbers[0] != own_op:
+                    findings.append(
+                        f"{where} opens with {raw!r}, not its own Op {own_op}"
+                    )
+                elif any(n not in own_ops for n in numbers):
+                    span = (
+                        f"Ops {own_ops[0]}–{own_ops[-1]}"
+                        if own_ops
+                        else "no operations"
+                    )
+                    findings.append(
+                        f"{where} opens with {raw!r}, outside its setup's {span}"
+                    )
+
+    if findings:
+        raise CheckError("; ".join(findings))

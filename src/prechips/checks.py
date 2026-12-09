@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import dataclass
+from enum import Enum
 from importlib import import_module
 
 
@@ -42,15 +43,24 @@ def flute_reach(
     )
 
 
+class Stage(Enum):
+    """When a check runs relative to rendering the traveler HTML."""
+
+    PRE_RENDER = "pre_render"
+    POST_RENDER = "post_render"
+
+
 @dataclass(frozen=True)
 class Check:
-    """One enforcement key; ``module`` exposes ``check(plan: LoadedPlan) -> None``.
+    """One enforcement key; ``module`` exposes ``check(plan: LoadedPlan, ...) -> None``.
 
     The named fields are accepted by the plan reader and keep exact numbers from
     whole-field bindings. Their contents are validated by the owning check.
-    ``config`` names the coefficient file the check reads: ``"none"``, or
-    ``"turning"`` to also receive the turning config the CLI parsed once
-    (packaged defaults with any override).
+    ``config`` names the extra input the check reads: ``"none"``, ``"turning"``
+    (the turning config parsed once by the CLI), or ``"profile"`` (the active
+    ``Profile``). ``feature`` names a rendering feature (such as
+    ``"setup_diagrams"``) that must be enabled when the check is enforced.
+    ``stage`` selects whether the check runs before or after rendering HTML.
     """
 
     module: str
@@ -58,6 +68,8 @@ class Check:
     setup_fields: frozenset[str] = frozenset()
     operation_fields: frozenset[str] = frozenset()
     config: str = "none"
+    feature: str | None = None
+    stage: Stage = Stage.PRE_RENDER
 
 
 # Enforced by both built-in profiles, in this order, after stock fit and turning.
@@ -116,6 +128,17 @@ CHECKS: dict[str, Check] = {
         setup_fields=frozenset({"uses"}),
         operation_fields=frozenset({"uses"}),
     ),
+    "op_references": Check(module="prechips.op_refs"),
+    "drill_entry": Check(
+        module="prechips.drill_entry",
+        operation_fields=frozenset({"drill_entry"}),
+    ),
+    "work_lines": Check(module="prechips.work_lines", config="profile"),
+    "diagram_clipping": Check(
+        module="prechips.diagram_clip",
+        feature="setup_diagrams",
+        stage=Stage.POST_RENDER,
+    ),
 }
 
 
@@ -126,11 +149,25 @@ def fields(kind: str) -> frozenset[str]:
     )
 
 
-def run(name: str, plan, turning_config: dict | None = None) -> None:
+def run(
+    name: str,
+    plan,
+    turning_config: dict | None = None,
+    *,
+    profile=None,
+    html: str | None = None,
+) -> None:
     """Run one check; a refusal names the check and its explicit opt-out."""
     check = CHECKS[name]
     module = import_module(check.module)
-    arguments = (turning_config,) if check.config == "turning" else ()
+    if check.stage is Stage.POST_RENDER:
+        arguments: tuple = (html,)
+    elif check.config == "turning":
+        arguments = (turning_config,)
+    elif check.config == "profile":
+        arguments = (profile,)
+    else:
+        arguments = ()
     try:
         module.check(plan, *arguments)
     except CheckError as error:

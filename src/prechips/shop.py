@@ -285,6 +285,8 @@ _LIMITS = {
     "vise_grip_min_mm": _positive,
     "vise_grip_fraction_min": _fraction,
     "vise_centre_fraction_max": _fraction,
+    "max_work_lines": _count,
+    "max_check_lines": _count,
 }
 
 
@@ -400,4 +402,19 @@ def limit(shop: dict, key: str) -> float:
         raise CheckError(f"shop.limits: unknown field(s): {', '.join(sorted(unknown))}")
     if key not in limits:
         raise CheckError(f"shop.limits.{key}: required but not declared")
+    return _LIMITS[key](limits[key], f"shop.limits.{key}")
+
+
+def optional_limit(shop: dict, key: str) -> float | int | None:
+    """Return one optional shop-wide limit from ``[limits]``, or ``None``."""
+    if "limits" not in shop:
+        return None
+    limits = shop["limits"]
+    if not isinstance(limits, dict):
+        raise CheckError("shop.limits: expected a table")
+    unknown = limits.keys() - _LIMITS.keys()
+    if unknown:
+        raise CheckError(f"shop.limits: unknown field(s): {', '.join(sorted(unknown))}")
+    if key not in limits:
+        return None
     return _LIMITS[key](limits[key], f"shop.limits.{key}")

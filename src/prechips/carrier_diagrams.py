@@ -336,7 +336,7 @@ def _face(groups: Groups, plan: _Plan, values: dict) -> Items:
     pitch = plan.width * plan.s / rows
     for row in range(rows):
         y = plan.kept_back + (row + 0.5) * pitch
-        groups["leader"].append(
+        groups["dims"].append(
             _line(
                 plan.px(0) - radius,
                 y,

@@ -1,0 +1,271 @@
+"""Unit and CLI tests for the ``op_references`` cross-reference check."""
+
+import re
+from pathlib import Path
+
+import pytest
+
+from prechips import checks
+from prechips.checks import CheckError
+from prechips.cli import main
+from prechips.op_refs import check, iter_references
+from prechips.traveler import LoadedPlan
+
+
+def _plan(
+    setups: list[dict],
+    *,
+    note: str | None = None,
+    notes: list[dict] | None = None,
+    path: Path = Path("plan.toml"),
+) -> LoadedPlan:
+    data: dict = {
+        "title": "Demo block",
+        "part": "DEMO-1",
+        "revision": "A",
+        "material": "Aluminium",
+        "stock": "Bar",
+        "tools": [{"id": "em", "description": "1/2 in end mill"}],
+        "setups": setups,
+    }
+    if note is not None:
+        data["note"] = note
+    if notes is not None:
+        data["notes"] = notes
+    return LoadedPlan(data, path, None, {}, None, {})
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("As Op 10 says.", [("op", [10], [], [])]),
+        ("Ops 10–30 and 40 in the vise.", [("op", [10, 30, 40], [(10, 30)], [])]),
+        ("Ops 20, 30 and 40.", [("op", [20, 30, 40], [], [])]),
+        ("Ops 50/60 probe each boss.", [("op", [50, 60], [], [])]),
+        (
+            "Ops 20 to 60 and 80 through 100.",
+            [("op", [20, 60, 80, 100], [(20, 60), (80, 100)], [])],
+        ),
+        ("Setups 1–3, 5 and 6 serve.", [("setup", [1, 3, 5, 6], [(1, 3)], [])]),
+        ("Op 70, 1.00 out.", [("op", [70], [], [])]),
+        ("Setup 2, 2 parallels on the bed.", [("setup", [2], [], [])]),
+        ("Ops 10–20, 1/2 in end mill.", [("op", [10, 20], [(10, 20)], [])]),
+        ("Setups 2–3, 1-2-3 blocks.", [("setup", [2, 3], [(2, 3)], [])]),
+        ("Op 10, 6 in/min feed.", [("op", [10], [], [])]),
+        ("Op 10.5 is ignored as a decimal.", []),
+        ("DWG-01's Op 99 cuts the mate.", []),
+        ("See its own traveler's Op 80 and another sheet’s Setup 9.", []),
+        ("Ops 40–20 backwards.", [("op", [], [], [(40, 20)])]),
+    ],
+)
+def test_iter_references_parses_ranges_and_ignores_measurements(text, expected):
+    parsed = [
+        (kind, numbers, ranges, backwards)
+        for kind, _raw, numbers, ranges, backwards in iter_references(text)
+    ]
+    assert parsed == expected
+
+
+def test_valid_op_and_setup_references_pass():
+    loaded = _plan(
+        [
+            {
+                "title": "Face",
+                "holding": "Vise as Setup 2.",
+                "operations": [
+                    {"instruction": "Face top. See Ops 10–30."},
+                    {"instruction": "Spot. Repeat Op 10 in the vise."},
+                ],
+            },
+            {
+                "title": "Drill",
+                "inspection": ["Check after Setups 1 and 2."],
+                "operations": [
+                    {
+                        "instruction": "Drill; DWG-02's Op 99 fits later.",
+                        "instruction_detailed": "Match Ops 10, 20 and 30.",
+                        "steps": [
+                            {"kind": "check", "text": "Verify Op 20 and Setup 1."}
+                        ],
+                    }
+                ],
+            },
+        ],
+        note="Setups 1–2 cover the whole part.",
+        notes=[{"title": "Notes", "rows": [["Order", "Run Ops 10 to 30."]]}],
+    )
+    check(loaded)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_fragment"),
+    [
+        ("Repeat Op 40 after flipping.", "names Op 40, not in the plan's Op 10–30"),
+        ("Check op 25 carefully.", "names Op 25, not in the plan's Op 10–30"),
+        ("Run Ops 10 and 99 in the vise.", "names Op 99"),
+        ("Redo Ops 30–10.", "reversed range (30 to 10)"),
+        ("Check Ops 10–999999999.", "names Op 999999999"),
+        ("Re-clamp as Setup 3.", "names Setup 3, not in the plan's Setup 1–2"),
+        ("Skip Setups 2–1.", "reversed range (2 to 1)"),
+        ("See Op 20's picture.", "names an operation without a diagram"),
+        ("See Setup 2's picture.", "names a setup without a diagram"),
+    ],
+)
+def test_dangling_and_reversed_references_refuse(text, expected_fragment):
+    loaded = _plan(
+        [
+            {
+                "title": "One",
+                "operations": [{"instruction": "Face."}, {"instruction": text}],
+            },
+            {"title": "Two", "operations": [{"instruction": "Deburr."}]},
+        ]
+    )
+    with pytest.raises(CheckError, match=re.escape(expected_fragment)):
+        check(loaded)
+
+
+def test_svg_text_openings_and_picture_cross_refs(tmp_path):
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
+        '<text class="title" x="10" y="20">{title}</text>'
+        '<text x="10" y="50">{body}</text></svg>'
+    )
+    (tmp_path / "s1.svg").write_text(
+        svg.format(title="Setup 1, Ops 10–20", body="Before Setup 2."), encoding="utf-8"
+    )
+    (tmp_path / "op20.svg").write_text(
+        svg.format(title="Op 20: drill", body="Follows Setup 1's picture."),
+        encoding="utf-8",
+    )
+    plan_path = tmp_path / "plan.toml"
+    loaded = _plan(
+        [
+            {
+                "title": "One",
+                "diagram": {"file": "s1.svg", "alt": "Setup 1: face and drill."},
+                "operations": [
+                    {"instruction": "Face."},
+                    {
+                        "instruction": "Drill; see Op 20's picture.",
+                        "diagram": {"file": "op20.svg", "alt": "Op 20: drill view."},
+                    },
+                ],
+            },
+            {"title": "Two", "operations": [{"instruction": "Inspect."}]},
+        ],
+        path=plan_path,
+    )
+    check(loaded)
+
+    # Op diagram opening with the wrong op number refuses.
+    (tmp_path / "op20.svg").write_text(
+        svg.format(title="Op 30: wrong op", body="Body"), encoding="utf-8"
+    )
+    with pytest.raises(CheckError, match="opens with 'Op 30', not its own Op 20"):
+        check(loaded)
+
+    # Op diagram referring to itself as "Op 20's picture" refuses.
+    (tmp_path / "op20.svg").write_text(
+        svg.format(title="Op 20: drill", body="As Op 20's picture shows."),
+        encoding="utf-8",
+    )
+    with pytest.raises(CheckError, match="refers to this same diagram"):
+        check(loaded)
+
+    # Setup diagram opening with another setup refuses.
+    (tmp_path / "op20.svg").write_text(
+        svg.format(title="Op 20: drill", body="Clean."), encoding="utf-8"
+    )
+    (tmp_path / "s1.svg").write_text(
+        svg.format(title="Setup 2: shifted", body="Body"), encoding="utf-8"
+    )
+    with pytest.raises(CheckError, match="opens with 'Setup 2', not its own Setup 1"):
+        check(loaded)
+
+    # Dangling op reference inside SVG body refuses.
+    (tmp_path / "s1.svg").write_text(
+        svg.format(title="Setup 1: fine", body="Compare Op 90."), encoding="utf-8"
+    )
+    with pytest.raises(CheckError, match="names Op 90"):
+        check(loaded)
+
+    # Setup diagram opening with a range covering its setup passes; op diagram
+    # opening with a range starting at its op passes within its setup, and refuses
+    # if the range runs into another setup.
+    (tmp_path / "s1.svg").write_text(
+        svg.format(title="Setups 1–2: overview", body="Clean."), encoding="utf-8"
+    )
+    (tmp_path / "op20.svg").write_text(
+        svg.format(title="Ops 10–20: wrong start", body="Clean."), encoding="utf-8"
+    )
+    with pytest.raises(CheckError, match="opens with 'Ops 10–20', not its own Op 20"):
+        check(loaded)
+    (tmp_path / "op20.svg").write_text(
+        svg.format(title="Ops 20–30: crosses setup", body="Clean."), encoding="utf-8"
+    )
+    with pytest.raises(CheckError, match="outside its setup's Ops 10–20"):
+        check(loaded)
+
+
+def test_missing_svg_is_skipped_by_op_references(tmp_path):
+    loaded = _plan(
+        [
+            {
+                "title": "One",
+                "diagram": {"file": "missing.svg", "alt": "Setup 1 view."},
+                "operations": [{"instruction": "Face."}],
+            }
+        ],
+        path=tmp_path / "plan.toml",
+    )
+    check(loaded)
+
+
+def test_cli_enforces_op_references_and_supports_disable_check(tmp_path, capsys):
+    plan = tmp_path / "plan.toml"
+    out = tmp_path / "traveler.html"
+    profile = tmp_path / "profile.toml"
+    profile.write_text(
+        'name = "refs"\nfeatures = []\nenforce = ["op_references"]\n',
+        encoding="utf-8",
+    )
+    plan.write_text(
+        'title = "Block"\npart = "DEMO"\nrevision = "A"\n'
+        'material = "Al"\nstock = "Bar"\n'
+        '[[tools]]\nid = "t"\ndescription = "End mill"\n'
+        '[[setups]]\ntitle = "Face"\nmachine = "Mill"\n'
+        '[[setups.operations]]\ntool = "t"\ninstruction = "Repeat Op 50."\n',
+        encoding="utf-8",
+    )
+    assert (
+        main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)]) == 2
+    )
+    err = capsys.readouterr().err
+    assert "op_references:" in err
+    assert "--disable-check op_references" in err
+    assert not out.exists()
+
+    assert (
+        main(
+            [
+                "traveler",
+                str(plan),
+                "--profile",
+                str(profile),
+                "--disable-check",
+                "op_references",
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    assert out.exists()
+    assert "op_references" not in out.read_text(encoding="utf-8")
+
+
+def test_checks_run_wraps_error_with_opt_out():
+    loaded = _plan([{"title": "One", "operations": [{"instruction": "See Op 90."}]}])
+    with pytest.raises(CheckError, match="--disable-check op_references"):
+        checks.run("op_references", loaded)

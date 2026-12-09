@@ -1,0 +1,292 @@
+"""Unit and CLI tests for pure-Python SVG ``diagram_clipping`` checks."""
+
+import pytest
+
+from prechips import checks
+from prechips.checks import CheckError
+from prechips.cli import main
+from prechips.diagram_clip import svg_findings
+from prechips.traveler import PlanError, load_plan
+
+PLAN_TEMPLATE = """\
+title = "Clip test"
+part = "DEMO"
+revision = "A"
+material = "Al"
+stock = "Bar"
+
+[[tools]]
+id = "em"
+description = "1/2 in end mill"
+
+[[setups]]
+title = "Face"
+machine = "Mill"
+diagram = {{ file = "setup.svg", alt = "Setup 1 view."{waivers} }}
+
+[[setups.operations]]
+tool = "em"
+instruction = "Face top."
+"""
+
+
+def test_clean_svg_has_no_findings():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" '
+        'font-family="Arial, Helvetica, sans-serif" font-size="12">'
+        '<rect x="20" y="30" width="120" height="40"/>'
+        '<text x="20" y="20">Top label</text>'
+        '<line class="leader" x1="80" y1="50" x2="155" y2="50"/>'
+        '<text x="160" y="54">Callout</text>'
+        "</svg>"
+    )
+    assert svg_findings(svg, "clean") == []
+
+
+@pytest.mark.parametrize(
+    ("svg", "kind", "fragment"),
+    [
+        (
+            '<svg xmlns="http://www.w3.org/2000/svg"><text x="10" y="20">Hi</text></svg>',
+            "CLIP",
+            "extent is unknown",
+        ),
+        (
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="100%">'
+                '<text x="10" y="20">Hi</text></svg>'
+            ),
+            "CLIP",
+            "extent is unknown",
+        ),
+        (
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" font-size="14">'
+                '<text x="70" y="30">Way too wide label</text></svg>'
+            ),
+            "CLIP",
+            "Way too wide label",
+        ),
+        (
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" font-size="14">'
+                '<text x="5" y="30" text-anchor="end">Left clip</text></svg>'
+            ),
+            "CLIP",
+            "Left clip",
+        ),
+        (
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" font-size="14">'
+                '<text x="10" y="4">Top clip</text></svg>'
+            ),
+            "CLIP",
+            "Top clip",
+        ),
+        (
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" font-size="14">'
+                '<text x="10" y="62">Bottom clip</text></svg>'
+            ),
+            "CLIP",
+            "Bottom clip",
+        ),
+        (
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" font-size="12">'
+                '<text x="20" y="40">First label</text>'
+                '<text x="40" y="42">Second label</text></svg>'
+            ),
+            "TEXT",
+            "First label / Second label",
+        ),
+        (
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" font-size="12">'
+                '<text x="60" y="50">Crossed</text>'
+                '<line class="leader" x1="80" y1="20" x2="80" y2="80"/></svg>'
+            ),
+            "LEADER",
+            "Crossed",
+        ),
+        (
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" font-size="12">'
+                '<text x="60" y="50">Curved</text>'
+                '<g class="leader"><path d="M 40 20 Q 85 50 130 80"/></g></svg>'
+            ),
+            "LEADER",
+            "Curved",
+        ),
+    ],
+)
+def test_svg_findings_detects_clip_overlap_and_leader_crossings(svg, kind, fragment):
+    found = svg_findings(svg, "pic")
+    assert any(item.kind == kind and fragment in item.text for item in found), found
+
+
+def test_transforms_tspans_halos_and_hidden_elements():
+    # Identical halo + text at the same coordinates must not self-overlap;
+    # hidden text is ignored; translated text extending past right edge clips.
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" font-size="12">'
+        '<text x="20" y="30" class="label-halo">Halo</text>'
+        '<text x="20" y="30">Halo</text>'
+        '<text x="500" y="50" display="none">Hidden</text>'
+        '<text x="20" y="60">Line 1<tspan x="20" dy="16">Line 2</tspan></text>'
+        '<g transform="translate(170, 0)"><text x="0" y="30">Shifted out</text></g>'
+        "</svg>"
+    )
+    found = svg_findings(svg, "t")
+    assert [f"{f.kind}:{f.text}" for f in found] == ["CLIP:Shifted out"]
+
+
+def test_dominant_baseline_middle_avoids_false_top_clip():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40" font-size="12">'
+        '<text x="60" y="8" text-anchor="middle" dominant-baseline="middle">Top</text>'
+        "</svg>"
+    )
+    assert svg_findings(svg, "mid") == []
+
+
+def test_cli_enforces_diagram_clipping_waivers_and_stale_waivers(tmp_path, capsys):
+    profile = tmp_path / "clip.toml"
+    profile.write_text(
+        'name = "Clip"\nfeatures = ["setup_diagrams"]\n'
+        'enforce = ["setup_diagrams", "diagram_clipping"]\n',
+        encoding="utf-8",
+    )
+    bad_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" font-size="14">'
+        '<text x="70" y="30">Clipped label</text></svg>'
+    )
+    (tmp_path / "setup.svg").write_text(bad_svg, encoding="utf-8")
+    plan = tmp_path / "plan.toml"
+    out = tmp_path / "traveler.html"
+    plan.write_text(PLAN_TEMPLATE.format(waivers=""), encoding="utf-8")
+
+    # Unwaived clipping refuses before writing output.
+    assert (
+        main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)]) == 2
+    )
+    err = capsys.readouterr().err
+    assert "diagram_clipping:" in err
+    assert "CLIP |" in err
+    assert "--disable-check diagram_clipping" in err
+    assert not out.exists()
+
+    # --disable-check opts out cleanly.
+    assert (
+        main(
+            [
+                "traveler",
+                str(plan),
+                "--profile",
+                str(profile),
+                "--disable-check",
+                "diagram_clipping",
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    assert out.exists()
+    out.unlink()
+
+    # Explicit per-diagram waiver admits the known finding.
+    plan.write_text(
+        PLAN_TEMPLATE.format(waivers=', clip_waivers = ["CLIP | Clipped label"]'),
+        encoding="utf-8",
+    )
+    assert (
+        main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)]) == 0
+    )
+    assert out.exists()
+    assert "clip_waivers" not in out.read_text(encoding="utf-8")
+    out.unlink()
+
+    # Fixing the SVG turns the waiver stale and refuses until removed.
+    good_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60" font-size="12">'
+        '<text x="10" y="30">Clipped label</text></svg>'
+    )
+    (tmp_path / "setup.svg").write_text(good_svg, encoding="utf-8")
+    assert (
+        main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)]) == 2
+    )
+    err = capsys.readouterr().err
+    assert "stale clip_waivers entry" in err
+    assert not out.exists()
+
+
+def test_direct_checks_run_renders_when_html_omitted(tmp_path):
+    (tmp_path / "setup.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40" font-size="14">'
+        '<text x="50" y="25">Too wide</text></svg>',
+        encoding="utf-8",
+    )
+    plan = tmp_path / "plan.toml"
+    plan.write_text(PLAN_TEMPLATE.format(waivers=""), encoding="utf-8")
+    with pytest.raises(CheckError, match="diagram_clipping:.*Too wide"):
+        checks.run("diagram_clipping", load_plan(plan))
+
+
+def test_nested_svg_rotated_text_and_arc_leader():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120" font-size="12">'
+        '<svg x="180" y="20" width="40" height="40" viewBox="0 0 40 40">'
+        '<text x="10" y="20">Nested clip</text></svg>'
+        '<g transform="rotate(90, 100, 60)"><text x="100" y="60">Vertical</text></g>'
+        '<path class="leader" d="M 60 60 A 40 40 0 0 1 140 60"/>'
+        "</svg>"
+    )
+    found = svg_findings(svg, "complex")
+    assert any(item.kind == "CLIP" and item.text == "Nested clip" for item in found)
+
+
+def test_clip_waivers_validation_and_pro_profile_skips_diagrams(tmp_path):
+    bad_plan = tmp_path / "bad.toml"
+    bad_plan.write_text(
+        PLAN_TEMPLATE.format(waivers=", clip_waivers = [123]"), encoding="utf-8"
+    )
+    with pytest.raises(PlanError, match="clip_waivers: expected an array of nonempty"):
+        load_plan(bad_plan)
+
+    # Duplicate identical findings require matching waiver multiplicity.
+    (tmp_path / "setup.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" font-size="12">'
+        '<text x="80" y="20">Dup</text>'
+        '<text x="80" y="45">Dup</text></svg>',
+        encoding="utf-8",
+    )
+    one_waiver = tmp_path / "one.toml"
+    one_waiver.write_text(
+        PLAN_TEMPLATE.format(waivers=', clip_waivers = ["CLIP | Dup"]'),
+        encoding="utf-8",
+    )
+    with pytest.raises(CheckError, match="CLIP.*Dup"):
+        checks.run("diagram_clipping", load_plan(one_waiver))
+
+    two_waivers = tmp_path / "two.toml"
+    two_waivers.write_text(
+        PLAN_TEMPLATE.format(waivers=', clip_waivers = ["CLIP | Dup", "CLIP | Dup"]'),
+        encoding="utf-8",
+    )
+    checks.run("diagram_clipping", load_plan(two_waivers))
+
+    # A profile without setup_diagrams never runs diagram_clipping.
+    profile = tmp_path / "pro_like.toml"
+    profile.write_text(
+        'name = "ProLike"\nfeatures = []\nenforce = ["op_references"]\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "out.html"
+    assert (
+        main(
+            ["traveler", str(one_waiver), "--profile", str(profile), "--out", str(out)]
+        )
+        == 0
+    )
+    assert out.exists()

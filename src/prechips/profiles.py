@@ -17,16 +17,37 @@ class Profile:
     features: frozenset[str]
     enforce: frozenset[str]
     turning_config: Path | None = None
+    max_work_lines: int | None = None
+    max_check_lines: int | None = None
 
 
 PRO = Profile(
-    "pro", frozenset(), frozenset({"stock_fit", "turning_deflection", *CHECKS})
+    "pro",
+    frozenset(),
+    frozenset(
+        {
+            "stock_fit",
+            "turning_deflection",
+            *(name for name, spec in CHECKS.items() if spec.feature is None),
+        }
+    ),
 )
 HOBBY = Profile(
     "hobby",
     frozenset({"setup_diagrams", "detailed_instructions"}),
-    PRO.enforce | {"setup_diagrams"},
+    PRO.enforce
+    | {"setup_diagrams"}
+    | {name for name, spec in CHECKS.items() if spec.feature == "setup_diagrams"},
 )
+
+
+def _positive_int(data: dict, key: str) -> int | None:
+    if key not in data:
+        return None
+    value = data[key]
+    if type(value) is not int or value < 1:
+        raise ProfileError(f"profile.{key}: expected a positive integer")
+    return value
 
 
 def load_profile(value: str) -> Profile:
@@ -41,7 +62,14 @@ def load_profile(value: str) -> Profile:
             data = tomllib.load(source)
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
         raise ProfileError(f"profile {value!r}: {error}") from error
-    unknown = data.keys() - {"name", "features", "enforce", "turning_config"}
+    unknown = data.keys() - {
+        "name",
+        "features",
+        "enforce",
+        "turning_config",
+        "max_work_lines",
+        "max_check_lines",
+    }
     if unknown:
         raise ProfileError(f"profile: unknown field(s): {', '.join(sorted(unknown))}")
     name = data.get("name")
@@ -69,9 +97,25 @@ def load_profile(value: str) -> Profile:
         raise ProfileError(
             "profile.enforce: setup_diagrams must also be enabled in features"
         )
+    for check_name, spec in CHECKS.items():
+        if (
+            spec.feature is not None
+            and check_name in lists["enforce"]
+            and spec.feature not in lists["features"]
+        ):
+            raise ProfileError(
+                f"profile.enforce: {check_name} requires {spec.feature} in features"
+            )
     turning_config = data.get("turning_config")
     if turning_config is not None:
         if not isinstance(turning_config, str) or not turning_config.strip():
             raise ProfileError("profile.turning_config: expected a nonempty path")
         turning_config = (path.parent / turning_config).resolve()
-    return Profile(name, lists["features"], lists["enforce"], turning_config)
+    return Profile(
+        name,
+        lists["features"],
+        lists["enforce"],
+        turning_config,
+        _positive_int(data, "max_work_lines"),
+        _positive_int(data, "max_check_lines"),
+    )

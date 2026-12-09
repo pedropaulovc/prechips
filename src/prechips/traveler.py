@@ -537,9 +537,17 @@ def _diagram(table: dict, where: str) -> None:
     where = f"{where}.diagram"
     if not isinstance(diagram, dict):
         raise PlanError(f"{where}: expected a table")
-    _keys(diagram, {"file", "alt", "part"}, where)
+    _keys(diagram, {"file", "alt", "part", "clip_waivers"}, where)
     _text(diagram, "file", where)
     _text(diagram, "alt", where)
+    if "clip_waivers" in diagram:
+        waivers = diagram["clip_waivers"]
+        if not isinstance(waivers, list) or any(
+            not isinstance(item, str) or not item.strip() for item in waivers
+        ):
+            raise PlanError(
+                f"{where}.clip_waivers: expected an array of nonempty strings"
+            )
 
 
 def _turning_numbers(table: dict, keys: set[str], where: str) -> None:
