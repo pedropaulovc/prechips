@@ -1,7 +1,8 @@
 """Shared shop records read by declared-input checks.
 
-Values are used as authored: the shop file is the source for machine, workholding
-and gauge facts, and only records a plan actually references are validated.
+Values are used as authored: the shop file is the source for machine,
+workholding, gauge and bond facts, and only records a plan actually references
+are validated.
 """
 
 from itertools import pairwise
@@ -24,6 +25,13 @@ def _positive(value: object, where: str) -> float:
     number = _as_finite(value)
     if number is None or number <= 0:
         raise CheckError(f"{where}: expected a positive number")
+    return number
+
+
+def _nonnegative(value: object, where: str) -> float:
+    number = _as_finite(value)
+    if number is None or number < 0:
+        raise CheckError(f"{where}: expected a nonnegative number")
     return number
 
 
@@ -198,8 +206,8 @@ def _choice(*choices: str):
 _MOTION = _choice("longitudinal", "cross")
 
 
-# Ownership of a shop item: tools, gauges, workholding and stock may record it
-# ("to_make": a shop-made item not yet made). Absent means not recorded.
+# Ownership of a shop item: tools, gauges, workholding, bonds and stock may
+# record it ("to_make": a shop-made item not yet made). Absent means not recorded.
 STATUSES = ("on_hand", "not_received", "to_order", "to_make")
 
 # Optional gauge classification: linear (default when range_mm/resolution_mm or
@@ -210,6 +218,10 @@ _GAUGE_LINEAR_SCALE = frozenset({"range_mm", "resolution_mm"})
 _GAUGE_ANGULAR_SCALE = frozenset({"range_deg", "resolution_deg"})
 _GAUGE_LINEAR_FIELDS = _GAUGE_LINEAR_SCALE | {"sizes_mm"}
 _GAUGE_ANGULAR_FIELDS = _GAUGE_ANGULAR_SCALE | {"sizes_deg"}
+
+# A shop bond record's strength basis: data-sheet strengths derated by a
+# fraction, or shop-accepted strengths naming who accepted them.
+_BOND_BASIS = frozenset({"derating", "accepted_by"})
 
 _RECORDS = {
     "machines": {
@@ -253,7 +265,20 @@ _RECORDS = {
         "sizes_deg": _angle_sizes,
         "status": _choice(*STATUSES),
     },
+    "bonds": {
+        "name": _text,
+        "description": _text,
+        "shear_mpa": _positive,
+        "tensile_mpa": _positive,
+        "derating": _fraction,
+        "accepted_by": _text,
+        "thickness_mm": _nonnegative,
+        "thickness_min_mm": _nonnegative,
+        "thickness_max_mm": _nonnegative,
+        "status": _choice(*STATUSES),
+    },
 }
+RECORD_SECTIONS = frozenset(_RECORDS)
 _LIMITS = {
     "stickout_ld_max": _positive,
     "tool_change_clearance_mm": _positive,
@@ -286,6 +311,32 @@ def _validate_gauge(result: dict, name: str) -> None:
         raise CheckError(
             f'{name}: kind "go_nogo" cannot declare range or resolution '
             "(use sizes_mm/sizes_deg or omit range/resolution)"
+        )
+
+
+def _validate_bond(result: dict, name: str) -> None:
+    missing = [key for key in ("shear_mpa", "tensile_mpa") if key not in result]
+    if missing:
+        raise CheckError(f"{name}: missing {', '.join(missing)}")
+    if len(_BOND_BASIS & result.keys()) != 1:
+        raise CheckError(
+            f"{name}: declare derating (data-sheet strengths) or accepted_by "
+            "(strengths the shop accepts), exactly one"
+        )
+    low = result.get("thickness_min_mm")
+    nominal = result.get("thickness_mm")
+    high = result.get("thickness_max_mm")
+    if low is not None and high is not None and low > high:
+        raise CheckError(
+            f"{name}: thickness_min_mm ({low:g}) exceeds thickness_max_mm ({high:g})"
+        )
+    if low is not None and nominal is not None and low > nominal:
+        raise CheckError(
+            f"{name}: thickness_min_mm ({low:g}) exceeds thickness_mm ({nominal:g})"
+        )
+    if nominal is not None and high is not None and nominal > high:
+        raise CheckError(
+            f"{name}: thickness_mm ({nominal:g}) exceeds thickness_max_mm ({high:g})"
         )
 
 
@@ -326,6 +377,8 @@ def record(shop: dict, section: str, key: object, where: str) -> dict:
         raise CheckError(f'{name}.through_bore_mm: requires kind = "chuck" or "collet"')
     if section == "gauges":
         _validate_gauge(result, name)
+    elif section == "bonds":
+        _validate_bond(result, name)
     result["where"] = name
     return result
 

@@ -85,9 +85,13 @@ _BASIS_NOTE = {
 _TAB_KEYS = {"stations_mm", "section_mm", "length_mm"}
 # A bond's strengths have exactly one basis: a data sheet's, derated by the
 # plan, or figures the shop accepts on a named person's word (accepted_by),
-# used as written; the basis stays in the plan and is not printed.
-_BOND_KEYS = {"shear_mpa", "tensile_mpa", "pieces"}
+# used as written; the basis stays in the plan and is not printed. A bond may
+# instead reference a shop ``[bonds.<key>]`` record via ``ref`` alongside
+# ``pieces`` (no inline strength or basis overrides).
+_BOND_STRENGTHS = {"shear_mpa", "tensile_mpa"}
+_BOND_KEYS = _BOND_STRENGTHS | {"pieces"}
 _BOND_BASIS = {"derating", "accepted_by"}
+_BOND_REF_KEYS = {"ref", "pieces"}
 _PIECE_KEYS = {
     "part": {"name", "kind", "area_mm2", "width_mm"},
     "waste": {"name", "kind", "area_mm2"},
@@ -235,7 +239,7 @@ def _section(value: object, axis: str, where: str) -> dict:
     return {key: _positive(size, f"{where}.{key}") for key, size in value.items()}
 
 
-def _beam(value: object, where: str) -> dict:
+def _beam(value: object, shop_data: dict, where: str) -> dict:
     if not isinstance(value, dict):
         raise CheckError(f'{where}: expected a table or "other"')
     hold = value.get("hold")
@@ -267,7 +271,7 @@ def _beam(value: object, where: str) -> dict:
             raise CheckError(f"{where}.seat: expected the rigid seat, stated")
         beam["seat"] = seat
     if hold == "plate":
-        _plate(value, beam, where)
+        _plate(value, beam, shop_data, where)
     elif hold != "solid":
         beam["section"] = _section(value["section_mm"], axis, f"{where}.section_mm")
     if "vise_left" in value:
@@ -354,18 +358,27 @@ def _row(
     return stations
 
 
-def _bond(value: object, where: str) -> dict:
-    """A bonded part's strengths, their basis and its pieces.
-
-    The strengths are a data sheet's times the plan's ``derating``, or the
-    figures ``accepted_by`` names someone as accepting, used as written.
-
-    Each piece the cut leaves on the plate is declared: a ``part`` with the
-    bonded width at the cut, or ``waste``. Nothing is inferred: a piece the
-    plan omits is not held by this declaration.
-    """
-    if not isinstance(value, dict):
-        raise CheckError(f"{where}: expected a table")
+def _bond_strengths(
+    value: dict, shop_data: dict, where: str
+) -> tuple[float, float, str]:
+    """Return ``(shear_mpa, tensile_mpa, basis)`` for a shop-referenced or inline bond."""
+    if "ref" in value:
+        conflict = sorted((_BOND_STRENGTHS | _BOND_BASIS) & value.keys())
+        if conflict:
+            raise CheckError(
+                f"{where}: cannot combine ref with {', '.join(conflict)}; "
+                "strengths and basis come from the shop bond record"
+            )
+        _fields(value, _BOND_REF_KEYS, _BOND_REF_KEYS, where)
+        shared = shop.record(shop_data, "bonds", value["ref"], f"{where}.ref")
+        if "accepted_by" in shared:
+            return shared["shear_mpa"], shared["tensile_mpa"], "accepted"
+        derating = shared["derating"]
+        return (
+            shared["shear_mpa"] * derating,
+            shared["tensile_mpa"] * derating,
+            "derated",
+        )
     _fields(value, _BOND_KEYS, _BOND_KEYS | _BOND_BASIS, where)
     if len(_BOND_BASIS & value.keys()) != 1:
         raise CheckError(
@@ -378,12 +391,36 @@ def _bond(value: object, where: str) -> dict:
             raise CheckError(
                 f"{where}.accepted_by: expected who accepted the strengths, named"
             )
-        derating, basis = 1.0, "accepted"
-    else:
-        derating = _positive(value["derating"], f"{where}.derating")
-        if derating > 1:
-            raise CheckError(f"{where}.derating: expected a fraction up to 1")
-        basis = "derated"
+        return (
+            _positive(value["shear_mpa"], f"{where}.shear_mpa"),
+            _positive(value["tensile_mpa"], f"{where}.tensile_mpa"),
+            "accepted",
+        )
+    derating = _positive(value["derating"], f"{where}.derating")
+    if derating > 1:
+        raise CheckError(f"{where}.derating: expected a fraction up to 1")
+    return (
+        _positive(value["shear_mpa"], f"{where}.shear_mpa") * derating,
+        _positive(value["tensile_mpa"], f"{where}.tensile_mpa") * derating,
+        "derated",
+    )
+
+
+def _bond(value: object, shop_data: dict, where: str) -> dict:
+    """A bonded part's strengths, their basis and its pieces.
+
+    Strengths and basis are either authored inline (data-sheet strengths times
+    ``derating``, or ``accepted_by`` figures used as written) or inherited from
+    a shop ``[bonds.<key>]`` record via ``ref`` (refusing inline strength or
+    basis overrides).
+
+    Each piece the cut leaves on the plate is declared: a ``part`` with the
+    bonded width at the cut, or ``waste``. Nothing is inferred: a piece the
+    plan omits is not held by this declaration.
+    """
+    if not isinstance(value, dict):
+        raise CheckError(f"{where}: expected a table")
+    shear, tensile, basis = _bond_strengths(value, shop_data, where)
     pieces = value["pieces"]
     if not isinstance(pieces, list) or not pieces:
         raise CheckError(f"{where}.pieces: expected one or more bonded pieces")
@@ -405,14 +442,14 @@ def _bond(value: object, where: str) -> dict:
             lift = min(area, _positive(piece["width_mm"], f"{at}.width_mm") ** 2)
         parsed.append({"name": name, "area": area, "lift_area": lift})
     return {
-        "shear": _positive(value["shear_mpa"], f"{where}.shear_mpa") * derating,
-        "tensile": _positive(value["tensile_mpa"], f"{where}.tensile_mpa") * derating,
+        "shear": shear,
+        "tensile": tensile,
         "basis": basis,
         "pieces": parsed,
     }
 
 
-def _plate(value: dict, beam: dict, where: str) -> None:
+def _plate(value: dict, beam: dict, shop_data: dict, where: str) -> None:
     """A plate hold's clamp stations and, for a cut-out part, its tabs.
 
     Clamps bear on the beam; once the part is cut out they bear on the blank's
@@ -437,7 +474,7 @@ def _plate(value: dict, beam: dict, where: str) -> None:
                 f"{where}.{extra[0]}: a bonded part is backed over its whole "
                 "face; it has no section to bend and hangs on no tabs"
             )
-        beam["bond"] = _bond(value["bond"], f"{where}.bond")
+        beam["bond"] = _bond(value["bond"], shop_data, f"{where}.bond")
         beam["supports"] = []
         return
     if "section_mm" not in value:
@@ -1622,7 +1659,7 @@ def check(plan: LoadedPlan, config: dict) -> None:
             raise CheckError(f'{where}: missing beam (a table, or "other")')
         setup_beam = setup["beam"]
         if setup_beam != "other":
-            setup_beam = _beam(setup_beam, f"{where}.beam")
+            setup_beam = _beam(setup_beam, plan.shop_data, f"{where}.beam")
             _vise_link(
                 setup_beam, setup, where, plan.shop_data, config, f"{where}.beam"
             )
@@ -1659,7 +1696,7 @@ def check(plan: LoadedPlan, config: dict) -> None:
                 )
             beam = setup_beam
             if "beam" in operation:
-                beam = _beam(operation["beam"], f"{op_where}.beam")
+                beam = _beam(operation["beam"], plan.shop_data, f"{op_where}.beam")
                 _vise_link(
                     beam, setup, where, plan.shop_data, config, f"{op_where}.beam"
                 )

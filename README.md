@@ -43,9 +43,9 @@ Open either HTML file in a browser and print on Letter paper at 100% scale with 
 
 | Input | Role |
 | --- | --- |
-| Process plan (`PLAN.toml`) | Job metadata, `[parameters]`, `[[tools]]`, `[[setups]]`, `[[setups.operations]]`, optional coordinate tables, and `{{cad.*}}`, `{{process.*}}`, and `{{fluid.*}}` tokens. Single parts bind `[cad]`; multi-part families bind `[[parts]]`. |
+| Process plan (`PLAN.toml`) | Job metadata, `[parameters]`, `[[tools]]`, `[[setups]]`, `[[setups.operations]]`, optional coordinate tables, and `{{cad.*}}`, `{{process.*}}`, `{{shop.*}}`, and `{{fluid.*}}` tokens. Single parts bind `[cad]`; multi-part families bind `[[parts]]`. |
 | CAD manifest (`.toml`, mm) | Drawing identity, general tolerances, and named model features read through an explicit adapter (`base_bar`, `flat_bar`, `drilled_block`, `turned_bush`, `turned_shaft`, `formed_blank`, `joined_hub`, plus demo-part adapters in [`src/prechips/`](https://github.com/pedropaulovc/prechips/tree/main/src/prechips)). No FreeCAD, STEP reader, or network access. |
-| Shop data (`shop.toml` or directory) | Shared machines, workholding, gauges, shop limits, tools, cutting settings, cutting fluids, stock records, reusable head notes, optional inventory overlay, and `[standing]` instructions. A directory path merges all non-dot `*.toml` files and refuses duplicate keys. |
+| Shop data (`shop.toml` or directory) | Shared machines, workholding, gauges, bonds (`[bonds.<key>]`), shop limits, tools, cutting settings, cutting fluids, stock records, reusable head notes, optional inventory overlay, and `[standing]` instructions. A directory path merges all non-dot `*.toml` files and refuses duplicate keys. |
 | Coefficient config ([`turning.toml`](https://github.com/pedropaulovc/prechips/blob/main/src/prechips/turning.toml)) | Editable Machinery's Handbook cutting-force, drill-thrust, beam-deflection, and drill-pecking tables for `aluminum`, `aluminum_6061`, `brass`, `bronze`, `steel_1018`, `steel_o1`, `stainless_304`, and `gray_iron`. Override any leaf with `--turning-config`. |
 
 A minimal plan looks like this (real plans also declare the check fields required by the active profile):
@@ -128,11 +128,11 @@ Custom profiles are TOML files declaring `name`, `features` (`setup_diagrams`, `
 | `gauge_capability` | Declared inspection instruments cover each measured feature's linear or angular band, relative/mate-offset width, one-sided bound (`min`/`max`), discrete leaf/pin sizes, or fixed GO/NO-GO attribute check. |
 | `lathe_holding` | Chuck grip range (including 4-jaw non-round stock, packing strips, split bushes, and mandrels), chuck through-bore clearance, unsupported stick-out (L/D), and step-turning load sections. |
 | `vise_holding` | Vise opening, parallel clearance (flat or hex-corner seating), grip depth and fraction, centring or balance, and jaw-face rules for parts, plates, or fixtures. |
-| `milling_deflection` | Static beam bending (cantilever, pinned span, solid seat, fixture-plate clamp/tab/bond holds; a vise-gripped plate's overhang past the jaws, propped by declared `supports`), drill thrust, maker chip-load limits, and tool flute-length reach (`axial_doc_mm` and optional `depth_mm`). |
+| `milling_deflection` | Static beam bending (cantilever, pinned span, solid seat, fixture-plate clamp/tab/bond holds, inline or via `bond.ref` to `[bonds.<key>]`; a vise-gripped plate's overhang past the jaws, propped by declared `supports`), drill thrust, maker chip-load limits, and tool flute-length reach (`axial_doc_mm` and optional `depth_mm`). |
 | `machine_capacity` | Axis travel, lathe swing (including rectangular diagonals and holders), lathe spindle bore clearance, spindle-to-table height, and tool-change clearance. |
 | `drill_pecking` | Twist-drill L/D peck regime (none, chip-break, full retract), maximum peck step, and tool flute-length reach. |
 | `turning_inserts` | Lathe insert matches its holder's ISO seat list and the operation's `turning_material` (its own, else its setup's, else the plan's). |
-| `availability` | Used tools, holders, inserts, gauges, cutting fluids, and stock are recorded in the shop inventory; unused plan tools are refused. |
+| `availability` | Used tools, holders, inserts, gauges, shop bonds (`beam.bond.ref`), cutting fluids, and stock exist and are recorded in the shop inventory; unused plan tools are refused. |
 
 ## Examples
 

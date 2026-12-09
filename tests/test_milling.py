@@ -1733,3 +1733,199 @@ def test_cli_milling_flute_length_from_shop_and_local_tool(tmp_path, capsys):
     )
     assert main(command) == 0
     assert out.exists()
+
+
+def _check_with_shop(setup: dict, shop_data: dict, **plan) -> None:
+    milling.check(
+        SimpleNamespace(data={"setups": [setup], **plan}, shop_data=shop_data),
+        load_config(None),
+    )
+
+
+def test_a_bonded_plate_can_reference_a_shop_bond_record():
+    through = SLOT | {"traverse_mm": [6.35, 298.45]}
+    shop_data = {
+        **SHOP,
+        "bonds": {
+            "blue-tape-ca": {
+                "name": "Blue tape + CA",
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.6,
+                "accepted_by": "the shop",
+                "thickness_mm": 0.28,
+            },
+            "vhb-5906": {
+                "shear_mpa": 0.69,
+                "tensile_mpa": 0.69,
+                "derating": 0.25,
+                "thickness_mm": 0.15,
+            },
+            "weak-accepted": {
+                "shear_mpa": 0.6,
+                "tensile_mpa": 0.4,
+                "accepted_by": "the shop",
+            },
+            "broken": {"shear_mpa": 0.6, "tensile_mpa": 0.6},
+        },
+    }
+    pieces = copy.deepcopy(BONDED["bond"]["pieces"])
+    base = {key: value for key, value in BONDED.items() if key != "bond"}
+    tool = [{"id": "em", "helix_deg": 30}]
+
+    def run(beam: dict, cut: dict, **setup) -> None:
+        operation = {"tool": "em", "speed_kind": "spindle", "milling_cuts": [cut]}
+        _check_with_shop(
+            {
+                "title": "Strap",
+                "machine_kind": "other",
+                "beam": beam,
+                "operations": [operation],
+                **setup,
+            },
+            shop_data,
+            tools=tool,
+        )
+
+    # Accepted shop bond passes .5 mm (0.41 MPa < 0.6 MPa) and refuses on weaker tensile.
+    run(base | {"bond": {"ref": "blue-tape-ca", "pieces": pieces}}, through)
+    with pytest.raises(CheckError) as caught:
+        run(base | {"bond": {"ref": "weak-accepted", "pieces": pieces}}, through)
+    text = str(caught.value)
+    assert "over the bond's accepted 0.4 MPa in tension" in text
+    assert "the accepted strength, not a data-sheet or measured one" in text
+
+    # Derated shop bond matches inline derated behavior (0.69 * 0.25 = 0.1725 MPa).
+    vhb_beam = base | {"bond": {"ref": "vhb-5906", "pieces": pieces}}
+    run(vhb_beam, through | {"axial_doc_mm": 0.17})
+    with pytest.raises(CheckError, match="derated 0.172 MPa in tension"):
+        run(vhb_beam, through)
+
+    # Operation-level beam override referencing a shop bond works too.
+    op_setup = {
+        "title": "Strap",
+        "machine_kind": "other",
+        "beam": base | {"bond": {"ref": "blue-tape-ca", "pieces": pieces}},
+        "operations": [
+            {
+                "tool": "em",
+                "speed_kind": "spindle",
+                "beam": vhb_beam,
+                "milling_cuts": [through],
+            }
+        ],
+    }
+    with pytest.raises(CheckError, match="Op 10, cut 'outline'.*derated 0.172 MPa"):
+        _check_with_shop(op_setup, shop_data, tools=tool)
+
+    # Hanging plate carrying a shop-bonded part still checks plate overhang bending.
+    hanging_ref = base | {
+        "vise_left": "start",
+        "plate_material": "aluminum_6061",
+        "bond": {"ref": "blue-tape-ca", "pieces": pieces},
+    }
+    with pytest.raises(
+        CheckError, match="bonded to the faced sub-plate, plus the plate"
+    ):
+        run(hanging_ref | {"supports": "none"}, SKIM, vise_hold=dict(PLATE_HOLD))
+    run(hanging_ref | {"supports": JACKS}, SKIM, vise_hold=dict(PLATE_HOLD))
+
+    # Inline strength/basis overrides alongside ref are refused.
+    for override, name in (
+        ({"shear_mpa": 1.0}, "shear_mpa"),
+        ({"tensile_mpa": 1.0}, "tensile_mpa"),
+        ({"derating": 0.5}, "derating"),
+        ({"accepted_by": "someone"}, "accepted_by"),
+    ):
+        with pytest.raises(
+            CheckError, match=re.escape(f"cannot combine ref with {name}")
+        ):
+            run(
+                base | {"bond": {"ref": "blue-tape-ca", "pieces": pieces} | override},
+                through,
+            )
+
+    # Missing pieces, unknown fields, missing bond ref, or invalid shop bond refuse.
+    for bond, message in (
+        ({"ref": "blue-tape-ca"}, "missing pieces"),
+        (
+            {"ref": "blue-tape-ca", "pieces": pieces, "extra": 1},
+            "unknown field(s): extra",
+        ),
+        (
+            {"ref": "no-such-bond", "pieces": pieces},
+            "beam.bond.ref: unknown shop bonds reference 'no-such-bond'",
+        ),
+        (
+            {"ref": 42, "pieces": pieces},
+            "beam.bond.ref: unknown shop bonds reference 42",
+        ),
+        (
+            {"ref": "broken", "pieces": pieces},
+            "shop.bonds.broken: declare derating",
+        ),
+    ):
+        with pytest.raises(CheckError, match=re.escape(message)):
+            run(base | {"bond": bond}, through)
+
+    # Inline bond without ref remains unchanged.
+    _strap(BONDED, through | {"axial_doc_mm": 0.17})
+
+
+def test_cli_beam_bond_ref_uses_shop_record_without_printing_provenance(
+    tmp_path, capsys
+):
+    (tmp_path / "shop.toml").write_text(
+        "[bonds.blue-tape-ca]\n"
+        'name = "Blue painter\'s tape + CA"\n'
+        "shear_mpa = 0.6\n"
+        "tensile_mpa = 0.6\n"
+        'accepted_by = "the shop"\n'
+        "thickness_mm = 0.28\n",
+        encoding="utf-8",
+    )
+    plan_template = """\
+title = "Bonded plate"
+part = "DEMO"
+revision = "v1"
+material = "1018 steel"
+stock = "Flat blank"
+shop = "shop.toml"
+
+[[tools]]
+id = "em"
+description = "1/8 in 3-flute 30 deg carbide end mill"
+helix_deg = 30
+
+[[setups]]
+machine_kind = "other"
+title = "Outline on bonded plate"
+machine = "PM-30MV"
+beam = {{ axis = "x", hold = "plate", extent_mm = [0, 304.8], seat = "sub-plate", seat_mm = [-12.7, 317.5], bond = {{ ref = "{ref}", pieces = [{{ name = "strap", kind = "part", area_mm2 = 4424.0, width_mm = 16.0 }}] }} }}
+
+[[setups.operations]]
+speed_kind = "spindle"
+tool = "em"
+instruction = "Cut outline."
+milling_cuts = [
+  {{ name = "outline", kind = "slot", phase = "rough", material = "steel_1018", cutter_dia_mm = 3.175, flutes = 3, feed_per_tooth_mm = 0.0254, axial_doc_mm = {doc}, radial_woc_mm = 3.175, traverse_mm = [6.35, 298.45] }},
+]
+"""
+    plan = tmp_path / "plan.toml"
+    out = tmp_path / "out.html"
+    command = ["traveler", str(plan), "--out", str(out), *ONLY_MILLING]
+
+    plan.write_text(plan_template.format(ref="blue-tape-ca", doc=0.5), encoding="utf-8")
+    assert main(command) == 0
+    html = out.read_text(encoding="utf-8")
+    assert "accepted_by" not in html and "the shop" not in html
+
+    out.unlink()
+    plan.write_text(plan_template.format(ref="blue-tape-ca", doc=1.0), encoding="utf-8")
+    assert main(command) == 2
+    assert "over the bond's accepted 0.6 MPa in tension" in capsys.readouterr().err
+    assert not out.exists()
+
+    plan.write_text(plan_template.format(ref="missing-bond", doc=0.5), encoding="utf-8")
+    assert main(command) == 2
+    assert "unknown shop bonds reference 'missing-bond'" in capsys.readouterr().err
+    assert not out.exists()

@@ -302,6 +302,7 @@ def _derive_availability(
     tool_refs: dict[str, str],
     stock_keys: list[str],
     fluids: list[tuple[int, str, str]],
+    shop: dict,
 ) -> None:
     """Bind the inventory's statuses and add the derived availability rows to
     the sheet's "This job" notes (a new first block if it has none)."""
@@ -319,7 +320,9 @@ def _derive_availability(
                     "the plan does not write it"
                 )
     try:
-        derived = availability.derive(plan, inventory, tool_refs, stock_keys, fluids)
+        derived = availability.derive(
+            plan, inventory, tool_refs, stock_keys, fluids, shop
+        )
     except availability.InventoryError as error:
         raise PlanError(str(error)) from error
     plan["availability"] = derived
@@ -743,7 +746,11 @@ def _parameters(parameters: object, where: str) -> None:
             continue
         if type(value) not in (int, float):
             raise PlanError(f"{where}.{key}: expected a finite number")
-        if not isfinite(value):
+        try:
+            finite = isfinite(value)
+        except OverflowError:
+            finite = False
+        if not finite:
             raise PlanError(f"{where}.{key}: expected a finite number")
         if (
             key
@@ -757,8 +764,32 @@ def _parameters(parameters: object, where: str) -> None:
             raise PlanError(f"{where}.{key}: expected a positive number")
 
 
+def _bind_shop_parameters(parameters: object, shop: dict | None, where: str) -> dict:
+    """Resolve ``{{shop.*}}`` bindings inside a ``parameters`` table before
+    numeric validation and CAD adapter loading."""
+    if not isinstance(parameters, dict):
+        raise PlanError(f"{where}: expected a table")
+    empty = CadData({}, stock_requirement=None, source=Path())
+    resolved = {}
+    for key, value in parameters.items():
+        if isinstance(value, str) and value.startswith("{{shop."):
+            try:
+                resolved[key] = bind_data(
+                    value, empty, {}, scalar_mode="native", shop=shop
+                )
+            except CadError as error:
+                raise PlanError(f"{where}.{key}: {error}") from error
+        else:
+            resolved[key] = value
+    return resolved
+
+
 def _load_parts(
-    family: object, path: Path, parameters: dict, fluid: FluidToken
+    family: object,
+    path: Path,
+    parameters: dict,
+    fluid: FluidToken,
+    shop: dict | None = None,
 ) -> tuple[dict, dict, dict]:
     """A family plan's ``[[parts]]``: each part's manifest through its adapter,
     read with the plan's parameters and the part's own over them, and the
@@ -784,7 +815,9 @@ def _load_parts(
             )
         if part_id in parts:
             raise PlanError(f"{where}.id: duplicate part {part_id!r}")
-        own = entry.get("parameters", {})
+        own = _bind_shop_parameters(
+            entry.get("parameters", {}), shop, f"{where}.parameters"
+        )
         _parameters(own, f"{where}.parameters")
         merged = parameters | own
         try:
@@ -808,6 +841,7 @@ def _load_parts(
                     *parts[entry["id"]],
                     parts=parts,
                     fluid=fluid,
+                    shop=shop,
                 )
     return parts, labels, titles
 
@@ -815,9 +849,7 @@ def _load_parts(
 def load_plan(path: Path) -> LoadedPlan:
     with path.open("rb") as source:
         plan = tomllib.load(source)
-    parameters = plan.pop("parameters", {})
-    _parameters(parameters, "parameters")
-    # The shop is read first: fluid tokens bind from its tables.
+    # The shop is read first: parameter, shop and fluid tokens bind from its tables.
     shop_path = None
     shop = {}
     shop_files = []
@@ -830,8 +862,13 @@ def load_plan(path: Path) -> LoadedPlan:
         shop_files = [*shop_files, *inventory_files]
         measured = _measured(shop, inventory)
         plan.pop("shop")
+    shop_binding = shop if shop_path is not None else None
+    parameters = _bind_shop_parameters(
+        plan.pop("parameters", {}), shop_binding, "parameters"
+    )
+    _parameters(parameters, "parameters")
     material_key = _own_key(plan, "plan")
-    fluids = Fluids(shop if shop_path is not None else None)
+    fluids = Fluids(shop_binding)
     # Each non-dry fluid a setup uses (plan text outside a setup counts toward
     # Setup 1): (setup number, key, name).
     fluid_uses: list[tuple[int, str, str]] = []
@@ -870,7 +907,9 @@ def load_plan(path: Path) -> LoadedPlan:
             )
         if family is not None:
             place[1] = "parts"
-            parts, labels, titles = _load_parts(family, path, parameters, fluid)
+            parts, labels, titles = _load_parts(
+                family, path, parameters, fluid, shop=shop_binding
+            )
             # Text that names no part binds only what every part gives alike.
             shared = (
                 CadData(
@@ -917,16 +956,22 @@ def load_plan(path: Path) -> LoadedPlan:
                 picture = scope(table["diagram"], f"{where}.diagram", at)
             for key in native[kind] & table.keys():
                 table[key] = bind_data(
-                    table[key], *at, scalar_mode="native", parts=named, fluid=fluid
+                    table[key],
+                    *at,
+                    scalar_mode="native",
+                    parts=named,
+                    fluid=fluid,
+                    shop=shop_binding,
                 )
             return {
                 key: value
-                if key == "operations"
+                if key == "operations" or key in native[kind]
                 else bind_data(
                     value,
                     *(picture if key == "diagram" else at),
                     parts=named,
                     fluid=fluid,
+                    shop=shop_binding,
                 )
                 for key, value in table.items()
             }
@@ -971,7 +1016,7 @@ def load_plan(path: Path) -> LoadedPlan:
             if key == "tools"
             else setups
             if key == "setups"
-            else bind_data(value, *shared, parts=named, fluid=fluid)
+            else bind_data(value, *shared, parts=named, fluid=fluid, shop=shop_binding)
             for key, value in plan.items()
         }
         if material_key:
@@ -1384,6 +1429,7 @@ def load_plan(path: Path) -> LoadedPlan:
             tool_refs,
             stock_keys if "stock_refs" in plan else [],
             fluid_uses,
+            shop,
         )
     _cell_labels(plan)
     # One footnote per sheet that prints a speed not proven on the machine:
@@ -1741,13 +1787,14 @@ def _diagram_html(
     parts: dict | None = None,
     fluid: FluidToken | None = None,
     supports: tuple[tuple[str, float, str], ...] = (),
+    shop: dict | None = None,
 ) -> tuple[str, set[str]]:
     """Return a setup's or operation's picture figure and the roles it draws.
 
     ``scopes`` holds the CAD data and parameters to draw it from: one, or in a
     family plan every part's when the picture names none, which must then all
     draw the same picture. A plan without CAD binds its pictures' tokens as it
-    binds its text, from its parameters and fluids."""
+    binds its text, from its parameters, shop data and fluids."""
     path = source_dir / diagram["file"]
     try:
         content = path.read_bytes()
@@ -1762,6 +1809,7 @@ def _diagram_html(
                     parts=parts,
                     fluid=fluid,
                     supports=supports,
+                    shop=shop,
                 )
                 for cad, parameters in scopes
             }
@@ -2178,6 +2226,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 loaded.fluid
                 and loaded.fluid(materials.resolve("material_key", plan, setup)),
                 _beam_supports(setup.get("beam"), where),
+                loaded.shop_data if loaded.shop is not None else None,
             )
             drawn |= roles
             # The picture stands beside the setup's facts at its own width
@@ -2230,6 +2279,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                         materials.resolve("material_key", plan, setup, operation)
                     ),
                     _beam_supports(operation.get("beam", setup.get("beam")), op_where),
+                    loaded.shop_data if loaded.shop is not None else None,
                 )
                 drawn |= roles
                 op_diagrams = True

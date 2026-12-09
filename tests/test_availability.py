@@ -477,3 +477,312 @@ def test_a_measured_cut_is_never_an_item_status():
         "measured_cuts": {"k": {"status": "x"}},
     }
     assert availability.status(inventory, "k") == "on_hand"
+
+
+BOND_SHOP = """\
+[bonds.blue-tape-ca]
+name = "Blue painter's tape + CA"
+shear_mpa = 0.6
+tensile_mpa = 0.6
+accepted_by = "the shop"
+thickness_mm = 0.28
+
+[tools.em]
+description = "1/8 in carbide end mill"
+"""
+
+BOND_PLAN = """\
+title = "Bonded part"
+part = "DEMO"
+revision = "v1"
+material = "1018 steel"
+stock = "Flat blank"
+shop = "shop.toml"
+
+[[tools]]
+id = "em"
+ref = "em"
+
+[[setups]]
+machine_kind = "other"
+title = "Outline"
+machine = "PM-30MV"
+beam = { axis = "x", hold = "plate", extent_mm = [0, 100], seat = "plate", seat_mm = [0, 100], bond = { ref = "blue-tape-ca", pieces = [{ name = "part", kind = "part", area_mm2 = 2000.0, width_mm = 20.0 }] } }
+
+[[setups.operations]]
+tool = "em"
+instruction = "Cut outline."
+"""
+
+
+def _bond_case(
+    tmp_path: Path,
+    *,
+    shop_text: str = BOND_SHOP,
+    plan_text: str = BOND_PLAN,
+    inventory_text: str | None = None,
+) -> Path:
+    if inventory_text is not None:
+        shop_text = '[sheet]\ninventory = "inventory.toml"\n\n' + shop_text
+        (tmp_path / "inventory.toml").write_text(inventory_text, encoding="utf-8")
+    (tmp_path / "shop.toml").write_text(shop_text, encoding="utf-8")
+    plan = tmp_path / "plan.toml"
+    plan.write_text(plan_text, encoding="utf-8")
+    return plan
+
+
+def test_availability_verifies_shop_bond_refs_without_inventory(tmp_path):
+    # Valid shop bond passes availability even when the shop declares no inventory.
+    checks.run("availability", load_plan(_bond_case(tmp_path)))
+
+    # Missing shop bond ref refuses in availability even if milling_deflection is off.
+    missing_dir = tmp_path / "missing"
+    missing_dir.mkdir()
+    missing = _bond_case(
+        missing_dir,
+        plan_text=BOND_PLAN.replace('ref = "blue-tape-ca"', 'ref = "unknown-bond"'),
+    )
+    with pytest.raises(
+        CheckError,
+        match=r"setup 1 \(Outline\)\.beam\.bond\.ref: unknown shop bonds reference 'unknown-bond'",
+    ):
+        checks.run("availability", load_plan(missing))
+
+    # Operation-level missing bond ref is caught too.
+    op_dir = tmp_path / "op-missing"
+    op_dir.mkdir()
+    op_plan = BOND_PLAN.replace(
+        'instruction = "Cut outline."',
+        'instruction = "Cut outline."\n'
+        'beam = { axis = "x", hold = "plate", extent_mm = [0, 100], seat = "plate", '
+        'seat_mm = [0, 100], bond = { ref = "op-missing", pieces = [{ name = "p", '
+        'kind = "part", area_mm2 = 1000.0, width_mm = 20.0 }] } }',
+    )
+    with pytest.raises(
+        CheckError,
+        match=r"Op 10\.beam\.bond\.ref: unknown shop bonds reference 'op-missing'",
+    ):
+        checks.run("availability", load_plan(_bond_case(op_dir, plan_text=op_plan)))
+
+    # Invalid shop bond record refuses when referenced.
+    bad_dir = tmp_path / "bad-bond"
+    bad_dir.mkdir()
+    bad_shop = BOND_SHOP.replace("shear_mpa = 0.6\n", "shear_mpa = -1\n")
+    with pytest.raises(
+        CheckError, match=r"shop\.bonds\.blue-tape-ca\.shear_mpa: expected a positive"
+    ):
+        checks.run("availability", load_plan(_bond_case(bad_dir, shop_text=bad_shop)))
+
+    # Inline bond (no ref) needs no shop.bonds entry.
+    inline_dir = tmp_path / "inline"
+    inline_dir.mkdir()
+    inline_plan = BOND_PLAN.replace(
+        'ref = "blue-tape-ca"',
+        'shear_mpa = 0.6, tensile_mpa = 0.6, accepted_by = "the shop"',
+    )
+    checks.run(
+        "availability",
+        load_plan(
+            _bond_case(
+                inline_dir,
+                shop_text='[tools.em]\ndescription = "1/8 in carbide end mill"\n',
+                plan_text=inline_plan,
+            )
+        ),
+    )
+
+
+def test_availability_tracks_shop_bonds_in_inventory_and_cli(tmp_path, capsys):
+    inv_on_hand = '[tools.em]\nstatus = "on_hand"\n[consumables.blue-tape-ca]\nstatus = "on_hand"\n'
+    plan = _bond_case(tmp_path, inventory_text=inv_on_hand)
+    loaded = load_plan(plan)
+    checks.run("availability", loaded)
+    assert not any(
+        block["title"] == "This job" for block in loaded.data.get("notes", [])
+    )
+    assert main(["availability", str(plan)]) == 0
+    items = {item["key"]: item for item in json.loads(capsys.readouterr().out)["items"]}
+    assert items["blue-tape-ca"] == {
+        "key": "blue-tape-ca",
+        "kind": "bond",
+        "label": "Blue painter's tape + CA",
+        "status": "on_hand",
+        "setups": [1],
+    }
+
+    # A bond to order prints in "This job" under its shop name (or description fallback).
+    buy_dir = tmp_path / "buy"
+    buy_dir.mkdir()
+    inv_to_order = (
+        '[tools.em]\nstatus = "on_hand"\n[bonds.blue-tape-ca]\nstatus = "to_order"\n'
+    )
+    buy_plan = _bond_case(
+        buy_dir,
+        shop_text=BOND_SHOP.replace(
+            'name = "Blue painter\'s tape + CA"\n',
+            'description = "Painter\'s tape + CA stack"\n',
+        ),
+        inventory_text=inv_to_order,
+    )
+    assert _rows(buy_plan) == {"To buy": "Setup 1: Painter's tape + CA stack."}
+    checks.run("availability", load_plan(buy_plan))
+
+    # A bond not on hand with neither name nor description refuses so the sheet can name it.
+    unnamed_dir = tmp_path / "unnamed"
+    unnamed_dir.mkdir()
+    unnamed = _bond_case(
+        unnamed_dir,
+        shop_text=BOND_SHOP.replace('name = "Blue painter\'s tape + CA"\n', ""),
+        inventory_text=inv_to_order,
+    )
+    with pytest.raises(
+        CheckError,
+        match=r"bond 'blue-tape-ca' \(Setup 1\) is to order: set name or description on shop\.bonds\.blue-tape-ca",
+    ):
+        checks.run("availability", load_plan(unnamed))
+
+    # A bond missing from the inventory refuses.
+    unrec_dir = tmp_path / "unrecorded"
+    unrec_dir.mkdir()
+    unrec = _bond_case(unrec_dir, inventory_text='[tools.em]\nstatus = "on_hand"\n')
+    with pytest.raises(
+        CheckError,
+        match=r"bond 'blue-tape-ca' \(Setup 1\) has no status in the inventory",
+    ):
+        checks.run("availability", load_plan(unrec))
+
+    # A bond key present in the inventory but missing from shop.bonds still refuses.
+    ghost_dir = tmp_path / "ghost"
+    ghost_dir.mkdir()
+    ghost = _bond_case(
+        ghost_dir,
+        shop_text='[tools.em]\ndescription = "1/8 in carbide end mill"\n',
+        inventory_text=inv_on_hand,
+    )
+    with pytest.raises(
+        CheckError, match=r"unknown shop bonds reference 'blue-tape-ca'"
+    ):
+        checks.run("availability", load_plan(ghost))
+
+    # A status on shop.bonds.<key> refuses when an inventory owns every status.
+    dup_status_dir = tmp_path / "dup-status"
+    dup_status_dir.mkdir()
+    dup_status = _bond_case(
+        dup_status_dir,
+        shop_text=BOND_SHOP.replace(
+            "thickness_mm = 0.28\n", 'thickness_mm = 0.28\nstatus = "on_hand"\n'
+        ),
+        inventory_text=inv_on_hand,
+    )
+    with pytest.raises(PlanError, match=r"shop\.bonds\.blue-tape-ca\.status"):
+        load_plan(dup_status)
+
+    # Key collision between a bond and a gauge refuses cleanly.
+    clash_dir = tmp_path / "clash"
+    clash_dir.mkdir()
+    clash_plan = _bond_case(
+        clash_dir,
+        plan_text=BOND_PLAN
+        + 'gauge_checks = [{ gauge = "blue-tape-ca", band_mm = [0.2, 0.4] }]\n',
+        inventory_text=inv_on_hand,
+    )
+    with pytest.raises(
+        PlanError, match=r"'blue-tape-ca' is the key of both a gauge and a bond"
+    ):
+        load_plan(clash_plan)
+
+    # A bond explicitly listed in [[tools]] (by_ref) uses the tool's label and
+    # counts that tool as used.
+    by_ref_dir = tmp_path / "by-ref"
+    by_ref_dir.mkdir()
+    by_ref_plan = _bond_case(
+        by_ref_dir,
+        shop_text=BOND_SHOP
+        + '\n[tools.blue-tape-ca]\ndescription = "Blue painter\'s tape kit"\n',
+        plan_text=BOND_PLAN.replace(
+            "[[setups]]\n",
+            '[[tools]]\nid = "tape"\nname = "Tape kit"\nref = "blue-tape-ca"\n\n[[setups]]\n',
+        ),
+        inventory_text=inv_to_order,
+    )
+    assert _rows(by_ref_plan) == {"To buy": "Setup 1: Tape kit."}
+    checks.run("availability", load_plan(by_ref_plan))
+
+
+@pytest.mark.parametrize("bond_first", [False, True])
+def test_availability_refuses_bond_colliding_with_indexable_holder_or_insert(
+    tmp_path, bond_first
+):
+    shop_text = (
+        BOND_SHOP + "\n[tools.lathe-turn]\n"
+        'description = "Indexable turning tool"\n'
+        'holder = "shared-holder"\n'
+        'insert = "shared-insert"\n'
+        "[tools.shared-holder]\n"
+        'description = "RH holder"\n'
+        'hand = "right"\n'
+        'inserts = ["TCMT1102"]\n'
+        "[tools.shared-insert]\n"
+        'description = "Carbide insert"\n'
+        'iso = "TCMT110208"\n'
+        'coating = "uncoated"\n'
+        'materials = ["steel_1018"]\n'
+        "[bonds.shared-holder]\n"
+        'name = "Bond colliding with holder"\n'
+        "shear_mpa = 0.6\n"
+        "tensile_mpa = 0.6\n"
+        'accepted_by = "the shop"\n'
+        "[bonds.shared-insert]\n"
+        'name = "Bond colliding with insert"\n'
+        "shear_mpa = 0.6\n"
+        "tensile_mpa = 0.6\n"
+        'accepted_by = "the shop"\n'
+    )
+    inventory_text = (
+        '[tools.em]\nstatus = "on_hand"\n'
+        '[tools.shared-holder]\nstatus = "on_hand"\n'
+        '[tools.shared-insert]\nstatus = "on_hand"\n'
+    )
+    bond_key = "shared-insert" if bond_first else "shared-holder"
+    expected_role = "insert" if bond_first else "holder"
+    bond_setup = (
+        "[[setups]]\n"
+        'machine_kind = "other"\n'
+        'title = "Outline"\n'
+        'machine = "Mill"\n'
+        f'beam = {{ axis = "x", hold = "plate", extent_mm = [0, 100], seat = "plate", '
+        f'seat_mm = [0, 100], bond = {{ ref = "{bond_key}", pieces = [{{ name = "p", '
+        'kind = "part", area_mm2 = 2000.0, width_mm = 20.0 }] } }\n'
+        "[[setups.operations]]\n"
+        'tool = "em"\n'
+        'instruction = "Cut."\n'
+    )
+    turn_setup = (
+        "[[setups]]\n"
+        'machine_kind = "lathe"\n'
+        'title = "Turn"\n'
+        'machine = "Lathe"\n'
+        "[[setups.operations]]\n"
+        'tool = "turn"\n'
+        'instruction = "Face."\n'
+    )
+    setups = (
+        f"{bond_setup}\n{turn_setup}" if bond_first else f"{turn_setup}\n{bond_setup}"
+    )
+    plan_text = (
+        'title = "Collision"\npart = "DEMO"\nrevision = "v1"\n'
+        'material = "1018"\nstock = "Bar"\nshop = "shop.toml"\n'
+        '[[tools]]\nid = "em"\nref = "em"\n'
+        '[[tools]]\nid = "turn"\nref = "lathe-turn"\n' + setups
+    )
+    plan = _bond_case(
+        tmp_path,
+        shop_text=shop_text,
+        plan_text=plan_text,
+        inventory_text=inventory_text,
+    )
+    with pytest.raises(
+        PlanError,
+        match=rf"'{bond_key}' is the key of both a turning {expected_role} and a bond",
+    ):
+        load_plan(plan)
