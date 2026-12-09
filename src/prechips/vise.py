@@ -3,7 +3,7 @@ squaring contact per hold."""
 
 from __future__ import annotations
 
-from math import isfinite
+from math import isclose, isfinite, sqrt
 from typing import TYPE_CHECKING
 
 from prechips import lathe, shop
@@ -21,24 +21,41 @@ _CHOICES = {
     "moving_jaw_contact": ("flat", "rod"),
 }
 _BALANCE = ("twin_part", "spacer")
-# What the jaws grip: the part, or a fixture plate the part is clamped to, in
-# which case the hold's sizes and faces are the plate's.
-_GRIPS = ("part", "plate")
+# What the jaws grip: the part, a fixture plate the part is clamped or bonded
+# to, or a fixture (such as a V-block or setup blocks) that carries or
+# sandwiches the part; the hold's sizes and faces are what the jaws grip.
+_GRIPS = ("part", "plate", "fixture")
+# How the held piece seats on the parallels (or bed): flat on its bottom face,
+# or a regular hex bar lying corner-up on the inner top edges of two equal
+# parallels (one against each jaw), gripped across its two vertical flats.
+_SEATINGS = ("flat", "hex_corner")
 # What a machined fixed-jaw face's square rests on when the moving jaw bears
 # flat on an as-bought face: the stock as bought, with the stated reason the
 # cut need not be square to that face beyond what the stock holds.
 _SQUARE_BASES = ("stock",)
 _FIELDS = {"vise", "overhang_mm", *_POSITIVE, *_NON_NEGATIVE, *_CHOICES}
-_OPTIONAL = {"grips", "square_basis", "square_basis_reason"}
+_OPTIONAL = {"grips", "seating", "square_basis", "square_basis_reason"}
 # Authored overhangs are rounded to 0.01 mm; their sum with the gripped length
 # may differ from along_jaws_mm by that much without contradicting it.
 ROUNDING_MM = 0.01
 
 
 def _number(value: object, where: str) -> float:
-    if type(value) not in (int, float) or not isfinite(value):
-        raise CheckError(f"{where}: expected a finite number")
-    return float(value)
+    if type(value) in (int, float):
+        try:
+            number = float(value)
+        except OverflowError:  # TOML integers are unbounded
+            raise CheckError(f"{where}: expected a finite number") from None
+        if isfinite(number):
+            return number
+    raise CheckError(f"{where}: expected a finite number")
+
+
+def _positive(value: object, where: str) -> float:
+    number = _number(value, where)
+    if number <= 0:
+        raise CheckError(f"{where}: expected a positive number")
+    return number
 
 
 def _limit(shop_data: dict, key: str, at: str) -> float:
@@ -71,24 +88,41 @@ def hold(shop_data: dict, value: object, where: str) -> dict:
     """One validated vise hold table; ``where`` names the table itself."""
     if not isinstance(value, dict):
         raise CheckError(f"{where}: expected a table")
-    fields = _FIELDS | ({"balance"} if value.get("jaw_offset") == "balanced" else set())
+    grips = value.get("grips", "part")
+    if grips not in _GRIPS:
+        raise CheckError(f"{where}.grips: expected part, plate or fixture")
+    seating = value.get("seating", "flat")
+    if seating not in _SEATINGS:
+        raise CheckError(f"{where}.seating: expected {' or '.join(_SEATINGS)}")
+    if grips == "plate" and seating != "flat":
+        raise CheckError(f"{where}.seating: a fixture plate seats flat, not {seating}")
+    fields = set(_FIELDS)
+    if value.get("jaw_offset") == "balanced":
+        fields.add("balance")
+    if seating == "hex_corner":
+        fields.add("parallel_thickness_mm")
     unknown = value.keys() - fields - _OPTIONAL
     if unknown:
         raise CheckError(f"{where}: unknown field(s): {', '.join(sorted(unknown))}")
     missing = fields - value.keys()
     if missing:
         raise CheckError(f"{where}: missing field(s): {', '.join(sorted(missing))}")
-    held = {"grips": value.get("grips", "part")}
-    if held["grips"] not in _GRIPS:
-        raise CheckError(f"{where}.grips: expected {' or '.join(_GRIPS)}")
+    held = {"grips": grips, "seating": seating}
     for key in _POSITIVE:
-        held[key] = _number(value[key], f"{where}.{key}")
-        if held[key] <= 0:
-            raise CheckError(f"{where}.{key}: expected a positive number")
+        held[key] = _positive(value[key], f"{where}.{key}")
     for key in _NON_NEGATIVE:
         held[key] = _number(value[key], f"{where}.{key}")
         if held[key] < 0:
             raise CheckError(f"{where}.{key}: must not be negative")
+    if seating == "hex_corner":
+        if held["parallel_height_mm"] <= 0:
+            raise CheckError(
+                f"{where}.parallel_height_mm: hex_corner seating requires "
+                "parallels above the vise bed"
+            )
+        held["parallel_thickness_mm"] = _positive(
+            value["parallel_thickness_mm"], f"{where}.parallel_thickness_mm"
+        )
     overhang = value["overhang_mm"]
     if not isinstance(overhang, list) or len(overhang) != 2:
         raise CheckError(f"{where}.overhang_mm: expected [left, right]")
@@ -170,9 +204,65 @@ def overhangs(held: dict, at: str) -> tuple[float, float]:
     return left, right
 
 
+def _grip(held: dict, jaw: float, name: str, at: str) -> tuple[float, float, bool]:
+    """Gripped vertical contact (mm), total held height (mm) and whether the
+    top stands out above the jaws."""
+    parallel = held["parallel_height_mm"]
+    if held["seating"] == "flat":
+        if parallel >= jaw:
+            raise CheckError(
+                f"{at}: parallels {parallel:g} mm are not below {name} jaw height "
+                f"{jaw:g} mm"
+            )
+        height = held["part_height_mm"]
+        return min(height, jaw - parallel), height, height > jaw - parallel
+
+    # Regular hex bar lying corner-up on the inner top edges of two equal
+    # parallels, one against each jaw, gripped on its two vertical flats.
+    across = held["across_jaws_mm"]
+    height = held["part_height_mm"]
+    thick = held["parallel_thickness_mm"]
+    flat_height = across / sqrt(3)
+    ac = 2 * flat_height
+    if abs(height - ac) > ROUNDING_MM:
+        raise CheckError(
+            f"{at}: part_height_mm {height:g} mm contradicts {across:g} mm across "
+            f"flats (regular hex across corners is {ac:g} mm)"
+        )
+    gap = across - 2 * thick
+    if gap <= 0 or isclose(2 * thick, across, rel_tol=1e-9, abs_tol=0.0):
+        raise CheckError(
+            f"{at}: two {thick:g} mm parallels leave no gap between the jaws "
+            f"({across:g} mm across flats) for the lower corner"
+        )
+    if parallel >= jaw:
+        raise CheckError(
+            f"{at}: parallels {parallel:g} mm are not below {name} jaw height "
+            f"{jaw:g} mm"
+        )
+    drop = gap / (2 * sqrt(3))
+    if parallel <= drop or isclose(parallel, drop, rel_tol=1e-9, abs_tol=0.0):
+        raise CheckError(
+            f"{at}: lower corner drops {drop:g} mm below parallels {parallel:g} mm "
+            f"(gap {gap:g} mm) and does not clear the vise bed"
+        )
+    rise = thick / sqrt(3)
+    flat_bottom = parallel + rise
+    if flat_bottom >= jaw or isclose(flat_bottom, jaw, rel_tol=1e-9, abs_tol=0.0):
+        raise CheckError(
+            f"{at}: hex vertical flats start at {flat_bottom:g} mm "
+            f"(parallels {parallel:g} mm + {rise:g} mm), not below {name} jaw "
+            f"height {jaw:g} mm"
+        )
+    grip = min(flat_height, jaw - flat_bottom)
+    top = parallel + ac - drop
+    return grip, ac, top > jaw and not isclose(top, jaw, rel_tol=1e-9, abs_tol=0.0)
+
+
 def _check(shop_data: dict, held: dict, at: str) -> None:
     vise = held["vise"]
     name = vise["where"]
+    grips = held["grips"]
     across = held["across_jaws_mm"]
     opening = shop.fact(vise, "opening_mm")
     if across > opening:
@@ -180,18 +270,12 @@ def _check(shop_data: dict, held: dict, at: str) -> None:
             f"{at}: {across:g} mm across the jaws exceeds {name} opening {opening:g} mm"
         )
     jaw = shop.fact(vise, "jaw_height_mm")
-    parallel = held["parallel_height_mm"]
-    if parallel >= jaw:
-        raise CheckError(
-            f"{at}: parallels {parallel:g} mm are not below {name} jaw height {jaw:g} mm"
-        )
-    height = held["part_height_mm"]
-    grip = min(height, jaw - parallel)
+    grip, height, stands_out = _grip(held, jaw, name, at)
     minimum = _limit(shop_data, "vise_grip_min_mm", f"{at}: grip depth {grip:g} mm")
     # The minimum guards a part standing out of the jaws; a part gripped over
     # its full height (top at or below the jaw top) is fully held (Pedro
     # 2026-11-16).
-    if grip < minimum and height > jaw - parallel:
+    if grip < minimum and stands_out:
         raise CheckError(
             f"{at}: grip depth {grip:g} mm is below vise_grip_min_mm {minimum:g} mm"
         )
@@ -199,16 +283,17 @@ def _check(shop_data: dict, held: dict, at: str) -> None:
         shop_data, "vise_grip_fraction_min", f"{at}: grip depth {grip:g} mm"
     )
     if grip < fraction * height:
+        what = "hex height" if held["seating"] == "hex_corner" else f"{grips} height"
         raise CheckError(
             f"{at}: grip depth {grip:g} mm is below vise_grip_fraction_min "
-            f"{fraction:g} × part height {height:g} = {fraction * height:g} mm"
+            f"{fraction:g} × {what} {height:g} = {fraction * height:g} mm"
         )
-    # Along the jaws from the left jaw side: the part spans [-left, width + right].
+    # Along the jaws from the left jaw side: the held piece spans [-left, width + right].
     width = shop.fact(vise, "jaw_width_mm")
     left, right = overhangs(held, at)
     start, end = max(0.0, -left), min(width, width + right)
     if end <= start:
-        raise CheckError(f"{at}: the part does not reach between the jaws")
+        raise CheckError(f"{at}: the {grips} does not reach between the jaws")
     centre = width / 2
     if held["jaw_offset"] == "centred":
         off = abs((start + end) / 2 - centre)
@@ -220,13 +305,13 @@ def _check(shop_data: dict, held: dict, at: str) -> None:
                 f"{at}: gripped {start:g}–{end:g} mm along the jaws is centred "
                 f"{off:g} mm off the jaw centre, over vise_centre_fraction_max "
                 f"{fraction:g} × jaw width {width:g} / 2 = {fraction * centre:g} mm; "
-                "centre the part or declare it balanced"
+                f"centre the {grips} or declare it balanced"
             )
     # A twin part sits mirrored at the other jaw end; both fit only when this
-    # part lies wholly on one side of the jaw centre.
+    # held piece lies wholly on one side of the jaw centre.
     if held.get("balance") == "twin_part" and -left < centre < width + right:
         raise CheckError(
-            f"{at}: the part spans {-left:g}–{width + right:g} mm along the jaws, "
+            f"{at}: the {grips} spans {-left:g}–{width + right:g} mm along the jaws, "
             f"across the jaw centre {centre:g} mm, so no twin fits at the other end"
         )
     fixed, moving = held["fixed_jaw_face"], held["moving_jaw_face"]

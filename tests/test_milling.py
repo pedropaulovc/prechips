@@ -1087,3 +1087,78 @@ def test_supports_under_a_cantilever_carry_only_its_downward_push():
     setup["operations"][0]["milling_cuts"] = [side | {"max_deflection_mm": 1e-9}]
     beam = dict(SETUP["beam"], clamp_mm=[142.11935, 300.79315])
     assert bending(beam | {"supports": [jack]}) == bending(beam)
+
+
+def test_fixture_and_hex_corner_vise_holds_link_in_milling():
+    cut = SLOT | {"stations_mm": 152.4}
+    fixture = dict(
+        HOLD,
+        grips="fixture",
+        across_jaws_mm=38.1,
+        along_jaws_mm=50.8,
+        part_height_mm=38.1,
+        parallel_height_mm=12.7,
+        overhang_mm=[-53.94, "rest"],
+    )
+    # A plate hold refuses a fixture-in-vise hold.
+    with pytest.raises(CheckError, match="vise hold 1 grips a fixture, but a plate"):
+        _strap(PLATE, cut, vise_hold=fixture)
+    # A cantilever cannot take its clamp from jaws that grip a fixture; it must
+    # declare vise_left = "other" (e.g. rod cantilevered out of a V-block).
+    cantilever = copy.deepcopy(SETUP["beam"])
+    with pytest.raises(
+        CheckError,
+        match='vise hold 1 grips a fixture, not this part; declare vise_left = "other"',
+    ):
+        _strap(cantilever | {"vise_left": "start"}, cut, vise_hold=fixture)
+    _strap(cantilever | {"vise_left": "other"}, cut, vise_hold=fixture)
+    # A solid seat in a fixture-in-vise hold (e.g. rim between 1-2-3 blocks) passes.
+    solid = {
+        "axis": "x",
+        "hold": "solid",
+        "extent_mm": [0, 100],
+        "seat": "rim on the vise bed between setup blocks",
+        "seat_mm": [0, 100],
+    }
+    drill = {
+        "name": "radial hole",
+        "kind": "drill",
+        "phase": "rough",
+        "material": "steel_1018",
+        "cutter_dia_mm": 2.0,
+        "flutes": 2,
+        "feed_per_tooth_mm": 0.02,
+        "stations_mm": 50,
+    }
+    _strap(solid, drill, vise_hold=fixture)
+    # A hex bar seated corner-up on parallels still grips the part: a cantilever
+    # along the jaws links its clamp to the vise hold as usual.
+    hex_hold = dict(
+        HOLD,
+        seating="hex_corner",
+        across_jaws_mm=11.1125,
+        along_jaws_mm=99.06,
+        part_height_mm=12.8316,
+        parallel_height_mm=25.4,
+        parallel_thickness_mm=3.175,
+        overhang_mm=[12.7, "rest"],
+        jaw_offset="balanced",
+        balance="spacer",
+        fixed_jaw_face="as_bought",
+        moving_jaw_face="as_bought",
+    )
+    hex_beam = {
+        "axis": "x",
+        "hold": "cantilever",
+        "extent_mm": [0, 99.06],
+        "clamp_mm": [12.7, 99.06],
+        "section_mm": {"diameter": 11.1125},
+        "vise_left": "start",
+    }
+    _strap(hex_beam, drill | {"stations_mm": 12.446}, vise_hold=hex_hold)
+    with pytest.raises(CheckError, match=r"vise hold 1 grips 12\.7\.\.99\.06 mm"):
+        _strap(
+            hex_beam | {"clamp_mm": [20.0, 99.06]},
+            drill | {"stations_mm": 12.446},
+            vise_hold=hex_hold,
+        )
