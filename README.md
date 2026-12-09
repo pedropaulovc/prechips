@@ -104,8 +104,9 @@ uv run prechips traveler examples/demo-clamp-pair.toml \
 # (requires a shop that declares [sheet] inventory)
 uv run prechips availability PLAN.toml
 
-# Render a shop's [standing] instructions page as printable HTML
-uv run prechips standing SHOP --out out/standing.html
+# Render a shop's [standing] instructions page as printable HTML; the optional
+# identifier and revision print in its running header after the title
+uv run prechips standing SHOP --out out/standing.html [--identifier ID] [--revision REV]
 ```
 
 `--out` refuses to overwrite any active input file, including the plan, CAD manifests, shop or inventory files, custom profiles, diagrams, and turning config files.

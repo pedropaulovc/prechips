@@ -632,6 +632,30 @@ def test_the_standing_page_prints_once_and_each_sheet_points_to_it(tmp_path):
         assert f'@top-right {{ content: "{right}";' in html
         assert 'content: "SHEET " counter(page) " OF " counter(pages);' in html
     assert '@bottom-left { content: "Test part · traveler, prechips ' in sheet
+    # The caller's identifier and revision follow the title, as a traveler's
+    # part and revision; a blank one is refused before anything is written.
+    assert (
+        main(
+            [
+                "standing",
+                str(shop),
+                "--out",
+                str(out),
+                "--identifier",
+                "STD-1",
+                "--revision",
+                "v7",
+            ]
+        )
+        == 0
+    )
+    assert (
+        '@top-right { content: "Shop standing instructions · STD-1 · REV v7";'
+        in out.read_text(encoding="utf-8")
+    )
+    out.unlink()
+    assert main(["standing", str(shop), "--out", str(out), "--revision", " "]) == 2
+    assert not out.exists()
     # Without a [sheet] table the header still names the part and the page.
     plan, _, _ = prepare(tmp_path)
     bare = render_traveler(load_plan(plan))
