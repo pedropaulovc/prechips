@@ -2009,11 +2009,20 @@ p { margin: 0.03in 0; }
 """
 
 
-def render_standing(page: dict) -> str:
+def render_standing(
+    page: dict, *, identifier: str | None = None, revision: str | None = None
+) -> str:
     """The shop's standing page (``load_standing``): its title and intro, its
     note blocks in order, and the full picture key when ``legend`` is set. One
-    document for every sheet, with the travelers' stylesheet."""
-    running = _running(page.get("project", ""), page["title"], f"prechips {_version()}")
+    document for every sheet, with the travelers' stylesheet. The running
+    header names the page by its title, then the ``identifier`` and ``REV
+    revision`` the caller gives (a consumer's release values; shop text is
+    never bound), as a traveler's names its part and revision."""
+    name = " · ".join(
+        [page["title"], *([identifier] if identifier else []),
+         *([f"REV {revision}"] if revision else [])]
+    )
+    running = _running(page.get("project", ""), name, f"prechips {_version()}")
     lines = [
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',

@@ -84,9 +84,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     standing.add_argument("shop", type=Path, metavar="SHOP")
     standing.add_argument("--out", type=Path, required=True, metavar="page.html")
+    standing.add_argument(
+        "--identifier", metavar="ID",
+        help="the page's identifier, printed in its running header",
+    )
+    standing.add_argument(
+        "--revision", metavar="REV",
+        help="the page's revision, printed in its running header as REV <REV>",
+    )
     args = parser.parse_args(argv)
     if args.command == "standing":
-        return _standing(args.shop, args.out)
+        return _standing(args.shop, args.out, args.identifier, args.revision)
     if args.command == "availability":
         return _availability(args.plan)
     try:
@@ -203,15 +211,20 @@ def _availability(path: Path) -> int:
     return 0
 
 
-def _standing(shop: Path, out: Path) -> int:
+def _standing(
+    shop: Path, out: Path, identifier: str | None = None, revision: str | None = None
+) -> int:
     try:
+        for flag, value in (("--identifier", identifier), ("--revision", revision)):
+            if value is not None and not value.strip():
+                raise PlanError(f"{flag}: expected text")
         page, files = load_standing(shop)
         # The same guards as `prechips traveler`: never overwrite a shop file,
         # and no new .toml that would join the shop directory.
         if out.exists() and any(path.exists() and out.samefile(path) for path in files):
             raise PlanError("output must not overwrite a shop file")
         _refuse_shop_toml(out, shop)
-        html = render_standing(page)
+        html = render_standing(page, identifier=identifier, revision=revision)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(html, encoding="utf-8")
     except (OSError, UnicodeError, tomllib.TOMLDecodeError, PlanError) as error:
