@@ -294,6 +294,17 @@ def load_config(path: Path | None) -> dict:
         raise TurningError("boring.min_bore_ratio: must be > 1")
     if config["threading"]["flank_half_angle_deg"] >= 90.0:
         raise TurningError("threading.flank_half_angle_deg: must be < 90")
+    if (
+        2
+        * config["threading"]["depth_factor"]
+        * math.tan(math.radians(config["threading"]["flank_half_angle_deg"]))
+        > 1.0 + _EDGE
+    ):
+        raise TurningError(
+            "threading: 2 * depth_factor * tan(flank_half_angle_deg) must be "
+            "<= 1 (groove crest width cannot exceed pitch; flank_half_angle_deg "
+            "is the half-angle, e.g. 30 for a 60-degree thread)"
+        )
     for key in ("rough_pass_depth_fraction", "finish_pass_depth_fraction"):
         if config["threading"][key] > 1.0:
             raise TurningError(f"threading.{key}: must be <= 1")
@@ -560,20 +571,7 @@ def _check_cut(
     }
     if step is None:
         numeric.add("minimum_diameter_mm")
-    _keys(
-        cut,
-        {
-            "name",
-            "phase",
-            "start_z_mm",
-            "end_z_mm",
-            *numeric,
-            "max_deflection_mm",
-            "kept_start_z_mm",
-            "kept_end_z_mm",
-        },
-        "turning cut",
-    )
+    _cut_keys("longitudinal_turning", cut)
     phase, limit = _phase_and_limit(cut, config["limits"])
     start_z = _number(cut.get("start_z_mm"), "start_z_mm")
     end_z = _number(cut.get("end_z_mm"), "end_z_mm")
@@ -743,6 +741,30 @@ def _cut_keys(kind: str, cut: dict) -> None:
     )
 
 
+def _validate_support(support: object, where: str) -> dict:
+    """Validate a ``turning_support`` table's structure and numeric fields."""
+    table = _table(support, where)
+    kind = table.get("kind")
+    if kind not in {"chuck_only", "tailstock", "follower"}:
+        raise TurningError(f"{where}.kind: expected chuck_only, tailstock or follower")
+    keys = {"kind", "chuck_z_mm"}
+    if kind in {"tailstock", "follower"}:
+        keys.add("centre_z_mm")
+    if kind == "follower":
+        keys.update({"engage_z_mm", "offset_mm", "pad_width_mm"})
+    _keys(table, keys, where)
+    chuck = _number(table.get("chuck_z_mm"), f"{where}.chuck_z_mm")
+    if kind in {"tailstock", "follower"}:
+        centre = _number(table.get("centre_z_mm"), f"{where}.centre_z_mm")
+        if abs(centre - chuck) == 0:
+            raise TurningError(f"{where}: centre_z_mm must differ from chuck_z_mm")
+    if kind == "follower":
+        _number(table.get("engage_z_mm"), f"{where}.engage_z_mm")
+        _positive(table.get("offset_mm"), f"{where}.offset_mm")
+        _positive(table.get("pad_width_mm"), f"{where}.pad_width_mm")
+    return table
+
+
 def _chuck_only_z(support: dict, cut_kind: str) -> float:
     """Validate a ``chuck_only`` support table and return ``chuck_z_mm``."""
     kind = support.get("kind")
@@ -760,21 +782,27 @@ def _chuck_only_z(support: dict, cut_kind: str) -> float:
 
 
 def _point_bending_factor(
-    support: dict, cut_z: float, *, allow_tailstock: bool, cut_kind: str
+    support: dict,
+    cut_z: float,
+    *,
+    allowed_supports: tuple[str, ...],
+    cut_kind: str,
 ) -> tuple[float, float, str]:
     """Return ``(delta*EI/F, overhang_from_chuck_mm, support_state)`` at ``cut_z``."""
-    if not allow_tailstock or support.get("kind") == "chuck_only":
+    kind = support.get("kind")
+    if kind not in {"chuck_only", "tailstock", "follower"}:
+        raise TurningError(
+            "turning_support.kind: expected chuck_only, tailstock or follower"
+        )
+    if allowed_supports == ("chuck_only",) or kind == "chuck_only":
         chuck = _chuck_only_z(support, cut_kind)
         overhang = abs(cut_z - chuck)
         if overhang == 0:
             raise TurningError("cut_z_mm must differ from chuck_z_mm")
         return overhang**3 / 3, overhang, "chuck only"
-    kind = support.get("kind")
-    if kind == "follower":
-        raise TurningError(f"{cut_kind} supports chuck_only or tailstock, not follower")
-    if kind != "tailstock":
+    if kind not in allowed_supports:
         raise TurningError(
-            "turning_support.kind: expected chuck_only, tailstock or follower"
+            f"{cut_kind} supports {' or '.join(allowed_supports)}, not {kind}"
         )
     _keys(support, {"kind", "chuck_z_mm", "centre_z_mm"}, "turning_support")
     chuck = _number(support.get("chuck_z_mm"), "turning_support.chuck_z_mm")
@@ -838,7 +866,10 @@ def _check_parting_or_grooving(
     elif "blade_material" in cut:
         raise TurningError("blade_material requires blade_height_mm")
     factor, overhang, support_state = _point_bending_factor(
-        support, cut_z, allow_tailstock=not parting, cut_kind=kind
+        support,
+        cut_z,
+        allowed_supports=("chuck_only",) if parting else ("chuck_only", "tailstock"),
+        cut_kind=kind,
     )
     if parting:
         work_dia = (
@@ -936,17 +967,7 @@ def _check_parting_or_grooving(
             )
         blade_deflection = tangential * blade_stickout**3 / (3 * blade_rigidity)
     total = work_deflection + blade_deflection
-    if not all(
-        math.isfinite(v)
-        for v in (
-            tangential,
-            radial,
-            transverse,
-            work_deflection,
-            blade_deflection,
-            total,
-        )
-    ):
+    if not all(math.isfinite(v) for v in (work_deflection, blade_deflection, total)):
         raise TurningError("numerical range exceeded in bending estimate")
     if total <= limit:
         return
@@ -1118,7 +1139,10 @@ def _check_facing(cut: dict, support: dict, material: dict, config: dict) -> Non
     axial_doc = _positive(cut.get("max_axial_doc_mm"), "max_axial_doc_mm")
     feed_mm = _positive(cut.get("feed_mm_rev"), "feed_mm_rev")
     factor, overhang, support_state = _point_bending_factor(
-        support, cut_z, allow_tailstock=True, cut_kind="facing"
+        support,
+        cut_z,
+        allowed_supports=("chuck_only", "tailstock"),
+        cut_kind="facing",
     )
     if support["kind"] == "tailstock" and end_dia == 0.0:
         raise TurningError(
@@ -1260,14 +1284,14 @@ def _check_threading(cut: dict, support: dict, material: dict, config: dict) -> 
         if has_ks
         else f"over Z {start_z:.6g}..{end_z:.6g} mm"
     )
+    dia_label = "model diameter" if diameter < root_dia else "model root diameter"
     raise TurningError(
         f"estimated radial threading bending {deflection:.6g} mm "
         f"(about {2 * deflection:.6g} mm on pitch diameter) exceeds limit "
         f"{limit:.6g} mm at Z {worst_z:.6g} mm ({support_state}) {span_note}; "
         f"radial force {radial:.6g} N, tangential {tangential:.6g} N{bound_note}, "
-        f"pass depth {pass_depth:.6g} mm, pitch {pitch:.6g} mm, model root "
-        f"diameter {diameter:.6g} mm; static estimate, not measured "
-        "pitch-diameter error"
+        f"pass depth {pass_depth:.6g} mm, pitch {pitch:.6g} mm, {dia_label} "
+        f"{diameter:.6g} mm; static estimate, not measured pitch-diameter error"
     )
 
 
@@ -1287,6 +1311,7 @@ def check_turning_deflection(plan: LoadedPlan, config: dict) -> None:
                 raise TurningError(
                     f"{where}: machine_kind other contradicts turning_support"
                 )
+            setup_support_used = False
             for operation in setup["operations"]:
                 operation_number += 10
                 op_where = f"{where}, Op {operation_number}"
@@ -1323,18 +1348,25 @@ def check_turning_deflection(plan: LoadedPlan, config: dict) -> None:
                     raise TurningError(
                         f"{op_where}: missing nonempty turning_cuts coverage"
                     )
-                raw_support = (
-                    operation["turning_support"]
-                    if "turning_support" in operation
-                    else setup.get("turning_support")
-                )
+                has_op_support = "turning_support" in operation
                 if kind == "boring":
-                    support = (
-                        _table(raw_support, f"{op_where}.turning_support")
-                        if raw_support is not None
-                        else None
-                    )
+                    if has_op_support:
+                        support = _table(
+                            operation["turning_support"], f"{op_where}.turning_support"
+                        )
+                    elif "turning_support" in setup:
+                        support = _table(
+                            setup["turning_support"], f"{op_where}.turning_support"
+                        )
+                        setup_support_used = True
+                    else:
+                        support = None
                 else:
+                    if has_op_support:
+                        raw_support = operation["turning_support"]
+                    else:
+                        raw_support = setup.get("turning_support")
+                        setup_support_used = True
                     support = _table(raw_support, f"{op_where}.turning_support")
                 name = materials.resolve(
                     "turning_material", plan.data, setup, operation
@@ -1384,5 +1416,11 @@ def check_turning_deflection(plan: LoadedPlan, config: dict) -> None:
                         raise TurningError(
                             f"{op_where}, cut {cut_name!r}: {error}"
                         ) from error
+            if (
+                machine == "lathe"
+                and "turning_support" in setup
+                and not setup_support_used
+            ):
+                _validate_support(setup["turning_support"], f"{where}.turning_support")
     except TurningError as error:
         raise TurningError(f"turning_deflection: {error}. {_DISABLE}") from error

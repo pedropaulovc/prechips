@@ -135,9 +135,10 @@ drill_kd = 14000.0
 
 [parting]
 # Parting (cut_kind = "parting") and grooving (cut_kind = "grooving") screens.
-# Full-width radial plunging: tangential cutting force Ft bends the work down
-# onto the blade while plunge thrust Fr = Ft * radial_ratio pushes radially away;
-# resultant transverse workpiece load is Ft * sqrt(1 + radial_ratio^2).
+# Full-width radial plunging: tangential cutting force Ft pushes the blade
+# downward and the work upward away from the blade while plunge thrust
+# Fr = Ft * radial_ratio pushes radially away; resultant transverse workpiece
+# load is Ft * sqrt(1 + radial_ratio^2).
 # AUTHORED plunge thrust ratio, not a universal measurement (orthogonal plunge
 # thrust is typically 0.4-0.6 of Ft).
 radial_ratio = 0.5

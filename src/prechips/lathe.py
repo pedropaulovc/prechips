@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from prechips import shop
 from prechips.checks import CheckError, positive_mm
-from prechips.turning import step_sequence
+from prechips.turning import CUT_KINDS, step_sequence
 
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
@@ -34,6 +34,10 @@ _GRIPS = ("part", "split_bush", "mandrel")
 # How far the rear of the held work extends behind the jaws: not past them,
 # into the chuck's through-bore, or on through the lathe's spindle bore.
 _REARS = ("none", "chuck", "spindle")
+# Non-longitudinal active cut kinds that load the workpiece under a step-turned hold.
+_ACTIVE_CUT_KINDS = CUT_KINDS - {"longitudinal_turning", "other"}
+# Cut kinds incompatible with an engaged tailstock centre.
+_TAILSTOCK_BLOCKED_CUT_KINDS = frozenset({"boring", "parting"})
 # turning_support.kind -> the lathe_hold.support it implies.
 _TURNING_SUPPORT = {
     "chuck_only": "none",
@@ -525,7 +529,7 @@ def _operation_loads(setup: dict, held: dict | None, at: str, first: int) -> Non
     setup_has_support = "turning_support" in setup
     if load is not None and setup_has_support:
         _step_support_chuck_z(setup, None, at)
-    saw_longitudinal = False
+    saw_support = setup_has_support
     for offset, operation in enumerate(setup.get("operations", [])):
         op_at = f"{at}, Op {first + 10 * (offset + 1)}"
         declared = "load_diameter_mm" in operation
@@ -537,7 +541,6 @@ def _operation_loads(setup: dict, held: dict | None, at: str, first: int) -> Non
                 )
             continue
         if operation.get("cut_kind") == "longitudinal_turning":
-            saw_longitudinal = True
             if declared:
                 raise CheckError(
                     f"{op_at}: a turning operation states its load section in "
@@ -545,11 +548,14 @@ def _operation_loads(setup: dict, held: dict | None, at: str, first: int) -> Non
                 )
             sup_where = op_at if "turning_support" in operation else at
             chuck_z = _step_support_chuck_z(setup, operation, sup_where)
+            saw_support = True
             _turning_load(operation, load, chuck_z, op_at)
             continue
         if "turning_support" in operation:
             _step_support_chuck_z(setup, operation, op_at)
-        if "tool" not in operation:
+            saw_support = True
+        active_cut = operation.get("cut_kind") in _ACTIVE_CUT_KINDS
+        if "tool" not in operation and not active_cut:
             if declared:
                 raise CheckError(f"{op_at}: load_diameter_mm without a tool")
             continue
@@ -567,7 +573,7 @@ def _operation_loads(setup: dict, held: dict | None, at: str, first: int) -> Non
                 f"Ø{load:g} mm load section: the step-turned length would be cut "
                 "again"
             )
-    if load is not None and not setup_has_support and not saw_longitudinal:
+    if load is not None and not saw_support:
         raise CheckError(
             f"{at}: a step-turned hold (lathe_hold.load_diameter_mm) needs "
             "turning_support chuck_only"
@@ -693,8 +699,9 @@ def check(plan: LoadedPlan) -> None:
                 f"{at}: lathe_hold.support {held['support']} contradicts "
                 f"turning_support.kind {turning['kind']}"
             )
+        operations = setup.get("operations", [])
         op_supports: list[str] = []
-        for offset, operation in enumerate(setup.get("operations", [])):
+        for offset, operation in enumerate(operations):
             op_at = f"{at}, Op {first + 10 * (offset + 1)}"
             op_turning = operation.get("turning_support")
             op_implied = (
@@ -709,21 +716,29 @@ def check(plan: LoadedPlan) -> None:
                         f"{op_at}: lathe_hold.support {held['support']} contradicts "
                         f"operation turning_support.kind {op_turning['kind']}"
                     )
+            cut_kind = operation.get("cut_kind")
             if (
                 held["support"] == "tailstock"
-                and operation.get("cut_kind") == "boring"
+                and cut_kind in _TAILSTOCK_BLOCKED_CUT_KINDS
                 and op_implied != "none"
             ):
                 raise CheckError(
-                    f"{op_at}: boring contradicts lathe_hold.support tailstock; "
+                    f"{op_at}: {cut_kind} contradicts lathe_hold.support tailstock; "
                     "withdraw the tailstock and declare operation turning_support "
                     "chuck_only"
                 )
-        if (
-            held["support"] != "none"
-            and implied is None
-            and op_supports
+        all_ops_chuck_only = (
+            bool(operations)
+            and len(op_supports) == len(operations)
             and all(kind == "none" for kind in op_supports)
+        )
+        only_chuck_only_without_setup = (
+            implied is None
+            and bool(op_supports)
+            and all(kind == "none" for kind in op_supports)
+        )
+        if held["support"] != "none" and (
+            all_ops_chuck_only or only_chuck_only_without_setup
         ):
             raise CheckError(
                 f"{at}: lathe_hold.support {held['support']} contradicts "

@@ -1365,6 +1365,48 @@ def test_threading_pass_depth_kept_range_and_bending_refusals():
             ),
             cfg,
         )
+    # Threading refusal distinguishes root diameter vs thinner minimum_diameter_mm.
+    with pytest.raises(TurningError, match=r"model diameter 4 mm"):
+        check_turning_deflection(
+            _mode_plan(
+                "threading",
+                _threading_cut(minimum_diameter_mm=4.0, max_deflection_mm=1e-9),
+            ),
+            cfg,
+        )
+    with pytest.raises(TurningError, match=r"model root diameter 8\.15971 mm"):
+        check_turning_deflection(
+            _mode_plan("threading", _threading_cut(max_deflection_mm=1e-9)), cfg
+        )
+
+
+def test_setup_turning_support_is_validated_even_when_ops_override_or_other():
+    cfg = load_config(None)
+    # Incomplete setup turning_support (missing chuck_z_mm/centre_z_mm) refuses
+    # even when the active op overrides it with a valid chuck_only table.
+    plan = _mode_plan(
+        "parting",
+        _parting_cut(),
+        support={"kind": "tailstock"},
+        op_support={"kind": "chuck_only", "chuck_z_mm": 0.0},
+    )
+    with pytest.raises(TurningError, match=r"turning_support\.chuck_z_mm"):
+        check_turning_deflection(plan, cfg)
+    # Also refuses when all operations in the lathe setup are cut_kind = "other".
+    other_plan = _plan(support={"kind": "tailstock", "chuck_z_mm": 0.0})
+    other_plan.data["setups"][0]["operations"] = [{"cut_kind": "other"}]
+    with pytest.raises(TurningError, match=r"turning_support\.centre_z_mm"):
+        check_turning_deflection(other_plan, cfg)
+    # Programmatic turning_support: None on a boring op refuses as non-table
+    # instead of silently dropping setup support.
+    boring_none = _mode_plan(
+        "boring",
+        _boring_cut(),
+        support={"kind": "tailstock", "chuck_z_mm": 0.0, "centre_z_mm": 80.0},
+    )
+    boring_none.data["setups"][0]["operations"][0]["turning_support"] = None
+    with pytest.raises(TurningError, match=r"Op 10\.turning_support: expected a table"):
+        check_turning_deflection(boring_none, cfg)
 
 
 @pytest.mark.parametrize(
@@ -1423,6 +1465,10 @@ def test_cut_kind_other_rejects_operation_turning_support():
         ("[boring]\nholder_clearance_mm=-1\n", "must be >= 0"),
         ("[threading]\nrough_pass_depth_fraction=1.2\n", "must be <= 1"),
         ("[threading]\nflank_half_angle_deg=90.0\n", "must be < 90"),
+        (
+            "[threading]\nflank_half_angle_deg=60.0\n",
+            "groove crest width cannot exceed pitch",
+        ),
         ("[threading]\nflank_half_angle_deg=0.0\n", "expected a positive number"),
         (
             "[threading]\nrough_pass_depth_fraction=0.2\nfinish_pass_depth_fraction=0.3\n",
