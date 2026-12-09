@@ -2018,10 +2018,17 @@ def render_standing(
     header names the page by its title, then the ``identifier`` and ``REV
     revision`` the caller gives (a consumer's release values; shop text is
     never bound), as a traveler's names its part and revision."""
-    name = " · ".join(
-        [page["title"], *([identifier] if identifier else []),
-         *([f"REV {revision}"] if revision else [])]
-    )
+    parts = [page["title"]]
+    for label, value, text in (
+        ("identifier", identifier, identifier),
+        ("revision", revision, f"REV {revision}"),
+    ):
+        if value is None:
+            continue
+        if not value.strip():
+            raise PlanError(f"standing {label}: expected text")
+        parts.append(text)
+    name = " · ".join(parts)
     running = _running(page.get("project", ""), name, f"prechips {_version()}")
     lines = [
         "<!doctype html>",

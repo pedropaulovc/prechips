@@ -85,11 +85,13 @@ def main(argv: list[str] | None = None) -> int:
     standing.add_argument("shop", type=Path, metavar="SHOP")
     standing.add_argument("--out", type=Path, required=True, metavar="page.html")
     standing.add_argument(
-        "--identifier", metavar="ID",
+        "--identifier",
+        metavar="ID",
         help="the page's identifier, printed in its running header",
     )
     standing.add_argument(
-        "--revision", metavar="REV",
+        "--revision",
+        metavar="REV",
         help="the page's revision, printed in its running header as REV <REV>",
     )
     args = parser.parse_args(argv)
@@ -215,9 +217,6 @@ def _standing(
     shop: Path, out: Path, identifier: str | None = None, revision: str | None = None
 ) -> int:
     try:
-        for flag, value in (("--identifier", identifier), ("--revision", revision)):
-            if value is not None and not value.strip():
-                raise PlanError(f"{flag}: expected text")
         page, files = load_standing(shop)
         # The same guards as `prechips traveler`: never overwrite a shop file,
         # and no new .toml that would join the shop directory.
