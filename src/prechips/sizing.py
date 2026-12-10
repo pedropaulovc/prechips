@@ -3,10 +3,18 @@
 Every operation with a tool declares ``sizing``: ``"other"`` or a table. The
 check compares the selected tool only; it never searches for a nearer tool.
 A band may also declare the cut's ``depth_mm``: the tool's ``flute_length_mm``
-must reach it, so the shank never enters the hole it cuts.
+must reach it so a full-size shank never enters the hole it cuts, unless the
+tool declares a reduced-shank ``reach_mm`` (requiring ``shank_diameter_mm <
+diameter_mm`` and ``reach_mm >= flute_length_mm`` when flutes are declared).
 """
 
-from prechips.checks import CheckError, flute_reach, positive_mm
+from prechips.checks import (
+    CheckError,
+    flute_reach,
+    positive_mm,
+    reduced_shank_reach,
+    tool_reach,
+)
 from prechips.traveler import LoadedPlan
 
 # Archived op_chain criterion: tap-drill lengths agree within absolute 1e-6 mm.
@@ -31,6 +39,7 @@ def check(plan: LoadedPlan) -> None:
         for field in ("diameter_mm", "tap_drill_mm", "flute_length_mm"):
             if field in tool:
                 positive_mm(tool[field], f"tool {tool['id']!r} {field}")
+        reduced_shank_reach(tool, f"tool {tool['id']!r}")
     number = 0
     for setup_index, setup in enumerate(plan.data["setups"], 1):
         where = f"setup {setup_index} ({setup['title']})"
@@ -75,6 +84,9 @@ def _check_sizing(sizing: dict, tool: dict, tools: dict, where: str) -> None:
         if "depth_mm" not in sizing:
             return
         depth = positive_mm(sizing["depth_mm"], f"{where}.depth_mm")
+        if "reach_mm" in tool:
+            tool_reach(depth, float(tool["reach_mm"]), tool["id"], where)
+            return
         flutes = _tool_size(tool, "flute_length_mm", where)
         flute_reach(depth, flutes, tool["id"], where)
         return

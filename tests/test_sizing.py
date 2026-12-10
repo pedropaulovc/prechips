@@ -164,3 +164,255 @@ def test_band_depth_checks_tool_flute_length():
         CheckError, match="tool 'drill' flute_length_mm is not declared"
     ):
         check(with_flutes(10.0, None))
+
+
+def test_band_depth_reduced_shank_reach():
+    reamer_band = {"kind": "band", "band_mm": [11.1252, 11.1506]}
+
+    def reamer_plan(sizing, **tool_fields):
+        loaded = _plan(sizing, drill=11.1379)
+        loaded.data["tools"][0].update(tool_fields)
+        return loaded
+
+    reduced = {
+        "flute_length_mm": 44.45,
+        "shank_diameter_mm": 9.4742,
+        "reach_mm": 152.4,
+    }
+    # Reduced-shank chucking reamer reaches deeper than its flutes up to reach_mm.
+    check(reamer_plan(reamer_band | {"depth_mm": 72.0344}, **reduced))
+    check(reamer_plan(reamer_band | {"depth_mm": 152.4}, **reduced))
+    # Exact ULP slack on depth_mm <= reach_mm and reach_mm >= flute_length_mm.
+    check(
+        reamer_plan(
+            {
+                "kind": "band",
+                "band_mm": [9.5, 9.6],
+                "depth_mm": 0.1 * 25.4 + 0.2 * 25.4,
+            },
+            diameter_mm=9.525,
+            flute_length_mm=0.1 * 25.4 + 0.2 * 25.4,
+            shank_diameter_mm=7.9375,
+            reach_mm=7.62,
+        )
+    )
+    # Reduced-shank tool without flute_length_mm still checks depth_mm against reach_mm.
+    no_flutes = {"shank_diameter_mm": 9.4742, "reach_mm": 152.4}
+    check(reamer_plan(reamer_band | {"depth_mm": 72.0344}, **no_flutes))
+    with pytest.raises(
+        CheckError,
+        match="tool 'drill' reach 152.4 mm is shorter than the 160 mm cut",
+    ):
+        check(reamer_plan(reamer_band | {"depth_mm": 160.0}, **no_flutes))
+
+    # Exceeding reach_mm refuses with a clear reach-vs-cut message.
+    with pytest.raises(
+        CheckError,
+        match=(
+            r"setup 1 \(Holes\), Op 20, sizing: "
+            r"tool 'drill' reach 152.4 mm is shorter than the 160 mm cut"
+        ),
+    ):
+        check(reamer_plan(reamer_band | {"depth_mm": 160.0}, **reduced))
+
+    # shank_diameter_mm alone (without reach_mm) still enforces flute_length_mm,
+    # and may be >= diameter_mm (e.g. small cutter on a larger shank).
+    check(
+        reamer_plan(
+            reamer_band | {"depth_mm": 40.0},
+            flute_length_mm=44.45,
+            shank_diameter_mm=12.7,
+        )
+    )
+    with pytest.raises(
+        CheckError,
+        match="tool 'drill' flutes 44.45 mm are shorter than the 72.0344 mm cut",
+    ):
+        check(
+            reamer_plan(
+                reamer_band | {"depth_mm": 72.0344},
+                flute_length_mm=44.45,
+                shank_diameter_mm=9.4742,
+            )
+        )
+    with pytest.raises(
+        CheckError, match="tool 'drill' flute_length_mm is not declared"
+    ):
+        check(
+            reamer_plan(
+                reamer_band | {"depth_mm": 40.0},
+                shank_diameter_mm=9.4742,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("tool_override", "message"),
+    [
+        (
+            {"reach_mm": 152.4},
+            r"tool 'drill'\.reach_mm: requires shank_diameter_mm smaller than diameter_mm",
+        ),
+        (
+            {"diameter_mm": None, "shank_diameter_mm": 9.4742, "reach_mm": 152.4},
+            r"tool 'drill'\.reach_mm: requires diameter_mm to verify shank_diameter_mm",
+        ),
+        (
+            {"diameter_mm": 11.1379, "shank_diameter_mm": 11.1379, "reach_mm": 152.4},
+            (
+                r"tool 'drill'\.reach_mm: shank_diameter_mm 11\.1379 mm must be smaller "
+                r"than diameter_mm 11\.1379 mm"
+            ),
+        ),
+        (
+            {"diameter_mm": 11.1379, "shank_diameter_mm": 12.7, "reach_mm": 152.4},
+            (
+                r"tool 'drill'\.reach_mm: shank_diameter_mm 12\.7 mm must be smaller "
+                r"than diameter_mm 11\.1379 mm"
+            ),
+        ),
+        (
+            {
+                "diameter_mm": 0.1 * 25.4 + 0.2 * 25.4,
+                "shank_diameter_mm": 7.62,
+                "reach_mm": 50.0,
+            },
+            (
+                r"tool 'drill'\.reach_mm: shank_diameter_mm 7\.62 mm must be smaller "
+                r"than diameter_mm 7\.62 mm"
+            ),
+        ),
+        (
+            {
+                "diameter_mm": 11.1379,
+                "flute_length_mm": 44.45,
+                "shank_diameter_mm": 9.4742,
+                "reach_mm": 40.0,
+            },
+            r"tool 'drill'\.reach_mm: 40 mm is shorter than flute_length_mm 44\.45 mm",
+        ),
+    ],
+)
+def test_reduced_shank_invariants_refuse_even_without_depth_mm(tool_override, message):
+    loaded = _plan("other", drill=11.1379)
+    tool = loaded.data["tools"][0]
+    for key, value in tool_override.items():
+        if value is None:
+            tool.pop(key, None)
+        else:
+            tool[key] = value
+    with pytest.raises(CheckError, match=message):
+        check(loaded)
+
+
+@pytest.mark.parametrize("field", ["shank_diameter_mm", "reach_mm"])
+@pytest.mark.parametrize(
+    "bad", [0, -5.0, float("nan"), float("inf"), True, False, "10", 10**400]
+)
+def test_invalid_shank_or_reach_refuses_in_sizing(field, bad):
+    loaded = _plan("other", drill=11.1379)
+    loaded.data["tools"][0].update(shank_diameter_mm=9.4742, reach_mm=152.4)
+    loaded.data["tools"][0][field] = bad
+    with pytest.raises(
+        CheckError, match=rf"tool 'drill'\.{field}: expected a positive number in mm"
+    ):
+        check(loaded)
+
+
+def test_cli_reduced_shank_reach_from_shop_and_plan_override(tmp_path, capsys):
+    (tmp_path / "shop.toml").write_text(
+        "[tools.reamer-4385]\n"
+        'description = "7/16-over HSS straight-shank chucking reamer"\n'
+        "diameter_mm = 11.1379\n"
+        "flute_length_mm = 44.45\n"
+        "shank_diameter_mm = 9.4742\n"
+        "reach_mm = 152.4\n",
+        encoding="utf-8",
+    )
+    profile = tmp_path / "profile.toml"
+    profile.write_text(
+        'name = "sizing"\nfeatures = []\nenforce = ["tool_sizing"]\n', encoding="utf-8"
+    )
+    template = (
+        'title = "Ream bore"\npart = "DEMO"\nrevision = "v1"\n'
+        'material = "1018"\nstock = "Bar"\nshop = "shop.toml"\n'
+        "{params}"
+        "[[tools]]\n{tool_body}\n"
+        '[[setups]]\ntitle = "Ream"\nmachine = "Lathe"\n'
+        '[[setups.operations]]\ntool = "reamer"\n'
+        'instruction = "Ream bore (shank {{{{shop.tools.reamer-4385.shank_diameter_mm:in.4f}}}} in, '
+        'reach {{{{shop.tools.reamer-4385.reach_mm:in.2f}}}} in)."\n'
+        'sizing = {{ kind = "band", band_mm = [11.1252, 11.1506], depth_mm = {depth} }}\n'
+    )
+    plan = tmp_path / "plan.toml"
+    out = tmp_path / "out.html"
+    command = ["traveler", str(plan), "--profile", str(profile), "--out", str(out)]
+
+    # Shop-inherited shank_diameter_mm & reach_mm pass a bore deeper than flutes.
+    plan.write_text(
+        template.format(
+            params="",
+            tool_body='id = "reamer"\nref = "reamer-4385"\n',
+            depth=72.0344,
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 0
+    html = out.read_text(encoding="utf-8")
+    assert "shank 0.3730 in, reach 6.00 in" in html
+
+    # Shop-inherited reach_mm refuses a bore deeper than reach_mm.
+    out.unlink()
+    plan.write_text(
+        template.format(
+            params="",
+            tool_body='id = "reamer"\nref = "reamer-4385"\n',
+            depth=160.0,
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 2
+    assert (
+        "tool 'reamer' reach 152.4 mm is shorter than the 160 mm cut"
+        in capsys.readouterr().err
+    )
+    assert not out.exists()
+
+    # Plan-level reach_mm override via whole-field {{process.*}} binding wins over shop.
+    plan.write_text(
+        template.format(
+            params="[parameters]\nreamer_choked_reach_mm = 70.0\n",
+            tool_body=(
+                'id = "reamer"\nref = "reamer-4385"\n'
+                'reach_mm = "{{process.reamer_choked_reach_mm}}"\n'
+            ),
+            depth=72.0344,
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 2
+    assert (
+        "tool 'reamer' reach 70 mm is shorter than the 72.0344 mm cut"
+        in capsys.readouterr().err
+    )
+    assert not out.exists()
+
+    # Plan-level override with enough reach (and bound shank_diameter_mm) passes cleanly.
+    plan.write_text(
+        template.format(
+            params=(
+                "[parameters]\n"
+                "reamer_shank_mm = 9.4742\n"
+                "reamer_choked_reach_mm = 80.0\n"
+            ),
+            tool_body=(
+                'id = "reamer"\nref = "reamer-4385"\n'
+                'shank_diameter_mm = "{{process.reamer_shank_mm}}"\n'
+                'reach_mm = "{{process.reamer_choked_reach_mm}}"\n'
+            ),
+            depth=72.0344,
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 0
+    assert out.exists()

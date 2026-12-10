@@ -274,3 +274,58 @@ def test_cli_flute_length_from_shop_and_local_tool(tmp_path, capsys):
         main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)]) == 0
     )
     assert out.exists()
+
+
+def test_reduced_shank_drill_still_checks_flute_length_not_reach(tmp_path, capsys):
+    # Silver & Deming drill: 3/4 in cutting dia on a 1/2 in reduced shank,
+    # 3 in flutes, 5 in below chuck; a 90 mm hole still fails drill_pecking.
+    loaded = _plan(
+        hole_depth_mm=90.0,
+        peck=_peck(step=15.0, retract="chip_break"),
+    )
+    loaded.data["tools"][0].update(
+        diameter_mm=19.05,
+        flute_length_mm=76.2,
+        shank_diameter_mm=12.7,
+        reach_mm=127.0,
+    )
+    with pytest.raises(
+        CheckError,
+        match="tool 'drill' flutes 76.2 mm are shorter than the 90 mm hole",
+    ):
+        check(loaded, CONFIG)
+
+    # Same refusal end-to-end through the CLI with shop-authored shank & reach.
+    (tmp_path / "shop.toml").write_text(
+        "[tools.sd-drill-3q]\n"
+        'description = "3/4 in Silver & Deming reduced-shank drill"\n'
+        "diameter_mm = 19.05\n"
+        "flute_length_mm = 76.2\n"
+        "shank_diameter_mm = 12.7\n"
+        "reach_mm = 127.0\n",
+        encoding="utf-8",
+    )
+    profile = tmp_path / "profile.toml"
+    profile.write_text(
+        'name = "pecking"\nfeatures = []\nenforce = ["tool_sizing", "drill_pecking"]\n',
+        encoding="utf-8",
+    )
+    plan = tmp_path / "plan.toml"
+    out = tmp_path / "out.html"
+    plan.write_text(
+        'title = "Deep drill"\npart = "DEMO"\nrevision = "v1"\n'
+        'material = "1018"\nstock = "Bar"\nshop = "shop.toml"\n'
+        '[[tools]]\nid = "drill"\nref = "sd-drill-3q"\n'
+        '[[setups]]\ntitle = "Holes"\nmachine = "Mill"\n'
+        '[[setups.operations]]\ntool = "drill"\ndrilling = "twist_drill"\n'
+        'sizing = "other"\ninstruction = "Drill."\nhole_depth_mm = 90.0\n'
+        'peck = { step_mm = 15.0, retract = "chip_break" }\n',
+        encoding="utf-8",
+    )
+    assert (
+        main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)]) == 2
+    )
+    error = capsys.readouterr().err
+    assert "drill_pecking: setup 1 (Holes), Op 10: tool 'drill' flutes 76.2 mm" in error
+    assert "shorter than the 90 mm hole" in error
+    assert not out.exists()

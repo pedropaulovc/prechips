@@ -15,7 +15,9 @@ the jaws as a cantilever of its own, in series with the part on it, and the
 supports a setup stands under an overhang (jacks, jack screws, stands) push
 up at their stations. When a cut's tool declares ``flute_length_mm``, every
 milling cut's ``axial_doc_mm`` must fit within it, and any cut may also
-declare its total cut ``depth_mm`` to check reach against ``flute_length_mm``.
+declare its total cut ``depth_mm`` to check reach against ``flute_length_mm``
+(or a reduced-shank tool's ``reach_mm`` on non-drill cuts, when
+``shank_diameter_mm < diameter_mm`` and ``reach_mm >= flute_length_mm``).
 Coefficients, authored force ratios and limits
 live in turning.toml beside the turning data. The spindle is vertical (machine
 Z). This is a stiffness screen at the cut, not predicted dimensional error,
@@ -29,7 +31,14 @@ from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from prechips import materials, shop, vise
-from prechips.checks import FLUTE_REACH_SLACK, CheckError, flute_reach, positive_mm
+from prechips.checks import (
+    FLUTE_REACH_SLACK,
+    CheckError,
+    flute_reach,
+    positive_mm,
+    reduced_shank_reach,
+    tool_reach,
+)
 from prechips.turning import (
     INCH_MM,
     LBF_N,
@@ -1402,14 +1411,16 @@ def _bonded_cut(
 
 
 def _flute_reach(cut: dict, kind: str, tool: dict | None, where: str) -> None:
-    """Refuse a cut deeper than the tool's declared ``flute_length_mm``.
+    """Refuse a cut deeper than the tool's declared flute length or reduced-shank reach.
 
     Every milling cut (``side``, ``end``, ``face``, ``slot``) must fit its
     single-pass ``axial_doc_mm`` inside ``flute_length_mm`` when the operation
-    tool declares one. Any cut may also declare its total cut ``depth_mm`` (for
-    multi-level walls/slots or ``plunge``/``drill`` cuts); when declared, it
-    requires ``flute_length_mm`` on the tool, must be at least ``axial_doc_mm``
-    on milling cuts, and must fit inside ``flute_length_mm``.
+    tool declares one, even on a reduced-shank tool. Any cut may also declare
+    its total cut ``depth_mm`` (for multi-level walls/slots or
+    ``plunge``/``drill`` cuts); it must be at least ``axial_doc_mm`` on milling
+    cuts. ``drill`` cuts always check ``depth_mm`` against ``flute_length_mm``;
+    non-drill cuts check ``depth_mm`` against a validated reduced-shank
+    ``reach_mm`` when declared, and otherwise against ``flute_length_mm``.
     """
     doc = None
     if kind in _MILLING:
@@ -1435,6 +1446,9 @@ def _flute_reach(cut: dict, kind: str, tool: dict | None, where: str) -> None:
         return
     if tool is None:
         raise CheckError(f"{where}.depth_mm: requires a tool declaring flute_length_mm")
+    if kind != "drill" and "reach_mm" in tool:
+        tool_reach(depth, float(tool["reach_mm"]), tool["id"], where)
+        return
     if flutes is None:
         raise CheckError(
             f"{where}.depth_mm: tool {tool['id']!r} flute_length_mm is not declared"
@@ -1569,7 +1583,7 @@ def _maker_chip_load(tool: dict | None, material: str) -> float | None:
 
 def _tools(plan: LoadedPlan, config: dict) -> dict[str, dict]:
     """Plan tools by id, with any stated helix, axial ratio, axial force
-    direction, flute length or maker's chip load validated."""
+    direction, flute length, reduced-shank reach or maker's chip load validated."""
     tools = {}
     for tool in plan.data.get("tools", []):
         where = f"tool {tool.get('id')!r}"
@@ -1592,6 +1606,7 @@ def _tools(plan: LoadedPlan, config: dict) -> dict[str, dict]:
             raise CheckError(f"{where}.helix_deg: expected an angle below 90°")
         if "flute_length_mm" in tool:
             positive_mm(tool["flute_length_mm"], f"{where}.flute_length_mm")
+        reduced_shank_reach(tool, where)
         loads = tool.get("maker_chip_load_mm_per_tooth")
         source = tool.get("maker_chip_load_source")
         if (loads is None) != (source is None):
