@@ -73,7 +73,7 @@ title = "Turn OD and bore"
 machine = "PM-1127VF-LB"
 machine_kind = "lathe"
 holding = "3-jaw chuck, .750 in stick-out"
-datum = "Z0 faced end"
+zero = { z = "the faced end" }
 
 [[setups.operations]]
 tool = "turn"
@@ -82,7 +82,7 @@ rpm = 1200
 feed = "0.08 mm/rev"
 ```
 
-Text fields support inline `**bold**`, `*italic*`, and `` `code` `` markup. Operations can use either plain `instruction` (with optional `instruction_detailed` for `hobby`) or structured `steps` / `steps_detailed` arrays of `{ kind = "action" | "check" | "stop", text = "..." }`. For complete field schemas, binding formatters, shop and inventory sections, and generated-diagram attributes, see [`AGENTS.md`](https://github.com/pedropaulovc/prechips/blob/main/AGENTS.md), the module docstrings in [`src/prechips/`](https://github.com/pedropaulovc/prechips/tree/main/src/prechips), and the working plans in [`examples/`](https://github.com/pedropaulovc/prechips/tree/main/examples).
+Text fields support inline `**bold**`, `*italic*`, and `` `code` `` markup. Operations can use either plain `instruction` (with optional `instruction_detailed` for `hobby`) or structured `steps` / `steps_detailed` arrays of `{ kind = "action" | "check" | "stop", text = "..." }`. A setup's work zero goes in `zero = { offset, x, y, z }` (each optional, at least one axis), printed as a table with one row per axis above the `datum` prose. For complete field schemas, binding formatters, shop and inventory sections, and generated-diagram attributes, see [`AGENTS.md`](https://github.com/pedropaulovc/prechips/blob/main/AGENTS.md), the module docstrings in [`src/prechips/`](https://github.com/pedropaulovc/prechips/tree/main/src/prechips), and the working plans in [`examples/`](https://github.com/pedropaulovc/prechips/tree/main/examples).
 
 ## CLI
 

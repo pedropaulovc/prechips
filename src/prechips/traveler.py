@@ -60,6 +60,39 @@ def _text(table: dict, key: str, where: str, *, optional: bool = False) -> str:
     return value
 
 
+_ZERO_AXES = ("x", "y", "z")
+
+
+def _zero(setup: dict, where: str) -> None:
+    """A setup's work zero: where each axis's zero is set, one row per axis."""
+    if "zero" not in setup:
+        return
+    zero = setup["zero"]
+    where = f"{where}.zero"
+    if not isinstance(zero, dict):
+        raise PlanError(f"{where}: expected a table")
+    _keys(zero, {"offset", *_ZERO_AXES}, where)
+    if not any(axis in zero for axis in _ZERO_AXES):
+        raise PlanError(f"{where}: expected at least one of x, y, z")
+    for key in ("offset", *_ZERO_AXES):
+        _text(zero, key, where, optional=True)
+
+
+def _zero_html(zero: dict) -> str:
+    """The zero table: the offset (or Axis) heads the axis column."""
+    head = _inline(zero["offset"]) if "offset" in zero else "Axis"
+    rows = "".join(
+        f"<tr><td>{axis.upper()}0</td><td>{_inline(zero[axis])}</td></tr>"
+        for axis in _ZERO_AXES
+        if axis in zero
+    )
+    return (
+        f'<table class="zero"><thead><tr><th scope="col">{head}</th>'
+        '<th scope="col">Zero at</th></tr>'
+        f"</thead><tbody>{rows}</tbody></table>"
+    )
+
+
 def _tables(table: dict, key: str, where: str) -> list[dict]:
     value = table.get(key)
     if not isinstance(value, list) or not value:
@@ -1165,6 +1198,7 @@ def load_plan(path: Path) -> LoadedPlan:
                 "machine_ref",
                 "holding",
                 "datum",
+                "zero",
                 "diagram",
                 "operations",
                 "inspection",
@@ -1203,6 +1237,7 @@ def load_plan(path: Path) -> LoadedPlan:
         for key in ("holding", "datum", "material", *materials.FIELDS):
             _text(setup, key, where, optional=True)
         _diagram(setup, where)
+        _zero(setup, where)
         checks = setup.get("inspection", [])
         if not isinstance(checks, list) or any(
             not isinstance(check, str) or not check.strip() for check in checks
@@ -1715,6 +1750,15 @@ OP_DIAGRAM_CSS = """\
 """
 
 
+# Printed only on sheets with a setup zero table: the axis column stays on one
+# line and bold, the table only as wide as its text.
+ZERO_CSS = """\
+.zero { width: auto; margin: 0; }
+.zero th:first-child, .zero td:first-child { padding-right: 0.15in; white-space: nowrap; }
+.zero td:first-child { font-weight: bold; }
+"""
+
+
 # Printed only on sheets with head notes. A stop block is boxed and its title
 # bold, distinct in greyscale; a rows block is a label column and its text.
 NOTES_CSS = """\
@@ -2208,15 +2252,20 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             "material" in setup
             or "holding" in setup
             or "datum" in setup
+            or "zero" in setup
             or index is not None
             or programs
         ):
             facts.append("<dl>")
-            for key in ("material", "holding", "datum"):
+            for key in ("material", "holding"):
                 if key in setup:
                     facts.append(
                         f"<dt>{key.title()}:</dt><dd>{_inline(setup[key])}</dd>"
                     )
+            if "zero" in setup:
+                facts.append(f"<dt>Zero:</dt><dd>{_zero_html(setup['zero'])}</dd>")
+            if "datum" in setup:
+                facts.append(f"<dt>Datum:</dt><dd>{_inline(setup['datum'])}</dd>")
             if programs:
                 facts.append(f"<dt>NC:</dt><dd>{_html(', '.join(programs))}</dd>")
             if index is not None:
@@ -2446,6 +2495,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
         (RICH_CSS if rich or notes else "")
         + (OP_DIAGRAM_CSS if op_diagrams else "")
         + (NOTES_CSS if notes else "")
+        + (ZERO_CSS if any("zero" in setup for setup in plan["setups"]) else "")
     )
     if extra:
         lines[style_at] = f"<style>{CSS}{extra}{running}</style></head><body>"

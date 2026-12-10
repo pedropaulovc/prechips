@@ -599,6 +599,11 @@ def _printed_plan_texts(plan: dict) -> Iterator[tuple[str, str]]:
             value = setup.get(key)
             if isinstance(value, str):
                 yield f"{s_where}.{key}", value
+        zero = setup.get("zero")
+        if isinstance(zero, dict):
+            for key in ("offset", "x", "y", "z"):
+                if isinstance(zero.get(key), str):
+                    yield f"{s_where}.zero.{key}", zero[key]
         for ins_idx, item in enumerate(setup.get("inspection", ()), 1):
             if isinstance(item, str):
                 yield f"{s_where}.inspection[{ins_idx}]", item
