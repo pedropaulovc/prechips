@@ -60,6 +60,38 @@ def _text(table: dict, key: str, where: str, *, optional: bool = False) -> str:
     return value
 
 
+_ZERO_AXES = ("x", "y", "z")
+
+
+def _zero(setup: dict, where: str) -> None:
+    """A setup's work zero: where each axis's zero is set, one row per axis."""
+    if "zero" not in setup:
+        return
+    zero = setup["zero"]
+    where = f"{where}.zero"
+    if not isinstance(zero, dict):
+        raise PlanError(f"{where}: expected a table")
+    _keys(zero, {"offset", *_ZERO_AXES}, where)
+    if not any(axis in zero for axis in _ZERO_AXES):
+        raise PlanError(f"{where}: expected at least one of x, y, z")
+    for key in ("offset", *_ZERO_AXES):
+        _text(zero, key, where, optional=True)
+
+
+def _zero_html(zero: dict) -> str:
+    """The zero table: the offset (or Axis) heads the axis column."""
+    head = _inline(zero["offset"]) if "offset" in zero else "Axis"
+    rows = "".join(
+        f"<tr><td>{axis.upper()}0</td><td>{_inline(zero[axis])}</td></tr>"
+        for axis in _ZERO_AXES
+        if axis in zero
+    )
+    return (
+        f'<table class="zero"><thead><tr><th>{head}</th><th>Zero at</th></tr>'
+        f"</thead><tbody>{rows}</tbody></table>"
+    )
+
+
 def _tables(table: dict, key: str, where: str) -> list[dict]:
     value = table.get(key)
     if not isinstance(value, list) or not value:
@@ -1165,6 +1197,7 @@ def load_plan(path: Path) -> LoadedPlan:
                 "machine_ref",
                 "holding",
                 "datum",
+                "zero",
                 "diagram",
                 "operations",
                 "inspection",
@@ -1203,6 +1236,7 @@ def load_plan(path: Path) -> LoadedPlan:
         for key in ("holding", "datum", "material", *materials.FIELDS):
             _text(setup, key, where, optional=True)
         _diagram(setup, where)
+        _zero(setup, where)
         checks = setup.get("inspection", [])
         if not isinstance(checks, list) or any(
             not isinstance(check, str) or not check.strip() for check in checks
@@ -1523,6 +1557,11 @@ th:last-child, td:last-child { padding-right: 0; }
 .tools td { width: 50%; }
 .tools td:nth-child(2) { padding-left: 0.1in; }
 .setup-heading { break-inside: avoid; break-after: avoid; }
+.zero { width: auto; margin: 0; }
+.zero th, .zero td { padding-right: 0.15in; }
+.zero th:last-child, .zero td:last-child { padding-right: 0; }
+.zero th:first-child, .zero td:first-child { white-space: nowrap; }
+.zero td:first-child { font-weight: bold; }
 .setup-heading.pictured { break-after: auto; }
 .setup-heading h2 { display: flex; justify-content: space-between; gap: 0.12in; }
 .machine { font-size: var(--body-size); font-weight: normal; text-align: right; }
@@ -2208,15 +2247,20 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             "material" in setup
             or "holding" in setup
             or "datum" in setup
+            or "zero" in setup
             or index is not None
             or programs
         ):
             facts.append("<dl>")
-            for key in ("material", "holding", "datum"):
+            for key in ("material", "holding"):
                 if key in setup:
                     facts.append(
                         f"<dt>{key.title()}:</dt><dd>{_inline(setup[key])}</dd>"
                     )
+            if "zero" in setup:
+                facts.append(f"<dt>Zero:</dt><dd>{_zero_html(setup['zero'])}</dd>")
+            if "datum" in setup:
+                facts.append(f"<dt>Datum:</dt><dd>{_inline(setup['datum'])}</dd>")
             if programs:
                 facts.append(f"<dt>NC:</dt><dd>{_html(', '.join(programs))}</dd>")
             if index is not None:

@@ -359,6 +359,44 @@ def test_bad_input_has_useful_error_without_output(tmp_path, text, message):
     assert not out.exists()
 
 
+def test_setup_zero_prints_one_row_per_axis_in_xyz_order(tmp_path):
+    text = PLAN.replace(
+        'datum = "Top face; left end"',
+        'zero = { z = "the top <face>", offset = "G54", x = "the left end" }\n'
+        'datum = "Top face; left end"',
+    )
+    result, out = run_cli(tmp_path, text, "--profile", stock_free_profile(tmp_path))
+    assert result.returncode == 0, result.stderr
+    parts = OperatorText(out.read_text(encoding="utf-8")).parts
+    zero = parts[parts.index("Zero:") : parts.index("Datum:")]
+    assert zero == [
+        "Zero:",
+        "G54",
+        "Zero at",
+        "X0",
+        "the left end",
+        "Z0",
+        "the top <face>",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("zero", "message"),
+    [
+        ('zero = { offset = "G54" }', "expected at least one of x, y, z"),
+        ('zero = { x = "" }', "zero.x: expected a nonempty string"),
+        ('zero = { a = "end" }', "zero: unknown field"),
+        ('zero = "the left end"', "zero: expected a table"),
+    ],
+)
+def test_setup_zero_refuses_malformed_tables(tmp_path, zero, message):
+    text = PLAN.replace('datum = "Top face; left end"', zero)
+    result, out = run_cli(tmp_path, text, "--profile", stock_free_profile(tmp_path))
+    assert result.returncode == 2
+    assert message in result.stderr
+    assert not out.exists()
+
+
 @pytest.mark.parametrize("quantity", ["0", "-1", "1.5", "2.0", "true"])
 def test_pro_rejects_invalid_quantity(tmp_path, quantity):
     text = PLAN + f"\n[parameters]\nquantity = {quantity}\n"
