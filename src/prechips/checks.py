@@ -43,6 +43,68 @@ def flute_reach(
     )
 
 
+def tool_reach(
+    depth_mm: float,
+    reach_mm: float,
+    tool_id: object,
+    where: str,
+    what: str = "cut",
+) -> None:
+    """Refuse when ``depth_mm`` exceeds a reduced-shank tool's ``reach_mm``."""
+    if depth_mm <= reach_mm * (1 + FLUTE_REACH_SLACK):
+        return
+    raise CheckError(
+        f"{where}: tool {tool_id!r} reach {reach_mm:.6g} mm is shorter than "
+        f"the {depth_mm:.6g} mm {what}"
+    )
+
+
+def reduced_shank_reach(tool: dict, where: str) -> float | None:
+    """Validate optional ``shank_diameter_mm`` and ``reach_mm`` on ``tool``.
+
+    Returns the validated ``reach_mm`` when declared, or ``None`` when absent.
+    Declaring ``reach_mm`` requires a genuinely reduced shank
+    (``shank_diameter_mm < diameter_mm``) so full-shank tools cannot bypass
+    ``flute_length_mm``, and requires ``flute_length_mm`` with
+    ``reach_mm >= flute_length_mm`` so single-pass axial depth and drill checks
+    always have the flute length on record.
+    """
+    shank = (
+        positive_mm(tool["shank_diameter_mm"], f"{where}.shank_diameter_mm")
+        if "shank_diameter_mm" in tool
+        else None
+    )
+    if "reach_mm" not in tool:
+        return None
+    reach = positive_mm(tool["reach_mm"], f"{where}.reach_mm")
+    if shank is None:
+        raise CheckError(
+            f"{where}.reach_mm: requires shank_diameter_mm smaller than diameter_mm"
+        )
+    if "diameter_mm" not in tool:
+        raise CheckError(
+            f"{where}.reach_mm: requires diameter_mm to verify shank_diameter_mm "
+            "is reduced"
+        )
+    diameter = positive_mm(tool["diameter_mm"], f"{where}.diameter_mm")
+    if shank >= diameter * (1 - FLUTE_REACH_SLACK):
+        raise CheckError(
+            f"{where}.reach_mm: shank_diameter_mm {shank:.6g} mm must be smaller "
+            f"than diameter_mm {diameter:.6g} mm"
+        )
+    if "flute_length_mm" not in tool:
+        raise CheckError(
+            f"{where}.reach_mm: requires flute_length_mm to bound cutting length"
+        )
+    flutes = positive_mm(tool["flute_length_mm"], f"{where}.flute_length_mm")
+    if reach < flutes * (1 - FLUTE_REACH_SLACK):
+        raise CheckError(
+            f"{where}.reach_mm: {reach:.6g} mm is shorter than "
+            f"flute_length_mm {flutes:.6g} mm"
+        )
+    return reach
+
+
 class Stage(Enum):
     """When a check runs relative to rendering the traveler HTML."""
 
@@ -83,7 +145,15 @@ CHECKS: dict[str, Check] = {
     ),
     "tool_sizing": Check(
         module="prechips.sizing",
-        tool_fields=frozenset({"diameter_mm", "tap_drill_mm", "flute_length_mm"}),
+        tool_fields=frozenset(
+            {
+                "diameter_mm",
+                "tap_drill_mm",
+                "flute_length_mm",
+                "shank_diameter_mm",
+                "reach_mm",
+            }
+        ),
         operation_fields=frozenset({"sizing"}),
     ),
     "indexing": Check(module="prechips.indexing", setup_fields=frozenset({"indexing"})),

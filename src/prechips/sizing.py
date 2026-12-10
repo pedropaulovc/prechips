@@ -3,10 +3,20 @@
 Every operation with a tool declares ``sizing``: ``"other"`` or a table. The
 check compares the selected tool only; it never searches for a nearer tool.
 A band may also declare the cut's ``depth_mm``: the tool's ``flute_length_mm``
-must reach it, so the shank never enters the hole it cuts.
+must reach it so a full-size shank never enters the hole it cuts, unless the
+tool declares a reduced-shank ``reach_mm`` (requiring ``shank_diameter_mm <
+diameter_mm`` and ``flute_length_mm <= reach_mm``) on a non-twist-drill
+operation (``drilling != "twist_drill"``). Twist drills always check
+``flute_length_mm``.
 """
 
-from prechips.checks import CheckError, flute_reach, positive_mm
+from prechips.checks import (
+    CheckError,
+    flute_reach,
+    positive_mm,
+    reduced_shank_reach,
+    tool_reach,
+)
 from prechips.traveler import LoadedPlan
 
 # Archived op_chain criterion: tap-drill lengths agree within absolute 1e-6 mm.
@@ -27,10 +37,12 @@ def _tool_size(tool: dict, field: str, where: str) -> float:
 
 def check(plan: LoadedPlan) -> None:
     tools = {tool["id"]: tool for tool in plan.data["tools"]}
-    for tool in tools.values():
+    reaches: dict[str, float | None] = {}
+    for tool_id, tool in tools.items():
         for field in ("diameter_mm", "tap_drill_mm", "flute_length_mm"):
             if field in tool:
-                positive_mm(tool[field], f"tool {tool['id']!r} {field}")
+                positive_mm(tool[field], f"tool {tool_id!r} {field}")
+        reaches[tool_id] = reduced_shank_reach(tool, f"tool {tool_id!r}")
     number = 0
     for setup_index, setup in enumerate(plan.data["setups"], 1):
         where = f"setup {setup_index} ({setup['title']})"
@@ -52,10 +64,24 @@ def check(plan: LoadedPlan) -> None:
                 continue
             if not isinstance(sizing, dict):
                 raise CheckError(f'{op_where}: sizing must be "other" or a table')
-            _check_sizing(sizing, tools[tool_id], tools, f"{op_where}, sizing")
+            _check_sizing(
+                sizing,
+                tools[tool_id],
+                tools,
+                reaches[tool_id],
+                operation.get("drilling"),
+                f"{op_where}, sizing",
+            )
 
 
-def _check_sizing(sizing: dict, tool: dict, tools: dict, where: str) -> None:
+def _check_sizing(
+    sizing: dict,
+    tool: dict,
+    tools: dict,
+    reach: float | None,
+    drilling: str | None,
+    where: str,
+) -> None:
     kind = sizing.get("kind")
     if kind == "band":
         _keys(sizing, {"kind", "band_mm", "depth_mm"}, where)
@@ -75,6 +101,9 @@ def _check_sizing(sizing: dict, tool: dict, tools: dict, where: str) -> None:
         if "depth_mm" not in sizing:
             return
         depth = positive_mm(sizing["depth_mm"], f"{where}.depth_mm")
+        if reach is not None and drilling != "twist_drill":
+            tool_reach(depth, reach, tool["id"], where)
+            return
         flutes = _tool_size(tool, "flute_length_mm", where)
         flute_reach(depth, flutes, tool["id"], where)
         return
