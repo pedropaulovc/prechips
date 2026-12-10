@@ -1967,9 +1967,6 @@ def test_milling_reduced_shank_reach_for_stepped_cuts(kind):
             }
         ],
     )
-    # Reduced-shank tool without flute_length_mm still enforces depth_mm <= reach_mm.
-    no_flutes = {k: v for k, v in necked_em.items() if k != "flute_length_mm"}
-    _check(milling_setup(6.35, 38.1), tools=[no_flutes])
 
     # Single-pass axial_doc_mm STILL refuses when it exceeds flute_length_mm.
     with pytest.raises(
@@ -2000,8 +1997,27 @@ def test_milling_reduced_shank_reach_for_stepped_cuts(kind):
         _check(milling_setup(6.35, 38.1), tools=[shank_only])
 
 
-def test_thrust_cuts_plunge_uses_reach_but_drill_always_uses_flutes():
-    def thrust_setup(kind, depth_mm):
+def test_thrust_cuts_reaming_uses_reach_while_twist_drill_and_plunge_use_flutes():
+    def thrust_setup(kind, depth_mm, *, drilling=None):
+        operation = {
+            "tool": "tool1",
+            "speed_kind": "spindle",
+            "milling_cuts": [
+                {
+                    "name": "entry",
+                    "kind": kind,
+                    "phase": "finish",
+                    "material": "aluminum_6061",
+                    "cutter_dia_mm": 11.1379,
+                    "flutes": 2,
+                    "feed_per_tooth_mm": 0.05,
+                    "stations_mm": 50.0,
+                    "depth_mm": depth_mm,
+                }
+            ],
+        }
+        if drilling is not None:
+            operation["drilling"] = drilling
         return {
             "title": "Thrust reach",
             "machine_kind": "other",
@@ -2012,131 +2028,67 @@ def test_thrust_cuts_plunge_uses_reach_but_drill_always_uses_flutes():
                 "seat": "parallels",
                 "seat_mm": [0, 100.0],
             },
-            "operations": [
-                {
-                    "tool": "tool1",
-                    "speed_kind": "spindle",
-                    "milling_cuts": [
-                        {
-                            "name": "entry",
-                            "kind": kind,
-                            "phase": "finish",
-                            "material": "aluminum_6061",
-                            "cutter_dia_mm": 12.7,
-                            "flutes": 2,
-                            "feed_per_tooth_mm": 0.05,
-                            "stations_mm": 50.0,
-                            "depth_mm": depth_mm,
-                        }
-                    ],
-                }
-            ],
+            "operations": [operation],
         }
 
-    reduced = {
+    reamer = {
         "id": "tool1",
-        "diameter_mm": 12.7,
-        "flute_length_mm": 25.4,
-        "shank_diameter_mm": 9.525,
-        "reach_mm": 63.5,
+        "diameter_mm": 11.1379,
+        "flute_length_mm": 44.45,
+        "shank_diameter_mm": 9.4742,
+        "reach_mm": 152.4,
     }
-    # Plunge (non-drill) may use validated reduced-shank reach_mm.
-    _check(thrust_setup("plunge", 50.0), tools=[reduced])
+    # Mill reaming authored as kind="drill" with drilling="none" uses reach_mm.
+    _check(thrust_setup("drill", 72.0344, drilling="none"), tools=[reamer])
     with pytest.raises(
         CheckError,
-        match="tool 'tool1' reach 63.5 mm is shorter than the 70 mm cut",
+        match="tool 'tool1' reach 152.4 mm is shorter than the 160 mm cut",
     ):
-        _check(thrust_setup("plunge", 70.0), tools=[reduced])
+        _check(thrust_setup("drill", 160.0, drilling="none"), tools=[reamer])
 
-    # Drill ALWAYS checks flute_length_mm, never reach_mm.
-    _check(thrust_setup("drill", 25.4), tools=[reduced])
+    # Twist drill (drilling="twist_drill") ALWAYS checks flute_length_mm, never reach_mm.
+    _check(thrust_setup("drill", 44.45, drilling="twist_drill"), tools=[reamer])
     with pytest.raises(
         CheckError,
-        match="tool 'tool1' flutes 25.4 mm are shorter than the 40 mm cut",
+        match="tool 'tool1' flutes 44.45 mm are shorter than the 72.0344 mm cut",
     ):
-        _check(thrust_setup("drill", 40.0), tools=[reduced])
+        _check(thrust_setup("drill", 72.0344, drilling="twist_drill"), tools=[reamer])
 
-    # Drill with reach_mm and no flute_length_mm still refuses missing flute_length_mm.
-    no_flutes = {k: v for k, v in reduced.items() if k != "flute_length_mm"}
+    # Omitting drilling on kind="drill" fails closed against flute_length_mm.
     with pytest.raises(
-        CheckError, match="depth_mm: tool 'tool1' flute_length_mm is not declared"
+        CheckError,
+        match="tool 'tool1' flutes 44.45 mm are shorter than the 72.0344 mm cut",
     ):
-        _check(thrust_setup("drill", 20.0), tools=[no_flutes])
+        _check(thrust_setup("drill", 72.0344), tools=[reamer])
+
+    # Solid plunge ALWAYS checks flute_length_mm, never reach_mm, even with drilling="none".
+    _check(thrust_setup("plunge", 44.45, drilling="none"), tools=[reamer])
+    with pytest.raises(
+        CheckError,
+        match="tool 'tool1' flutes 44.45 mm are shorter than the 72.0344 mm cut",
+    ):
+        _check(thrust_setup("plunge", 72.0344, drilling="none"), tools=[reamer])
 
 
-@pytest.mark.parametrize(
-    ("tool", "message"),
-    [
-        (
-            {"id": "em", "diameter_mm": 12.7, "reach_mm": 50.8},
-            r"tool 'em'\.reach_mm: requires shank_diameter_mm smaller than diameter_mm",
-        ),
-        (
-            {"id": "em", "shank_diameter_mm": 9.525, "reach_mm": 50.8},
-            r"tool 'em'\.reach_mm: requires diameter_mm to verify shank_diameter_mm",
-        ),
-        (
-            {
-                "id": "em",
-                "diameter_mm": 12.7,
-                "shank_diameter_mm": 12.7,
-                "reach_mm": 50.8,
-            },
-            (
-                r"tool 'em'\.reach_mm: shank_diameter_mm 12\.7 mm must be smaller "
-                r"than diameter_mm 12\.7 mm"
-            ),
-        ),
-        (
-            {
-                "id": "em",
-                "diameter_mm": 12.7,
-                "shank_diameter_mm": 15.875,
-                "reach_mm": 50.8,
-            },
-            (
-                r"tool 'em'\.reach_mm: shank_diameter_mm 15\.875 mm must be smaller "
-                r"than diameter_mm 12\.7 mm"
-            ),
-        ),
-        (
-            {
-                "id": "em",
-                "diameter_mm": 12.7,
-                "flute_length_mm": 25.4,
-                "shank_diameter_mm": 9.525,
-                "reach_mm": 20.0,
-            },
-            r"tool 'em'\.reach_mm: 20 mm is shorter than flute_length_mm 25\.4 mm",
-        ),
-        (
-            {"id": "em", "shank_diameter_mm": -1.0},
-            r"tool 'em'\.shank_diameter_mm: expected a positive number in mm",
-        ),
-        (
-            {
-                "id": "em",
-                "diameter_mm": 12.7,
-                "shank_diameter_mm": 9.525,
-                "reach_mm": float("nan"),
-            },
-            r"tool 'em'\.reach_mm: expected a positive number in mm",
-        ),
-        (
-            {
-                "id": "em",
-                "diameter_mm": True,
-                "shank_diameter_mm": 9.525,
-                "reach_mm": 50.8,
-            },
-            r"tool 'em'\.diameter_mm: expected a positive number in mm",
-        ),
-    ],
-)
-def test_invalid_reduced_shank_tool_refuses_in_milling(tool, message):
+def test_milling_validates_reduced_shank_tool_invariants():
     setup = copy.deepcopy(SETUP)
-    with pytest.raises(CheckError, match=message):
-        _check(setup, tools=[tool])
+    # Wiring check: milling._tools() runs checks.reduced_shank_reach on every tool,
+    # including requiring flute_length_mm so axial_doc_mm can never be bypassed.
+    with pytest.raises(
+        CheckError,
+        match=r"tool 'em'\.reach_mm: requires flute_length_mm to bound cutting length",
+    ):
+        _check(
+            setup,
+            tools=[
+                {
+                    "id": "em",
+                    "diameter_mm": 12.7,
+                    "shank_diameter_mm": 9.525,
+                    "reach_mm": 50.8,
+                }
+            ],
+        )
 
 
 def test_cli_milling_reduced_shank_reach_from_shop_and_override(tmp_path, capsys):
@@ -2157,6 +2109,7 @@ def test_cli_milling_reduced_shank_reach_from_shop_and_override(tmp_path, capsys
         '[[setups]]\nmachine_kind = "other"\ntitle = "Deep pocket"\nmachine = "PM-30MV"\n'
         "beam = {beam}\n"
         '[[setups.operations]]\nspeed_kind = "spindle"\ntool = "em"\n'
+        "{drilling_line}"
         'instruction = "Mill stepped pocket."\n'
         "milling_cuts = [\n"
         '  {{ name = "pocket", kind = "{kind}", phase = "finish", material = "aluminum_6061", '
@@ -2174,6 +2127,7 @@ def test_cli_milling_reduced_shank_reach_from_shop_and_override(tmp_path, capsys
             params="",
             tool_body='id = "em"\nref = "em-necked"\n',
             beam=VISE,
+            drilling_line='drilling = "none"\n',
             kind="side",
             doc_woc="axial_doc_mm = 6.35, radial_woc_mm = 0.508, ",
             depth=38.1,
@@ -2190,6 +2144,7 @@ def test_cli_milling_reduced_shank_reach_from_shop_and_override(tmp_path, capsys
             params="",
             tool_body='id = "em"\nref = "em-necked"\n',
             beam=VISE,
+            drilling_line='drilling = "none"\n',
             kind="side",
             doc_woc="axial_doc_mm = 15.0, radial_woc_mm = 0.508, ",
             depth=38.1,
@@ -2212,6 +2167,7 @@ def test_cli_milling_reduced_shank_reach_from_shop_and_override(tmp_path, capsys
                 'reach_mm = "{{process.choked_reach_mm}}"\n'
             ),
             beam=VISE,
+            drilling_line='drilling = "none"\n',
             kind="side",
             doc_woc="axial_doc_mm = 6.35, radial_woc_mm = 0.508, ",
             depth=38.1,
@@ -2225,13 +2181,51 @@ def test_cli_milling_reduced_shank_reach_from_shop_and_override(tmp_path, capsys
     )
     assert not out.exists()
 
-    # Drill cut still refuses depth_mm > flute_length_mm even with reduced-shank reach_mm.
+    # Mill reaming (kind="drill" with drilling="none") passes depth_mm <= reach_mm.
     plan.write_text(
         template.format(
             params="",
             tool_body='id = "em"\nref = "em-necked"\n',
             beam=VISE,
+            drilling_line='drilling = "none"\n',
             kind="drill",
+            doc_woc="",
+            depth=38.1,
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 0
+    assert out.exists()
+
+    # Twist drill (kind="drill" with drilling="twist_drill") refuses depth_mm > flutes.
+    out.unlink()
+    plan.write_text(
+        template.format(
+            params="",
+            tool_body='id = "em"\nref = "em-necked"\n',
+            beam=VISE,
+            drilling_line='drilling = "twist_drill"\n',
+            kind="drill",
+            doc_woc="",
+            depth=38.1,
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 2
+    assert (
+        "tool 'em' flutes 12.7 mm are shorter than the 38.1 mm cut"
+        in capsys.readouterr().err
+    )
+    assert not out.exists()
+
+    # Solid plunge (kind="plunge") refuses depth_mm > flute_length_mm even with drilling="none".
+    plan.write_text(
+        template.format(
+            params="",
+            tool_body='id = "em"\nref = "em-necked"\n',
+            beam=VISE,
+            drilling_line='drilling = "none"\n',
+            kind="plunge",
             doc_woc="",
             depth=38.1,
         ),

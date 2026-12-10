@@ -16,8 +16,9 @@ supports a setup stands under an overhang (jacks, jack screws, stands) push
 up at their stations. When a cut's tool declares ``flute_length_mm``, every
 milling cut's ``axial_doc_mm`` must fit within it, and any cut may also
 declare its total cut ``depth_mm`` to check reach against ``flute_length_mm``
-(or a reduced-shank tool's ``reach_mm`` on non-drill cuts, when
-``shank_diameter_mm < diameter_mm`` and ``reach_mm >= flute_length_mm``).
+(or a reduced-shank tool's ``reach_mm`` on milling cuts and non-twist-drill
+reaming cuts, requiring ``shank_diameter_mm < diameter_mm`` and
+``flute_length_mm <= reach_mm``).
 Coefficients, authored force ratios and limits
 live in turning.toml beside the turning data. The spindle is vertical (machine
 Z). This is a stiffness screen at the cut, not predicted dimensional error,
@@ -1410,7 +1411,14 @@ def _bonded_cut(
             )
 
 
-def _flute_reach(cut: dict, kind: str, tool: dict | None, where: str) -> None:
+def _flute_reach(
+    cut: dict,
+    kind: str,
+    tool: dict | None,
+    reach: float | None,
+    drilling: str | None,
+    where: str,
+) -> None:
     """Refuse a cut deeper than the tool's declared flute length or reduced-shank reach.
 
     Every milling cut (``side``, ``end``, ``face``, ``slot``) must fit its
@@ -1418,9 +1426,11 @@ def _flute_reach(cut: dict, kind: str, tool: dict | None, where: str) -> None:
     tool declares one, even on a reduced-shank tool. Any cut may also declare
     its total cut ``depth_mm`` (for multi-level walls/slots or
     ``plunge``/``drill`` cuts); it must be at least ``axial_doc_mm`` on milling
-    cuts. ``drill`` cuts always check ``depth_mm`` against ``flute_length_mm``;
-    non-drill cuts check ``depth_mm`` against a validated reduced-shank
-    ``reach_mm`` when declared, and otherwise against ``flute_length_mm``.
+    cuts. Total ``depth_mm`` may use a validated reduced-shank ``reach_mm`` on
+    milling cuts (``side``, ``end``, ``face``, ``slot``) and on non-twist-drill
+    ``drill``-kind thrust cuts (mill reaming, ``drilling = "none"``); solid
+    ``plunge`` cuts and twist drills always check ``depth_mm`` against
+    ``flute_length_mm``.
     """
     doc = None
     if kind in _MILLING:
@@ -1446,8 +1456,10 @@ def _flute_reach(cut: dict, kind: str, tool: dict | None, where: str) -> None:
         return
     if tool is None:
         raise CheckError(f"{where}.depth_mm: requires a tool declaring flute_length_mm")
-    if kind != "drill" and "reach_mm" in tool:
-        tool_reach(depth, float(tool["reach_mm"]), tool["id"], where)
+    if reach is not None and (
+        kind in _MILLING or (kind == "drill" and drilling == "none")
+    ):
+        tool_reach(depth, reach, tool["id"], where)
         return
     if flutes is None:
         raise CheckError(
@@ -1478,10 +1490,12 @@ def _check_cut(
     bonded = "bond" in beam
     tool_id = operation.get("tool")
     tool = context["tools"].get(tool_id) if tool_id is not None else None
+    reach = context["reaches"].get(tool_id) if tool_id is not None else None
+    drilling = operation.get("drilling")
     if bonded:
         stations = _stations(cut, beam, where)
         cutter = _cutter(cut, kind, operation, where)
-        _flute_reach(cut, kind, tool, where)
+        _flute_reach(cut, kind, tool, reach, drilling, where)
         # A bonded part bends nothing of its own, but rides on a plate that
         # may hang past the vise jaws.
         jaws = beam["plate"]["jaws"] if "plate" in beam else None
@@ -1509,7 +1523,7 @@ def _check_cut(
         stations = _stations(cut, beam, where)
         limits = _limits(cut, phase, axes, config, position, where)
         cutter = _cutter(cut, kind, operation, where)
-        _flute_reach(cut, kind, tool, where)
+        _flute_reach(cut, kind, tool, reach, drilling, where)
         if not axes:
             # Thrust along an upright beam compresses it; no force is needed.
             return
@@ -1581,10 +1595,14 @@ def _maker_chip_load(tool: dict | None, material: str) -> float | None:
     return tool.get("maker_chip_load_mm_per_tooth", {}).get(material)
 
 
-def _tools(plan: LoadedPlan, config: dict) -> dict[str, dict]:
-    """Plan tools by id, with any stated helix, axial ratio, axial force
-    direction, flute length, reduced-shank reach or maker's chip load validated."""
-    tools = {}
+def _tools(
+    plan: LoadedPlan, config: dict
+) -> tuple[dict[str, dict], dict[str, float | None]]:
+    """Plan tools and their validated reduced-shank reaches by id, with any
+    stated helix, axial ratio, axial force direction, flute length,
+    reduced-shank reach or maker's chip load validated."""
+    tools: dict[str, dict] = {}
+    reaches: dict[str, float | None] = {}
     for tool in plan.data.get("tools", []):
         where = f"tool {tool.get('id')!r}"
         if "axial_direction" in tool and tool["axial_direction"] not in _DIRECTIONS:
@@ -1606,7 +1624,7 @@ def _tools(plan: LoadedPlan, config: dict) -> dict[str, dict]:
             raise CheckError(f"{where}.helix_deg: expected an angle below 90°")
         if "flute_length_mm" in tool:
             positive_mm(tool["flute_length_mm"], f"{where}.flute_length_mm")
-        reduced_shank_reach(tool, where)
+        reach = reduced_shank_reach(tool, where)
         loads = tool.get("maker_chip_load_mm_per_tooth")
         source = tool.get("maker_chip_load_source")
         if (loads is None) != (source is None):
@@ -1630,8 +1648,10 @@ def _tools(plan: LoadedPlan, config: dict) -> dict[str, dict]:
                         "name a configured material"
                     )
                 _positive(load, f"{where}.maker_chip_load_mm_per_tooth.{material}")
-        tools[tool.get("id")] = tool
-    return tools
+        tool_id = tool.get("id")
+        tools[tool_id] = tool
+        reaches[tool_id] = reach
+    return tools, reaches
 
 
 def _configured(table: dict, where: str, config: dict) -> None:
@@ -1647,7 +1667,8 @@ def _configured(table: dict, where: str, config: dict) -> None:
 def check(plan: LoadedPlan, config: dict) -> None:
     """Refuse missing coverage or excessive bending; emit nothing on a pass."""
     _configured(plan.data, "plan", config)
-    context = {"config": config, "tools": _tools(plan, config)}
+    tools, reaches = _tools(plan, config)
+    context = {"config": config, "tools": tools, "reaches": reaches}
     operation_number = 0
     for index, setup in enumerate(plan.data["setups"], 1):
         where = f"setup {index} ({setup.get('title', 'untitled')})"

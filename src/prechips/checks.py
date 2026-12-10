@@ -65,8 +65,9 @@ def reduced_shank_reach(tool: dict, where: str) -> float | None:
     Returns the validated ``reach_mm`` when declared, or ``None`` when absent.
     Declaring ``reach_mm`` requires a genuinely reduced shank
     (``shank_diameter_mm < diameter_mm``) so full-shank tools cannot bypass
-    ``flute_length_mm``, and requires ``reach_mm >= flute_length_mm`` when
-    ``flute_length_mm`` is also declared.
+    ``flute_length_mm``, and requires ``flute_length_mm`` with
+    ``reach_mm >= flute_length_mm`` so single-pass axial depth and drill checks
+    always have the flute length on record.
     """
     shank = (
         positive_mm(tool["shank_diameter_mm"], f"{where}.shank_diameter_mm")
@@ -91,13 +92,16 @@ def reduced_shank_reach(tool: dict, where: str) -> float | None:
             f"{where}.reach_mm: shank_diameter_mm {shank:.6g} mm must be smaller "
             f"than diameter_mm {diameter:.6g} mm"
         )
-    if "flute_length_mm" in tool:
-        flutes = positive_mm(tool["flute_length_mm"], f"{where}.flute_length_mm")
-        if reach < flutes * (1 - FLUTE_REACH_SLACK):
-            raise CheckError(
-                f"{where}.reach_mm: {reach:.6g} mm is shorter than "
-                f"flute_length_mm {flutes:.6g} mm"
-            )
+    if "flute_length_mm" not in tool:
+        raise CheckError(
+            f"{where}.reach_mm: requires flute_length_mm to bound cutting length"
+        )
+    flutes = positive_mm(tool["flute_length_mm"], f"{where}.flute_length_mm")
+    if reach < flutes * (1 - FLUTE_REACH_SLACK):
+        raise CheckError(
+            f"{where}.reach_mm: {reach:.6g} mm is shorter than "
+            f"flute_length_mm {flutes:.6g} mm"
+        )
     return reach
 
 

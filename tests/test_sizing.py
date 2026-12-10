@@ -169,9 +169,11 @@ def test_band_depth_checks_tool_flute_length():
 def test_band_depth_reduced_shank_reach():
     reamer_band = {"kind": "band", "band_mm": [11.1252, 11.1506]}
 
-    def reamer_plan(sizing, **tool_fields):
+    def reamer_plan(sizing, *, drilling=None, **tool_fields):
         loaded = _plan(sizing, drill=11.1379)
         loaded.data["tools"][0].update(tool_fields)
+        if drilling is not None:
+            loaded.data["setups"][0]["operations"][1]["drilling"] = drilling
         return loaded
 
     reduced = {
@@ -180,7 +182,7 @@ def test_band_depth_reduced_shank_reach():
         "reach_mm": 152.4,
     }
     # Reduced-shank chucking reamer reaches deeper than its flutes up to reach_mm.
-    check(reamer_plan(reamer_band | {"depth_mm": 72.0344}, **reduced))
+    check(reamer_plan(reamer_band | {"depth_mm": 72.0344}, drilling="none", **reduced))
     check(reamer_plan(reamer_band | {"depth_mm": 152.4}, **reduced))
     # Exact ULP slack on depth_mm <= reach_mm and reach_mm >= flute_length_mm.
     check(
@@ -196,14 +198,6 @@ def test_band_depth_reduced_shank_reach():
             reach_mm=7.62,
         )
     )
-    # Reduced-shank tool without flute_length_mm still checks depth_mm against reach_mm.
-    no_flutes = {"shank_diameter_mm": 9.4742, "reach_mm": 152.4}
-    check(reamer_plan(reamer_band | {"depth_mm": 72.0344}, **no_flutes))
-    with pytest.raises(
-        CheckError,
-        match="tool 'drill' reach 152.4 mm is shorter than the 160 mm cut",
-    ):
-        check(reamer_plan(reamer_band | {"depth_mm": 160.0}, **no_flutes))
 
     # Exceeding reach_mm refuses with a clear reach-vs-cut message.
     with pytest.raises(
@@ -214,6 +208,28 @@ def test_band_depth_reduced_shank_reach():
         ),
     ):
         check(reamer_plan(reamer_band | {"depth_mm": 160.0}, **reduced))
+
+    # A reduced-shank twist drill (drilling = "twist_drill") NEVER uses reach_mm,
+    # even when tool_sizing runs alone without drill_pecking.
+    sd_drill = {
+        "diameter_mm": 19.05,
+        "flute_length_mm": 76.2,
+        "shank_diameter_mm": 12.7,
+        "reach_mm": 127.0,
+    }
+    drill_band = {"kind": "band", "band_mm": [19.0, 19.1]}
+    check(
+        reamer_plan(drill_band | {"depth_mm": 76.2}, drilling="twist_drill", **sd_drill)
+    )
+    with pytest.raises(
+        CheckError,
+        match="tool 'drill' flutes 76.2 mm are shorter than the 90 mm cut",
+    ):
+        check(
+            reamer_plan(
+                drill_band | {"depth_mm": 90.0}, drilling="twist_drill", **sd_drill
+            )
+        )
 
     # shank_diameter_mm alone (without reach_mm) still enforces flute_length_mm,
     # and may be >= diameter_mm (e.g. small cutter on a larger shank).
@@ -250,22 +266,37 @@ def test_band_depth_reduced_shank_reach():
     ("tool_override", "message"),
     [
         (
-            {"reach_mm": 152.4},
+            {"flute_length_mm": 44.45, "reach_mm": 152.4},
             r"tool 'drill'\.reach_mm: requires shank_diameter_mm smaller than diameter_mm",
         ),
         (
-            {"diameter_mm": None, "shank_diameter_mm": 9.4742, "reach_mm": 152.4},
+            {
+                "diameter_mm": None,
+                "flute_length_mm": 44.45,
+                "shank_diameter_mm": 9.4742,
+                "reach_mm": 152.4,
+            },
             r"tool 'drill'\.reach_mm: requires diameter_mm to verify shank_diameter_mm",
         ),
         (
-            {"diameter_mm": 11.1379, "shank_diameter_mm": 11.1379, "reach_mm": 152.4},
+            {
+                "diameter_mm": 11.1379,
+                "flute_length_mm": 44.45,
+                "shank_diameter_mm": 11.1379,
+                "reach_mm": 152.4,
+            },
             (
                 r"tool 'drill'\.reach_mm: shank_diameter_mm 11\.1379 mm must be smaller "
                 r"than diameter_mm 11\.1379 mm"
             ),
         ),
         (
-            {"diameter_mm": 11.1379, "shank_diameter_mm": 12.7, "reach_mm": 152.4},
+            {
+                "diameter_mm": 11.1379,
+                "flute_length_mm": 44.45,
+                "shank_diameter_mm": 12.7,
+                "reach_mm": 152.4,
+            },
             (
                 r"tool 'drill'\.reach_mm: shank_diameter_mm 12\.7 mm must be smaller "
                 r"than diameter_mm 11\.1379 mm"
@@ -274,6 +305,7 @@ def test_band_depth_reduced_shank_reach():
         (
             {
                 "diameter_mm": 0.1 * 25.4 + 0.2 * 25.4,
+                "flute_length_mm": 25.4,
                 "shank_diameter_mm": 7.62,
                 "reach_mm": 50.0,
             },
@@ -281,6 +313,14 @@ def test_band_depth_reduced_shank_reach():
                 r"tool 'drill'\.reach_mm: shank_diameter_mm 7\.62 mm must be smaller "
                 r"than diameter_mm 7\.62 mm"
             ),
+        ),
+        (
+            {
+                "diameter_mm": 11.1379,
+                "shank_diameter_mm": 9.4742,
+                "reach_mm": 152.4,
+            },
+            r"tool 'drill'\.reach_mm: requires flute_length_mm to bound cutting length",
         ),
         (
             {
@@ -311,7 +351,9 @@ def test_reduced_shank_invariants_refuse_even_without_depth_mm(tool_override, me
 )
 def test_invalid_shank_or_reach_refuses_in_sizing(field, bad):
     loaded = _plan("other", drill=11.1379)
-    loaded.data["tools"][0].update(shank_diameter_mm=9.4742, reach_mm=152.4)
+    loaded.data["tools"][0].update(
+        flute_length_mm=44.45, shank_diameter_mm=9.4742, reach_mm=152.4
+    )
     loaded.data["tools"][0][field] = bad
     with pytest.raises(
         CheckError, match=rf"tool 'drill'\.{field}: expected a positive number in mm"
@@ -340,6 +382,7 @@ def test_cli_reduced_shank_reach_from_shop_and_plan_override(tmp_path, capsys):
         "[[tools]]\n{tool_body}\n"
         '[[setups]]\ntitle = "Ream"\nmachine = "Lathe"\n'
         '[[setups.operations]]\ntool = "reamer"\n'
+        "{drilling_line}"
         'instruction = "Ream bore (shank {{{{shop.tools.reamer-4385.shank_diameter_mm:in.4f}}}} in, '
         'reach {{{{shop.tools.reamer-4385.reach_mm:in.2f}}}} in)."\n'
         'sizing = {{ kind = "band", band_mm = [11.1252, 11.1506], depth_mm = {depth} }}\n'
@@ -353,6 +396,7 @@ def test_cli_reduced_shank_reach_from_shop_and_plan_override(tmp_path, capsys):
         template.format(
             params="",
             tool_body='id = "reamer"\nref = "reamer-4385"\n',
+            drilling_line='drilling = "none"\n',
             depth=72.0344,
         ),
         encoding="utf-8",
@@ -367,6 +411,7 @@ def test_cli_reduced_shank_reach_from_shop_and_plan_override(tmp_path, capsys):
         template.format(
             params="",
             tool_body='id = "reamer"\nref = "reamer-4385"\n',
+            drilling_line='drilling = "none"\n',
             depth=160.0,
         ),
         encoding="utf-8",
@@ -386,6 +431,7 @@ def test_cli_reduced_shank_reach_from_shop_and_plan_override(tmp_path, capsys):
                 'id = "reamer"\nref = "reamer-4385"\n'
                 'reach_mm = "{{process.reamer_choked_reach_mm}}"\n'
             ),
+            drilling_line='drilling = "none"\n',
             depth=72.0344,
         ),
         encoding="utf-8",
@@ -410,9 +456,28 @@ def test_cli_reduced_shank_reach_from_shop_and_plan_override(tmp_path, capsys):
                 'shank_diameter_mm = "{{process.reamer_shank_mm}}"\n'
                 'reach_mm = "{{process.reamer_choked_reach_mm}}"\n'
             ),
+            drilling_line='drilling = "none"\n',
             depth=72.0344,
         ),
         encoding="utf-8",
     )
     assert main(command) == 0
     assert out.exists()
+
+    # Twist drill (drilling = "twist_drill") refuses > flute_length_mm in tool_sizing alone.
+    out.unlink()
+    plan.write_text(
+        template.format(
+            params="",
+            tool_body='id = "reamer"\nref = "reamer-4385"\n',
+            drilling_line='drilling = "twist_drill"\n',
+            depth=72.0344,
+        ),
+        encoding="utf-8",
+    )
+    assert main(command) == 2
+    assert (
+        "tool 'reamer' flutes 44.45 mm are shorter than the 72.0344 mm cut"
+        in capsys.readouterr().err
+    )
+    assert not out.exists()
