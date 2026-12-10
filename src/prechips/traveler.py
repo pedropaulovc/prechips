@@ -87,7 +87,8 @@ def _zero_html(zero: dict) -> str:
         if axis in zero
     )
     return (
-        f'<table class="zero"><thead><tr><th>{head}</th><th>Zero at</th></tr>'
+        f'<table class="zero"><thead><tr><th scope="col">{head}</th>'
+        '<th scope="col">Zero at</th></tr>'
         f"</thead><tbody>{rows}</tbody></table>"
     )
 
@@ -1557,11 +1558,6 @@ th:last-child, td:last-child { padding-right: 0; }
 .tools td { width: 50%; }
 .tools td:nth-child(2) { padding-left: 0.1in; }
 .setup-heading { break-inside: avoid; break-after: avoid; }
-.zero { width: auto; margin: 0; }
-.zero th, .zero td { padding-right: 0.15in; }
-.zero th:last-child, .zero td:last-child { padding-right: 0; }
-.zero th:first-child, .zero td:first-child { white-space: nowrap; }
-.zero td:first-child { font-weight: bold; }
 .setup-heading.pictured { break-after: auto; }
 .setup-heading h2 { display: flex; justify-content: space-between; gap: 0.12in; }
 .machine { font-size: var(--body-size); font-weight: normal; text-align: right; }
@@ -1751,6 +1747,15 @@ OP_DIAGRAM_CSS = """\
 .op-group { break-inside: avoid; }
 .op-diagram { break-after: avoid; }
 .op-diagram > td { padding: 0; border-bottom: 0; }
+"""
+
+
+# Printed only on sheets with a setup zero table: the axis column stays on one
+# line and bold, the table only as wide as its text.
+ZERO_CSS = """\
+.zero { width: auto; margin: 0; }
+.zero th:first-child, .zero td:first-child { padding-right: 0.15in; white-space: nowrap; }
+.zero td:first-child { font-weight: bold; }
 """
 
 
@@ -2490,6 +2495,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
         (RICH_CSS if rich or notes else "")
         + (OP_DIAGRAM_CSS if op_diagrams else "")
         + (NOTES_CSS if notes else "")
+        + (ZERO_CSS if any("zero" in setup for setup in plan["setups"]) else "")
     )
     if extra:
         lines[style_at] = f"<style>{CSS}{extra}{running}</style></head><body>"

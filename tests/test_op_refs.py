@@ -508,6 +508,20 @@ def test_dangling_and_reversed_references_refuse(text, expected_fragment):
         check(loaded)
 
 
+def test_dangling_reference_in_a_setup_zero_refuses():
+    loaded = _plan(
+        [
+            {
+                "title": "One",
+                "zero": {"offset": "G54", "z": "the face cut in Op 40"},
+                "operations": [{"instruction": "Face."}],
+            }
+        ]
+    )
+    with pytest.raises(CheckError, match=re.escape("zero.z")):
+        check(loaded)
+
+
 def test_svg_text_openings_and_picture_cross_refs(tmp_path):
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'

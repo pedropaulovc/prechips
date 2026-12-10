@@ -378,6 +378,30 @@ def test_setup_zero_prints_one_row_per_axis_in_xyz_order(tmp_path):
         "Z0",
         "the top <face>",
     ]
+    assert ".zero {" in out.read_text(encoding="utf-8")
+
+
+def test_setup_zero_defaults_its_heading_and_binds_markup(tmp_path):
+    text = (
+        PLAN.replace(
+            'datum = "Top face; left end"',
+            'zero = { y = "the fixed jaw, `{{process.lift_mm}}` up" }',
+        )
+        + "\n[parameters]\nlift_mm = 2.5\n"
+    )
+    result, out = run_cli(tmp_path, text, "--profile", stock_free_profile(tmp_path))
+    assert result.returncode == 0, result.stderr
+    html = out.read_text(encoding="utf-8")
+    assert '<th scope="col">Axis</th>' in html
+    assert "<td>Y0</td><td>the fixed jaw, <code>2.5</code> up</td>" in html
+    assert "code {" in html
+    assert "Datum:" not in html
+
+
+def test_sheet_without_zero_carries_no_zero_style(tmp_path):
+    result, out = run_cli(tmp_path, PLAN, "--profile", stock_free_profile(tmp_path))
+    assert result.returncode == 0, result.stderr
+    assert ".zero" not in out.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
