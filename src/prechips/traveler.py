@@ -774,6 +774,77 @@ class LoadedPlan:
 
 _PART_ID = re.compile(r"[a-z][a-z0-9_]*")
 
+# An operation's stable ``id``: kebab-case, unique in the plan, never printed.
+_OP_ID = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+# ``{{op.ID}}`` prints the operation's number as ``Op 70``, ``{{op.ID:d}}``
+# the bare number, for lists and ranges (``Ops {{op.a:d}} and {{op.b:d}}``).
+_OP_TOKEN = re.compile(r"\{\{op\.([^{}:]*)(?::([^{}]*))?\}\}")
+
+
+def operation_numbers(plan: dict) -> dict[str, int]:
+    """Each operation id's printed number. Operations count 10, 20, ... in
+    route order across the setups, with an id or without, so an id names its
+    operation wherever inserting or removing another one moves it."""
+    numbers: dict[str, int] = {}
+    places: dict[str, str] = {}
+    number = 0
+    for index, setup in enumerate(_tables(plan, "setups", "plan"), 1):
+        where = f"setups[{index}]"
+        for op_index, operation in enumerate(_tables(setup, "operations", where), 1):
+            number += 10
+            if "id" not in operation:
+                continue
+            op_where = f"{where}.operations[{op_index}].id"
+            op_id = operation["id"]
+            if not isinstance(op_id, str) or not _OP_ID.fullmatch(op_id):
+                raise PlanError(
+                    f"{op_where}: expected a kebab-case id (lowercase letters "
+                    "and digits in words joined by single hyphens, starting "
+                    "with a letter)"
+                )
+            if op_id in numbers:
+                raise PlanError(
+                    f"{op_where}: duplicate operation id {op_id!r} "
+                    f"(also {places[op_id]})"
+                )
+            numbers[op_id] = number
+            places[op_id] = op_where
+    return numbers
+
+
+def bind_ops(text: str, numbers: dict[str, int], where: str | None = None) -> str:
+    """``text`` with each ``{{op.*}}`` token printed from ``numbers``
+    (``operation_numbers``); an unknown id or a format other than ``d`` is
+    refused."""
+
+    def replace(match: re.Match) -> str:
+        op_id, spec = match[1], match[2]
+        at = f"{where}: " if where else ""
+        if op_id not in numbers:
+            raise PlanError(f"{at}{match[0]}: no operation has id {op_id!r}")
+        if spec not in (None, "d"):
+            raise PlanError(f"{at}{match[0]}: an op token takes only the d format")
+        return str(numbers[op_id]) if spec else f"Op {numbers[op_id]}"
+
+    return _OP_TOKEN.sub(replace, text)
+
+
+def _bind_op_tokens(value: object, numbers: dict[str, int], where: str) -> object:
+    """``value`` with the ``{{op.*}}`` tokens of every string in it printed."""
+    if isinstance(value, str):
+        return bind_ops(value, numbers, where) if "{{op." in value else value
+    if isinstance(value, list):
+        return [
+            _bind_op_tokens(item, numbers, f"{where}[{index}]")
+            for index, item in enumerate(value, 1)
+        ]
+    if isinstance(value, dict):
+        return {
+            key: _bind_op_tokens(item, numbers, f"{where}.{key}")
+            for key, item in value.items()
+        }
+    return value
+
 
 def _parameters(parameters: object, where: str) -> None:
     if not isinstance(parameters, dict):
@@ -896,6 +967,14 @@ def _load_parts(
 def load_plan(path: Path) -> LoadedPlan:
     with path.open("rb") as source:
         plan = tomllib.load(source)
+    # An op token prints its operation's number, in any of the plan's text.
+    op_numbers = operation_numbers(plan)
+    plan = {
+        key: _bind_op_tokens(
+            value, op_numbers, key if isinstance(value, list | dict) else f"plan.{key}"
+        )
+        for key, value in plan.items()
+    }
     # The shop is read first: parameter, shop and fluid tokens bind from its tables.
     shop_path = None
     shop = {}
@@ -1251,6 +1330,7 @@ def load_plan(path: Path) -> LoadedPlan:
             _keys(
                 operation,
                 {
+                    "id",
                     "tool",
                     "settings",
                     "instruction",
@@ -1442,8 +1522,8 @@ def load_plan(path: Path) -> LoadedPlan:
                 f"{where}.material: expected the material this setup cuts, "
                 f"printed with it: {where}{at}.{field_name} {value!r} {reason}"
             )
-    # A picture's fluid tokens bind when it is drawn; they are checked here,
-    # and its setup uses their fluids, whichever profile prints it.
+    # A picture's fluid and op tokens bind when it is drawn; they are checked
+    # here, and its setup uses their fluids, whichever profile prints it.
     for number, setup in enumerate(plan["setups"], 1):
         for op_index, table in enumerate((setup, *setup["operations"])):
             if "diagram" not in table:
@@ -1460,6 +1540,8 @@ def load_plan(path: Path) -> LoadedPlan:
                 refs = fluid_refs(text)
             except CadError as error:
                 raise PlanError(f"{where}.diagram {file!r}: {error}") from error
+            if "{{op." in text:
+                bind_ops(text, op_numbers, f"{where}.diagram {file!r}")
             for ref in refs:
                 key, name = _fluid(
                     fluids,
@@ -1846,6 +1928,8 @@ def _diagram_html(
     fluid: FluidToken | None = None,
     supports: tuple[tuple[str, float, str], ...] = (),
     shop: dict | None = None,
+    *,
+    ops: dict[str, int],
 ) -> tuple[str, set[str]]:
     """Return a setup's or operation's picture figure and the roles it draws.
 
@@ -1856,6 +1940,8 @@ def _diagram_html(
     path = source_dir / diagram["file"]
     try:
         content = path.read_bytes()
+        if b"{{op." in content:
+            content = bind_ops(content.decode("utf-8"), ops).encode("utf-8")
         if scopes[0][0] is not None or b"{{" in content:
             from prechips.cad_diagrams import render_cad_svg
 
@@ -2230,6 +2316,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
     detailed = "detailed_instructions" in profile.features
     layout = StepLayout.SPACED if detailed else StepLayout.COMPACT
     pictures_on = "setup_diagrams" in profile.features
+    ops = operation_numbers(plan)
     operation_number = 0
     for setup_number, setup in enumerate(plan["setups"], 1):
         # The heading is a flex row: a title with markup is one item, its
@@ -2290,6 +2377,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 and loaded.fluid(materials.resolve("material_key", plan, setup)),
                 _beam_supports(setup.get("beam"), where),
                 loaded.shop_data if loaded.shop is not None else None,
+                ops=ops,
             )
             drawn |= roles
             # The picture stands beside the setup's facts at its own width
@@ -2343,6 +2431,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     ),
                     _beam_supports(operation.get("beam", setup.get("beam")), op_where),
                     loaded.shop_data if loaded.shop is not None else None,
+                    ops=ops,
                 )
                 drawn |= roles
                 op_diagrams = True

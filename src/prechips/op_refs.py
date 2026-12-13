@@ -23,8 +23,10 @@ Explicit references scoped to another document or traveler (e.g.
 are ignored, while local references (including ``this traveler's Setup 1``,
 ``this base bar's traveler (Setup 2)``, ``on the traveler (Setup 2)``,
 ``Setup 1 and its Op 20``, and ``Setup 4 here``) remain checked.
-Unreadable or missing SVG files are left to ``setup_diagrams`` / rendering
-when diagrams are enabled.
+Op tokens (``{{op.ID}}``) in a picture print before its text is read, so a
+picture opening with its own operation's token passes. Unreadable or missing
+SVG files are left to ``setup_diagrams`` / rendering when diagrams are
+enabled.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ from xml.etree import ElementTree
 from prechips.cad_diagrams import SVG_NS
 from prechips.checks import CheckError
 from prechips.diagram_clip import SKIPPED_SVG_TAGS
-from prechips.traveler import INLINE_BOLD, INLINE_CODE, INLINE_EM
+from prechips.traveler import INLINE_BOLD, INLINE_CODE, INLINE_EM, PlanError, bind_ops
 
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
@@ -664,11 +666,15 @@ def _join_svg_text(element: ElementTree.Element) -> str:
     return "".join(pieces).strip()
 
 
-def _svg_texts(svg_path: Path) -> list[tuple[str, str]]:
-    """Return ``[("title" | "text", text), ...]`` from a readable local SVG file."""
+def _svg_texts(svg_path: Path, ops: dict[str, int]) -> list[tuple[str, str]]:
+    """Return ``[("title" | "text", text), ...]`` from a readable local SVG file,
+    its op tokens printed from ``ops``."""
     try:
-        root = ElementTree.fromstring(svg_path.read_bytes())
-    except (OSError, ElementTree.ParseError):
+        content = svg_path.read_bytes()
+        if b"{{op." in content:
+            content = bind_ops(content.decode("utf-8"), ops).encode("utf-8")
+        root = ElementTree.fromstring(content)
+    except (OSError, UnicodeError, ElementTree.ParseError, PlanError):
         return []
     found: list[tuple[str, str]] = []
 
@@ -757,12 +763,15 @@ def check(plan: LoadedPlan) -> None:
     pictured_ops: set[int] = set()
     pictures: list[tuple[int, int | None, list[int], dict]] = []
 
+    ops: dict[str, int] = {}
     op_num = 0
     for setup_num, setup in enumerate(setups, 1):
         own_ops: list[int] = []
         for operation in setup.get("operations", ()):
             op_num += 10
             own_ops.append(op_num)
+            if "id" in operation:
+                ops[operation["id"]] = op_num
             if isinstance(operation.get("diagram"), dict):
                 pictured_ops.add(op_num)
                 pictures.append((setup_num, op_num, own_ops, operation["diagram"]))
@@ -806,7 +815,7 @@ def check(plan: LoadedPlan) -> None:
         )
         entries: list[tuple[str, str]] = []
         if isinstance(file_name, str) and file_name:
-            entries.extend(_svg_texts(source_dir / file_name))
+            entries.extend(_svg_texts(source_dir / file_name, ops))
         alt = diagram.get("alt")
         if isinstance(alt, str):
             entries.append(("alt", alt))
