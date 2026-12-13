@@ -1002,15 +1002,17 @@ def test_direct_loaded_plan_resolves_local_svg_op_ids_and_escapes_data_op(tmp_pa
     escaped = render_traveler(loaded, profile=PRO)
     assert 'data-op="a&quot;b&lt;c"' in escaped
 
-    # Direct LoadedPlan with an empty operations setup still passes check().
+    # Direct LoadedPlan with an empty operations setup before an invalid op id
+    # preserves original 1-based setup numbering and does not emit spurious SVG errors.
     data["setups"][0]["operations"][0]["id"] = "drill"
-    data["setups"].append({"title": "Empty", "machine": "Bench", "operations": []})
+    data["setups"].insert(0, {"title": "Empty", "machine": "Bench", "operations": []})
     check(loaded)
 
-    # Invalid op id on a directly constructed LoadedPlan reports CheckError, not PlanError.
-    data["setups"][0]["operations"][0]["id"] = "BAD_ID"
-    with pytest.raises(CheckError, match="expected a kebab-case id"):
+    data["setups"][1]["operations"][0]["id"] = "BAD_ID"
+    with pytest.raises(CheckError) as exc_info:
         check(loaded)
+    assert "setups[2].operations[1].id: expected a kebab-case id" in str(exc_info.value)
+    assert "no operation has id" not in str(exc_info.value)
 
 
 def test_cited_ops_resolve_cleanly_in_tool_labels_and_availability(tmp_path):
@@ -1018,7 +1020,11 @@ def test_cited_ops_resolve_cleanly_in_tool_labels_and_availability(tmp_path):
 
     (tmp_path / "plate").mkdir()
     (tmp_path / "plate" / "plan.toml").write_text(
-        '[[setups]]\n[[setups.operations]]\n[[setups.operations]]\nid = "tap-drill"\n',
+        "[[setups]]\n"
+        "[[setups.operations]]\n"
+        "[[setups.operations]]\n"
+        "[[setups.operations]]\n"
+        '[[setups.operations]]\nid = "tap-drill"\n',
         encoding="utf-8",
     )
     # Duplicate short labels that cite the same external op must still collide.
@@ -1035,3 +1041,36 @@ def test_cited_ops_resolve_cleanly_in_tool_labels_and_availability(tmp_path):
     )
     with pytest.raises(PlanError, match="short"):
         load_plan(dup_plan)
+
+    # Inventory-backed plan: derived "This job" note insertion, derived
+    # availability rows containing cited Op 40 (beyond local Op 10), authored
+    # notes citing Op 40, and mixed {{process.*}} + cited op prose all pass op_refs.
+    (tmp_path / "inv").mkdir()
+    (tmp_path / "inv" / "tools.toml").write_text(
+        '[tools.guide]\nname = "Guide"\nstatus = "to_order"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "shop.toml").write_text(
+        '[sheet]\ninventory = "inv"\n'
+        '[tools.guide]\nname = "Guide"\ndescription = "Shop guide"\n',
+        encoding="utf-8",
+    )
+    inv_plan = tmp_path / "inv_plan.toml"
+    inv_plan.write_text(
+        'title = "Inv"\npart = "DEMO"\nrevision = "A"\nmaterial = "Al"\nstock = "Bar"\n'
+        'shop = "shop.toml"\n'
+        '[plans]\nplate = "plate/plan.toml"\n'
+        "[parameters]\ndepth_mm = 6.35\n"
+        '[[notes]]\ntitle = "Authored"\nitems = ["Matches plate {{op.plate.tap-drill}}."]\n'
+        '[[tools]]\nid = "g"\nref = "guide"\nname = "Guide ({{op.plate.tap-drill}})"\n'
+        '[[setups]]\ntitle = "S"\nmachine = "Mill"\n'
+        '[[setups.operations]]\nid = "cut"\ntool = "g"\n'
+        'instruction = "Cut {{process.depth_mm:in.3f}} in per plate {{op.plate.tap-drill}} and {{op.cut}}."\n',
+        encoding="utf-8",
+    )
+    loaded = load_plan(inv_plan)
+    items = loaded.data["availability"]["items"]
+    assert any(item.label == "Guide (Op 40)" for item in items)
+    assert loaded.data["notes"][0]["title"] == "This job"
+    assert any("Guide (Op 40)" in row[1] for row in loaded.data["notes"][0]["rows"])
+    check(loaded)

@@ -765,10 +765,10 @@ def check(plan: LoadedPlan) -> None:
     data = plan.op_refs_data if plan.op_refs_data is not None else plan.data
     findings: list[str] = []
     try:
-        op_numbers = plan.resolved_op_numbers()
+        op_numbers: dict[str, int] | None = plan.resolved_op_numbers()
     except PlanError as error:
         findings.append(str(error))
-        op_numbers = {}
+        op_numbers = None
     setups = data.get("setups", ())
     valid_setups = set(range(1, len(setups) + 1))
     setup_ops: dict[int, list[int]] = {}
@@ -823,7 +823,7 @@ def check(plan: LoadedPlan) -> None:
             f"{f', Op {own_op}' if own_op is not None else ''})"
         )
         entries: list[tuple[str, str]] = []
-        if isinstance(file_name, str) and file_name:
+        if op_numbers is not None and isinstance(file_name, str) and file_name:
             try:
                 entries.extend(_svg_texts(source_dir / file_name, op_numbers))
             except PlanError as error:
