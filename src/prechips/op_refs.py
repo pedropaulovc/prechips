@@ -23,8 +23,10 @@ Explicit references scoped to another document or traveler (e.g.
 are ignored, while local references (including ``this traveler's Setup 1``,
 ``this base bar's traveler (Setup 2)``, ``on the traveler (Setup 2)``,
 ``Setup 1 and its Op 20``, and ``Setup 4 here``) remain checked.
-Unreadable or missing SVG files are left to ``setup_diagrams`` / rendering
-when diagrams are enabled.
+Op tokens (``{{op.ID}}``) in a picture print before its text is read, so a
+picture opening with its own operation's token passes. Unreadable or missing
+SVG files are left to ``setup_diagrams`` / rendering when diagrams are
+enabled.
 """
 
 from __future__ import annotations
@@ -38,7 +40,14 @@ from xml.etree import ElementTree
 from prechips.cad_diagrams import SVG_NS
 from prechips.checks import CheckError
 from prechips.diagram_clip import SKIPPED_SVG_TAGS
-from prechips.traveler import INLINE_BOLD, INLINE_CODE, INLINE_EM
+from prechips.traveler import (
+    INLINE_BOLD,
+    INLINE_CODE,
+    INLINE_EM,
+    CitedMode,
+    PlanError,
+    bind_ops_svg,
+)
 
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
@@ -664,11 +673,15 @@ def _join_svg_text(element: ElementTree.Element) -> str:
     return "".join(pieces).strip()
 
 
-def _svg_texts(svg_path: Path) -> list[tuple[str, str]]:
-    """Return ``[("title" | "text", text), ...]`` from a readable local SVG file."""
+def _svg_texts(svg_path: Path, ops: dict[str, int]) -> list[tuple[str, str]]:
+    """Return ``[("title" | "text", text), ...]`` from a readable local SVG file,
+    its local op tokens printed from ``ops`` and cross-plan citations masked
+    (a bad token raises ``PlanError``)."""
     try:
-        root = ElementTree.fromstring(svg_path.read_bytes())
-    except (OSError, ElementTree.ParseError):
+        root = ElementTree.fromstring(
+            bind_ops_svg(svg_path.read_bytes(), ops, cited=CitedMode.MASK)
+        )
+    except (OSError, UnicodeError, ElementTree.ParseError):
         return []
     found: list[tuple[str, str]] = []
 
@@ -749,7 +762,13 @@ def _check_picture_refs(
 
 def check(plan: LoadedPlan) -> None:
     """Refuse dangling or inconsistent Op/Setup cross-references in prose or SVGs."""
-    data = plan.data
+    data = plan.op_refs_data if plan.op_refs_data is not None else plan.data
+    findings: list[str] = []
+    try:
+        op_numbers: dict[str, int] | None = plan.resolved_op_numbers()
+    except PlanError as error:
+        findings.append(str(error))
+        op_numbers = None
     setups = data.get("setups", ())
     valid_setups = set(range(1, len(setups) + 1))
     setup_ops: dict[int, list[int]] = {}
@@ -774,7 +793,6 @@ def check(plan: LoadedPlan) -> None:
     valid_ops = {n for ops in setup_ops.values() for n in ops}
     max_op = max(valid_ops, default=0)
     max_setup = max(valid_setups, default=0)
-    findings: list[str] = []
 
     # 1. Printed plan prose (including diagram alt text).
     for where, text in _printed_plan_texts(data):
@@ -805,8 +823,11 @@ def check(plan: LoadedPlan) -> None:
             f"{f', Op {own_op}' if own_op is not None else ''})"
         )
         entries: list[tuple[str, str]] = []
-        if isinstance(file_name, str) and file_name:
-            entries.extend(_svg_texts(source_dir / file_name))
+        if op_numbers is not None and isinstance(file_name, str) and file_name:
+            try:
+                entries.extend(_svg_texts(source_dir / file_name, op_numbers))
+            except PlanError as error:
+                findings.append(f"{label}: {error}")
         alt = diagram.get("alt")
         if isinstance(alt, str):
             entries.append(("alt", alt))

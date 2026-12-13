@@ -43,7 +43,7 @@ Open either HTML file in a browser and print on Letter paper at 100% scale with 
 
 | Input | Role |
 | --- | --- |
-| Process plan (`PLAN.toml`) | Job metadata, `[parameters]`, `[[tools]]`, `[[setups]]`, `[[setups.operations]]`, optional coordinate tables, and `{{cad.*}}`, `{{process.*}}`, `{{shop.*}}`, and `{{fluid.*}}` tokens. Single parts bind `[cad]`; multi-part families bind `[[parts]]`. |
+| Process plan (`PLAN.toml`) | Job metadata, `[parameters]`, `[[tools]]`, `[[setups]]`, `[[setups.operations]]`, optional coordinate tables, and `{{cad.*}}`, `{{process.*}}`, `{{shop.*}}`, `{{fluid.*}}`, and `{{op.*}}` tokens. Single parts bind `[cad]`; multi-part families bind `[[parts]]`. |
 | CAD manifest (`.toml`, mm) | Drawing identity, general tolerances, and named model features read through an explicit adapter (`base_bar`, `flat_bar`, `drilled_block`, `turned_bush`, `turned_shaft`, `formed_blank`, `joined_hub`, plus demo-part adapters in [`src/prechips/`](https://github.com/pedropaulovc/prechips/tree/main/src/prechips)). No FreeCAD, STEP reader, or network access. |
 | Shop data (`shop.toml` or directory) | Shared machines, workholding, gauges, bonds (`[bonds.<key>]`), shop limits, tools, cutting settings, cutting fluids, stock records, reusable head notes, optional inventory overlay, and `[standing]` instructions. A directory path merges all non-dot `*.toml` files and refuses duplicate keys. |
 | Coefficient config ([`turning.toml`](https://github.com/pedropaulovc/prechips/blob/main/src/prechips/turning.toml)) | Editable Machinery's Handbook cutting-force, drill-thrust, beam-deflection, and drill-pecking tables for `aluminum`, `aluminum_6061`, `brass`, `bronze`, `steel_1018`, `steel_o1`, `stainless_304`, and `gray_iron`. Override any leaf with `--turning-config`. |
@@ -83,6 +83,8 @@ feed = "0.08 mm/rev"
 ```
 
 Text fields support inline `**bold**`, `*italic*`, and `` `code` `` markup. Operations can use either plain `instruction` (with optional `instruction_detailed` for `hobby`) or structured `steps` / `steps_detailed` arrays of `{ kind = "action" | "check" | "stop", text = "..." }`. A setup's work zero goes in `zero = { offset, x, y, z }` (each optional, at least one axis), printed as a table with one row per axis above the `datum` prose. For complete field schemas, binding formatters, shop and inventory sections, and generated-diagram attributes, see [`AGENTS.md`](https://github.com/pedropaulovc/prechips/blob/main/AGENTS.md), the module docstrings in [`src/prechips/`](https://github.com/pedropaulovc/prechips/tree/main/src/prechips), and the working plans in [`examples/`](https://github.com/pedropaulovc/prechips/tree/main/examples).
+
+Operations print as Op 10, 20, … in route order across the setups, so inserting or removing one renumbers every later one. An operation may carry a stable `id` (kebab-case such as `face-bottom`, unique in the plan, never printed), and any plan text or picture names it with `{{op.ID}}`, printed `Op 70`, or `{{op.ID:d}}`, printed `70`, for lists and ranges (`Ops {{op.face:d}}–{{op.drill:d}}`). Another plan's operation is cited as `{{op.NAME.ID}}` once a `[plans]` table names that plan (`NAME = "../other/plan.toml"`, relative to this plan). An unknown id or a malformed token is refused. `load_plan(path).op_numbers` gives each id's number (`operation_numbers(table)` from a plan's raw TOML table), and the sheet carries it unprinted as `data-op="ID"` on the operation's number cell.
 
 ## CLI
 

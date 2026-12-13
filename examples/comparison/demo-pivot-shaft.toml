@@ -254,6 +254,7 @@ settings = "shaft-face-hss-1018"
 cut_diameter_mm = "{{cad.journal_dia}}"
 
 [[setups.operations]]
+id = "north-cap"
 cut_kind = "other"
 speed_kind = "spindle"
 tool = "ball"
@@ -320,7 +321,7 @@ tool = "ball"
 drilling = "none"
 sizing = "other"
 instruction = "Finish south cap R{{cad.south_dome_radius:.2f}}; frame-edge-to-tip {{cad.south_frame_edge_to_tip:.2f}}. Apex Z{{cad.south_apex_z:.2f}}, pivot Z{{cad.south_sphere_center_z:.2f}}, base Z{{cad.south_base_z:.2f}}. Stop infeed at continuous rim-to-centre cut. Break rim ≤{{cad.edge_break_max:g}}; trial fit; oil."
-instruction_detailed = "Use Op 110 steps 1–4: set R{{cad.south_dome_radius:.2f}}, frame-edge-to-tip {{cad.south_frame_edge_to_tip:.2f}} mm. Touch apex Z{{cad.south_apex_z:.2f}} in the scribe datum and lock carriage; pivot Z{{cad.south_sphere_center_z:.2f}}. Sweep only base rim Z{{cad.south_base_z:.2f}} to apex. Stop infeed at continuous rim-to-centre cut: further infeed shortens the fitted end. Break rim ≤{{cad.edge_break_max:g}}; trial fit; oil."
+instruction_detailed = "Use {{op.north-cap}} steps 1–4: set R{{cad.south_dome_radius:.2f}}, frame-edge-to-tip {{cad.south_frame_edge_to_tip:.2f}} mm. Touch apex Z{{cad.south_apex_z:.2f}} in the scribe datum and lock carriage; pivot Z{{cad.south_sphere_center_z:.2f}}. Sweep only base rim Z{{cad.south_base_z:.2f}} to apex. Stop infeed at continuous rim-to-centre cut: further infeed shortens the fitted end. Break rim ≤{{cad.edge_break_max:g}}; trial fit; oil."
 settings = "shaft-dome-1018"
 inspection = "Dome height {{cad.south_dome_height_min:g}}–{{cad.south_dome_height_max:g}}; final length to actual ear fit."
 gauge_checks = [{ gauge = "calipers", band_mm = ["{{cad.south_dome_height_min}}", "{{cad.south_dome_height_max}}"] }]

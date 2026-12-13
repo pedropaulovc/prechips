@@ -118,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
             inputs.append(plan.cad.source)
         inputs.extend(cad.source for cad, _ in plan.parts.values())
         inputs.extend(plan.shop_files)
+        inputs.extend(plan.plan_files)
         if plan.shop is not None:
             _refuse_shop_toml(args.out, plan.shop)
         if plan.inventory is not None:
@@ -149,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         ):
             raise PlanError(
                 "output must not overwrite an input CAD source, profile, diagram, "
-                "shop or turning config"
+                "shop, cited plan or turning config"
             )
         config = None
         if readers:

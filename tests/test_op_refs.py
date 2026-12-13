@@ -1,5 +1,7 @@
 """Unit and CLI tests for the ``op_references`` cross-reference check."""
 
+import base64
+import html
 import re
 from pathlib import Path
 
@@ -619,6 +621,26 @@ def test_missing_svg_is_skipped_by_op_references(tmp_path):
     check(loaded)
 
 
+def test_a_bad_op_token_in_a_picture_is_a_finding(tmp_path):
+    (tmp_path / "s1.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 40">'
+        '<text class="title" x="10" y="20">{{op.gone}}: face</text></svg>',
+        encoding="utf-8",
+    )
+    loaded = _plan(
+        [
+            {
+                "title": "One",
+                "diagram": {"file": "s1.svg", "alt": "Setup 1 view."},
+                "operations": [{"instruction": "Face."}],
+            }
+        ],
+        path=tmp_path / "plan.toml",
+    )
+    with pytest.raises(CheckError, match="no operation has id 'gone'"):
+        check(loaded)
+
+
 def test_cli_enforces_op_references_and_supports_disable_check(tmp_path, capsys):
     plan = tmp_path / "plan.toml"
     out = tmp_path / "traveler.html"
@@ -753,3 +775,302 @@ def test_opening_order_g_title_inheritance_and_tspan_separation(tmp_path):
         )
         with pytest.raises(CheckError, match="opens with 'Op 30', not its own Op 20"):
             check(loaded)
+
+
+_ID_PLAN = """\
+title = "Block"
+part = "DEMO"
+revision = "A"
+material = "Al"
+stock = "Bar"
+note = "Ops {{{{op.face:d}}}}–{{{{op.drill:d}}}} in the vise."
+
+[[tools]]
+id = "t"
+description = "End mill"
+
+[[setups]]
+title = "Face"
+machine = "Mill"
+
+[[setups.operations]]
+id = "face"
+tool = "t"
+instruction = "Face; {{{{op.drill}}}} drills through."
+
+[[setups.operations]]
+tool = "t"
+instruction = "Spot."
+
+[[setups]]
+title = "Drill"
+machine = "Mill"
+
+[[setups.operations]]
+{drill_id}
+tool = "t"
+steps = [{{ kind = "check", text = "As {{{{op.face}}}} left it." }}]
+diagram = {{ file = "drill.svg", alt = "{{{{op.drill}}}}: drill." }}
+"""
+
+_ID_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 40">'
+    '<text class="title" x="10" y="20">{title}</text></svg>'
+)
+
+
+def _render_ids(
+    tmp_path, *, drill_id='id = "drill"', title="{{op.drill}}: drill", cites=""
+):
+    plan = tmp_path / "plan.toml"
+    out = tmp_path / "traveler.html"
+    profile = tmp_path / "profile.toml"
+    profile.write_text(
+        'name = "ids"\nfeatures = ["setup_diagrams"]\nenforce = ["op_references"]\n',
+        encoding="utf-8",
+    )
+    plan.write_text(_ID_PLAN.format(drill_id=drill_id) + cites, encoding="utf-8")
+    (tmp_path / "drill.svg").write_text(_ID_SVG.format(title=title), encoding="utf-8")
+    code = main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)])
+    return code, out
+
+
+def test_op_tokens_print_their_operations_numbers(tmp_path):
+
+    code, out = _render_ids(tmp_path)
+    assert code == 0
+    sheet = out.read_text(encoding="utf-8")
+    text = html.unescape(sheet)
+    # Op 30 is the second setup's first operation: ids do not change numbering.
+    assert "Ops 10–30 in the vise." in text
+    assert "Face; Op 30 drills through." in text
+    assert "As Op 10 left it." in text
+    assert 'alt="Op 30: drill."' in sheet
+    (svg,) = re.findall(r"base64,([A-Za-z0-9+/=]+)", sheet)
+    assert ">Op 30: drill<" in base64.b64decode(svg).decode("utf-8")
+    assert "{{op." not in text
+    # The number cell carries its op's id, unprinted.
+    assert '<td class="op-number" data-op="face">10</td>' in sheet
+    assert '<td class="op-number">20</td>' in sheet
+    assert '<td class="op-number" data-op="drill">30</td>' in sheet
+
+
+def test_a_picture_opening_with_another_ops_token_refuses(tmp_path, capsys):
+    code, _ = _render_ids(tmp_path, title="{{op.face}}: drill")
+    assert code == 2
+    assert "opens with 'Op 10', not its own Op 30" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("drill_id", "title", "message"),
+    [
+        (
+            'id = "face"',
+            "Drill",
+            "setups[2].operations[1].id: duplicate operation id 'face'",
+        ),
+        (
+            'id = "Drill_1"',
+            "Drill",
+            "setups[2].operations[1].id: expected a kebab-case id",
+        ),
+        ('id = "drill--1"', "Drill", "expected a kebab-case id"),
+        ("", "Drill", "plan.note: {{op.drill:d}}: no operation has id 'drill'"),
+        ('id = "drill"', "{{op.dril}}", "drill.svg': {{op.dril}}: no operation has id"),
+        ('id = "drill"', "{{op.drill:.1f}}", "takes only the d format"),
+        ('id = "drill"', "{{op.drill:d}", "malformed op token '{{op.drill:d}<"),
+        (
+            'id = "drill"',
+            "{{op.a{{op.drill}}}}",
+            "malformed op token '{{op.a{{op.drill}}}}<",
+        ),
+        ('id = "drill"', "{{{{op.drill}}}}", "malformed op token '{{op.drill}}}}<"),
+        ('id = "drill"', "{{{op.drill}}", "malformed op token '{{op.drill}}<"),
+        ('id = "drill"', "{{op.drill}}}", "malformed op token '{{op.drill}}}<"),
+    ],
+)
+def test_bad_op_ids_and_tokens_refuse(tmp_path, capsys, drill_id, title, message):
+    code, out = _render_ids(tmp_path, drill_id=drill_id, title=title)
+    assert code == 2
+    assert message in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_a_plan_cites_another_plans_ops_by_name_and_id(tmp_path, capsys):
+    (tmp_path / "plate").mkdir()
+    (tmp_path / "plate" / "plan.toml").write_text(
+        "[[setups]]\n"
+        "[[setups.operations]]\n"
+        "[[setups.operations]]\n"
+        "[[setups.operations]]\n"
+        '[[setups.operations]]\nid = "tap-drill"\n',
+        encoding="utf-8",
+    )
+    cites = '\n[plans]\nplate = "plate/plan.toml"\n'
+    # Cited op 40 exceeds this plan's Op 10-30, and appears in both prose
+    # (including a "'s picture" phrase) and an SVG title; op_references must
+    # not mis-validate it as a local op.
+    plan_file = tmp_path / "plan.toml"
+    out = tmp_path / "traveler.html"
+    profile = tmp_path / "profile.toml"
+    profile.write_text(
+        'name = "ids"\nfeatures = ["setup_diagrams"]\nenforce = ["op_references"]\n',
+        encoding="utf-8",
+    )
+    plan_text = _ID_PLAN.format(drill_id='id = "drill"').replace(
+        "Spot.",
+        "Pilot as the plate's {{op.plate.tap-drill}}; see the plate's {{op.plate.tap-drill}}'s picture.",
+    )
+    plan_file.write_text(plan_text + cites, encoding="utf-8")
+    (tmp_path / "drill.svg").write_text(
+        _ID_SVG.format(title="{{op.plate.tap-drill}}: pilot"), encoding="utf-8"
+    )
+    code = main(
+        ["traveler", str(plan_file), "--profile", str(profile), "--out", str(out)]
+    )
+    assert code == 0
+    sheet = out.read_text(encoding="utf-8")
+    assert "Pilot as the plate&#x27;s Op 40;" in sheet
+    (svg,) = re.findall(r"base64,([A-Za-z0-9+/=]+)", sheet)
+    assert ">Op 40: pilot<" in base64.b64decode(svg).decode("utf-8")
+
+    # --out must not overwrite a cited [plans] file.
+    code = main(
+        [
+            "traveler",
+            str(plan_file),
+            "--profile",
+            str(profile),
+            "--out",
+            str(tmp_path / "plate" / "plan.toml"),
+        ]
+    )
+    assert code == 2
+    assert "output must not overwrite" in capsys.readouterr().err
+
+    code, _ = _render_ids(tmp_path, title="{{op.plate.tap}}", cites=cites)
+    assert code == 2
+    assert (
+        "{{op.plate.tap}}: no operation has id 'plate.tap'" in capsys.readouterr().err
+    )
+
+    code, _ = _render_ids(
+        tmp_path, title="Drill", cites=cites.replace("plate/", "gone/")
+    )
+    assert code == 2
+    assert "prechips: plans.plate: " in capsys.readouterr().err
+
+
+def test_direct_loaded_plan_resolves_local_svg_op_ids_and_escapes_data_op(tmp_path):
+    from prechips.profiles import HOBBY, PRO
+    from prechips.traveler import LoadedPlan, render_traveler
+
+    (tmp_path / "op.svg").write_text(
+        _ID_SVG.format(title="{{op.drill}}: drill"), encoding="utf-8"
+    )
+    data = {
+        "title": "Direct",
+        "part": "DEMO",
+        "revision": "A",
+        "material": "Al",
+        "stock": "Bar",
+        "tools": [],
+        "setups": [
+            {
+                "title": "Cut",
+                "machine": "Mill",
+                "diagram": {"file": "op.svg", "alt": "Op 10: drill."},
+                "operations": [
+                    {
+                        "id": "drill",
+                        "instruction": "Drill.",
+                        "diagram": {"file": "op.svg", "alt": "Op 10: drill."},
+                    }
+                ],
+            }
+        ],
+    }
+    loaded = LoadedPlan(data, tmp_path / "plan.toml", None, {}, None, {})
+    check(loaded)
+    html_out = render_traveler(loaded, profile=HOBBY)
+    svgs = re.findall(r"base64,([A-Za-z0-9+/=]+)", html_out)
+    assert len(svgs) == 2
+    for svg in svgs:
+        assert ">Op 10: drill<" in base64.b64decode(svg).decode("utf-8")
+
+    data["setups"][0]["operations"][0]["id"] = 'a"b<c'
+    escaped = render_traveler(loaded, profile=PRO)
+    assert 'data-op="a&quot;b&lt;c"' in escaped
+
+    # Direct LoadedPlan with an empty operations setup before an invalid op id
+    # preserves original 1-based setup numbering and does not emit spurious SVG errors.
+    data["setups"][0]["operations"][0]["id"] = "drill"
+    data["setups"].insert(0, {"title": "Empty", "machine": "Bench", "operations": []})
+    check(loaded)
+
+    data["setups"][1]["operations"][0]["id"] = "BAD_ID"
+    with pytest.raises(CheckError) as exc_info:
+        check(loaded)
+    assert "setups[2].operations[1].id: expected a kebab-case id" in str(exc_info.value)
+    assert "no operation has id" not in str(exc_info.value)
+
+
+def test_cited_ops_resolve_cleanly_in_tool_labels_and_availability(tmp_path):
+    from prechips.traveler import PlanError, load_plan
+
+    (tmp_path / "plate").mkdir()
+    (tmp_path / "plate" / "plan.toml").write_text(
+        "[[setups]]\n"
+        "[[setups.operations]]\n"
+        "[[setups.operations]]\n"
+        "[[setups.operations]]\n"
+        '[[setups.operations]]\nid = "tap-drill"\n',
+        encoding="utf-8",
+    )
+    # Duplicate short labels that cite the same external op must still collide.
+    dup_plan = tmp_path / "dup.toml"
+    dup_plan.write_text(
+        'title = "Dup"\npart = "DEMO"\nrevision = "A"\nmaterial = "Al"\nstock = "Bar"\n'
+        '[plans]\nplate = "plate/plan.toml"\n'
+        '[[tools]]\nid = "a"\nshort = "Guide ({{op.plate.tap-drill}})"\ndescription = "Guide A"\n'
+        '[[tools]]\nid = "b"\nshort = "Guide ({{op.plate.tap-drill}})"\ndescription = "Guide B"\n'
+        '[[setups]]\ntitle = "S"\nmachine = "Mill"\n'
+        '[[setups.operations]]\ntool = "a"\ninstruction = "Use a."\n'
+        '[[setups.operations]]\ntool = "b"\ninstruction = "Use b."\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(PlanError, match="short"):
+        load_plan(dup_plan)
+
+    # Inventory-backed plan: derived "This job" note insertion, derived
+    # availability rows containing cited Op 40 (beyond local Op 10), authored
+    # notes citing Op 40, and mixed {{process.*}} + cited op prose all pass op_refs.
+    (tmp_path / "inv").mkdir()
+    (tmp_path / "inv" / "tools.toml").write_text(
+        '[tools.guide]\nname = "Guide"\nstatus = "to_order"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "shop.toml").write_text(
+        '[sheet]\ninventory = "inv"\n'
+        '[tools.guide]\nname = "Guide"\ndescription = "Shop guide"\n',
+        encoding="utf-8",
+    )
+    inv_plan = tmp_path / "inv_plan.toml"
+    inv_plan.write_text(
+        'title = "Inv"\npart = "DEMO"\nrevision = "A"\nmaterial = "Al"\nstock = "Bar"\n'
+        'shop = "shop.toml"\n'
+        '[plans]\nplate = "plate/plan.toml"\n'
+        "[parameters]\ndepth_mm = 6.35\n"
+        '[[notes]]\ntitle = "Authored"\nitems = ["Matches plate {{op.plate.tap-drill}}."]\n'
+        '[[tools]]\nid = "g"\nref = "guide"\nname = "Guide ({{op.plate.tap-drill}})"\n'
+        '[[setups]]\ntitle = "S"\nmachine = "Mill"\n'
+        '[[setups.operations]]\nid = "cut"\ntool = "g"\n'
+        'instruction = "Cut {{process.depth_mm:in.3f}} in per plate {{op.plate.tap-drill}} and {{op.cut}}."\n',
+        encoding="utf-8",
+    )
+    loaded = load_plan(inv_plan)
+    items = loaded.data["availability"]["items"]
+    assert any(item.label == "Guide (Op 40)" for item in items)
+    assert loaded.data["notes"][0]["title"] == "This job"
+    assert any("Guide (Op 40)" in row[1] for row in loaded.data["notes"][0]["rows"])
+    check(loaded)
