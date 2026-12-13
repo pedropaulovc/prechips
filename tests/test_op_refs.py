@@ -799,7 +799,9 @@ _ID_SVG = (
 )
 
 
-def _render_ids(tmp_path, *, drill_id='id = "drill"', title="{{op.drill}}: drill"):
+def _render_ids(
+    tmp_path, *, drill_id='id = "drill"', title="{{op.drill}}: drill", cites=""
+):
     plan = tmp_path / "plan.toml"
     out = tmp_path / "traveler.html"
     profile = tmp_path / "profile.toml"
@@ -807,7 +809,7 @@ def _render_ids(tmp_path, *, drill_id='id = "drill"', title="{{op.drill}}: drill
         'name = "ids"\nfeatures = ["setup_diagrams"]\nenforce = ["op_references"]\n',
         encoding="utf-8",
     )
-    plan.write_text(_ID_PLAN.format(drill_id=drill_id), encoding="utf-8")
+    plan.write_text(_ID_PLAN.format(drill_id=drill_id) + cites, encoding="utf-8")
     (tmp_path / "drill.svg").write_text(_ID_SVG.format(title=title), encoding="utf-8")
     code = main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)])
     return code, out
@@ -827,6 +829,10 @@ def test_op_tokens_print_their_operations_numbers(tmp_path):
     (svg,) = re.findall(r"base64,([A-Za-z0-9+/=]+)", sheet)
     assert ">Op 30: drill<" in base64.b64decode(svg).decode("utf-8")
     assert "{{op." not in text
+    # The number cell carries its op's id, unprinted.
+    assert '<td class="op-number" data-op="face">10</td>' in sheet
+    assert '<td class="op-number">20</td>' in sheet
+    assert '<td class="op-number" data-op="drill">30</td>' in sheet
 
 
 def test_a_picture_opening_with_another_ops_token_refuses(tmp_path, capsys):
@@ -859,3 +865,30 @@ def test_bad_op_ids_and_tokens_refuse(tmp_path, capsys, drill_id, title, message
     assert code == 2
     assert message in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_a_plan_cites_another_plans_ops_by_name_and_id(tmp_path, capsys):
+    (tmp_path / "plate").mkdir()
+    (tmp_path / "plate" / "plan.toml").write_text(
+        '[[setups]]\n[[setups.operations]]\n[[setups.operations]]\nid = "tap-drill"\n',
+        encoding="utf-8",
+    )
+    cites = '\n[plans]\nplate = "plate/plan.toml"\n'
+    code, out = _render_ids(
+        tmp_path, title="Pilot as the plate's {{op.plate.tap-drill}}", cites=cites
+    )
+    assert code == 0
+    (svg,) = re.findall(r"base64,([A-Za-z0-9+/=]+)", out.read_text(encoding="utf-8"))
+    assert ">Pilot as the plate's Op 20<" in base64.b64decode(svg).decode("utf-8")
+
+    code, _ = _render_ids(tmp_path, title="{{op.plate.tap}}", cites=cites)
+    assert code == 2
+    assert (
+        "{{op.plate.tap}}: no operation has id 'plate.tap'" in capsys.readouterr().err
+    )
+
+    code, _ = _render_ids(
+        tmp_path, title="Drill", cites=cites.replace("plate/", "gone/")
+    )
+    assert code == 2
+    assert "prechips: plans.plate: " in capsys.readouterr().err

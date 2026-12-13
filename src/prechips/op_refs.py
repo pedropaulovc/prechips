@@ -763,15 +763,12 @@ def check(plan: LoadedPlan) -> None:
     pictured_ops: set[int] = set()
     pictures: list[tuple[int, int | None, list[int], dict]] = []
 
-    ops: dict[str, int] = {}
     op_num = 0
     for setup_num, setup in enumerate(setups, 1):
         own_ops: list[int] = []
         for operation in setup.get("operations", ()):
             op_num += 10
             own_ops.append(op_num)
-            if "id" in operation:
-                ops[operation["id"]] = op_num
             if isinstance(operation.get("diagram"), dict):
                 pictured_ops.add(op_num)
                 pictures.append((setup_num, op_num, own_ops, operation["diagram"]))
@@ -815,7 +812,7 @@ def check(plan: LoadedPlan) -> None:
         )
         entries: list[tuple[str, str]] = []
         if isinstance(file_name, str) and file_name:
-            entries.extend(_svg_texts(source_dir / file_name, ops))
+            entries.extend(_svg_texts(source_dir / file_name, plan.op_numbers))
         alt = diagram.get("alt")
         if isinstance(alt, str):
             entries.append(("alt", alt))

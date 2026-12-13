@@ -762,6 +762,9 @@ class LoadedPlan:
     # Resolves the ``{{fluid.*}}`` tokens of the plan's pictures for a
     # material key (a setup's or operation's, from ``materials.resolve``).
     fluid: Callable[[str | None], FluidToken] | None = None
+    # Each op token's printed number, by the id it names (``NAME.ID`` for an
+    # operation of a plan the ``[plans]`` table cites).
+    op_numbers: dict[str, int] = field(default_factory=dict)
 
     def scopes(self, *tables: dict) -> list[tuple[CadData | None, dict]]:
         """The CAD data and parameters a picture is drawn from: the part the
@@ -844,6 +847,28 @@ def _bind_op_tokens(value: object, numbers: dict[str, int], where: str) -> objec
             for key, item in value.items()
         }
     return value
+
+
+def _cited_numbers(cited: object, path: Path) -> dict[str, int]:
+    """``NAME.ID`` -> the printed number of each operation id of the plans the
+    ``[plans]`` table names (``NAME = "other/plan.toml"``, relative to this
+    plan), so text can cite another plan's operation as ``{{op.NAME.ID}}``."""
+    if not isinstance(cited, dict):
+        raise PlanError("plans: expected a table of plan files")
+    numbers: dict[str, int] = {}
+    for name in cited:
+        where = f"plans.{name}"
+        if not _OP_ID.fullmatch(name):
+            raise PlanError(f"{where}: expected a kebab-case name")
+        file = path.parent / _text(cited, name, "plans")
+        try:
+            with file.open("rb") as source:
+                other = tomllib.load(source)
+            ids = operation_numbers(other)
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError, PlanError) as error:
+            raise PlanError(f"{where}: {error}") from error
+        numbers |= {f"{name}.{op_id}": number for op_id, number in ids.items()}
+    return numbers
 
 
 def _parameters(parameters: object, where: str) -> None:
@@ -969,6 +994,8 @@ def load_plan(path: Path) -> LoadedPlan:
         plan = tomllib.load(source)
     # An op token prints its operation's number, in any of the plan's text.
     op_numbers = operation_numbers(plan)
+    if "plans" in plan:
+        op_numbers |= _cited_numbers(plan.pop("plans"), path)
     plan = {
         key: _bind_op_tokens(
             value, op_numbers, key if isinstance(value, list | dict) else f"plan.{key}"
@@ -1595,6 +1622,7 @@ def load_plan(path: Path) -> LoadedPlan:
         titles,
         inventory_path,
         drawn,
+        op_numbers,
     )
 
 
@@ -2316,7 +2344,6 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
     detailed = "detailed_instructions" in profile.features
     layout = StepLayout.SPACED if detailed else StepLayout.COMPACT
     pictures_on = "setup_diagrams" in profile.features
-    ops = operation_numbers(plan)
     operation_number = 0
     for setup_number, setup in enumerate(plan["setups"], 1):
         # The heading is a flex row: a title with markup is one item, its
@@ -2377,7 +2404,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 and loaded.fluid(materials.resolve("material_key", plan, setup)),
                 _beam_supports(setup.get("beam"), where),
                 loaded.shop_data if loaded.shop is not None else None,
-                ops=ops,
+                ops=loaded.op_numbers,
             )
             drawn |= roles
             # The picture stands beside the setup's facts at its own width
@@ -2431,7 +2458,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     ),
                     _beam_supports(operation.get("beam", setup.get("beam")), op_where),
                     loaded.shop_data if loaded.shop is not None else None,
-                    ops=ops,
+                    ops=loaded.op_numbers,
                 )
                 drawn |= roles
                 op_diagrams = True
@@ -2472,8 +2499,12 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 cell += (
                     f'<div class="text setting-value op-feed">{"; ".join(corner)}</div>'
                 )
+            # An operation's id rides on its number's cell, unprinted, so a
+            # reader of the sheet can find the number an id prints as.
+            op_id = f' data-op="{operation["id"]}"' if "id" in operation else ""
             lines.append(
-                f'{reopen}<tr><td class="op-number">{operation_number}</td>{cell}{work}'
+                f'{reopen}<tr><td class="op-number"{op_id}>{operation_number}</td>'
+                f"{cell}{work}"
             )
             body = "rows"
             if "turning_step" in operation:
