@@ -674,9 +674,12 @@ def _join_svg_text(element: ElementTree.Element) -> str:
 
 def _svg_texts(svg_path: Path, ops: dict[str, int]) -> list[tuple[str, str]]:
     """Return ``[("title" | "text", text), ...]`` from a readable local SVG file,
-    its op tokens printed from ``ops`` (a bad token raises ``PlanError``)."""
+    its local op tokens printed from ``ops`` and cross-plan citations masked
+    (a bad token raises ``PlanError``)."""
     try:
-        root = ElementTree.fromstring(bind_ops_svg(svg_path.read_bytes(), ops))
+        root = ElementTree.fromstring(
+            bind_ops_svg(svg_path.read_bytes(), ops, mask_cited=True)
+        )
     except (OSError, UnicodeError, ElementTree.ParseError):
         return []
     found: list[tuple[str, str]] = []
@@ -758,7 +761,8 @@ def _check_picture_refs(
 
 def check(plan: LoadedPlan) -> None:
     """Refuse dangling or inconsistent Op/Setup cross-references in prose or SVGs."""
-    data = plan.data
+    data = plan.op_refs_data if plan.op_refs_data is not None else plan.data
+    op_numbers = plan.resolved_op_numbers()
     setups = data.get("setups", ())
     valid_setups = set(range(1, len(setups) + 1))
     setup_ops: dict[int, list[int]] = {}
@@ -816,7 +820,7 @@ def check(plan: LoadedPlan) -> None:
         entries: list[tuple[str, str]] = []
         if isinstance(file_name, str) and file_name:
             try:
-                entries.extend(_svg_texts(source_dir / file_name, plan.op_numbers))
+                entries.extend(_svg_texts(source_dir / file_name, op_numbers))
             except PlanError as error:
                 findings.append(f"{label}: {error}")
         alt = diagram.get("alt")

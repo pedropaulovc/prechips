@@ -765,6 +765,25 @@ class LoadedPlan:
     # Each op token's printed number, by the id it names (``NAME.ID`` for an
     # operation of a plan the ``[plans]`` table cites).
     op_numbers: dict[str, int] = field(default_factory=dict)
+    # The plan files read for ``[plans]`` citations, if any.
+    plan_files: list[Path] = field(default_factory=list)
+    # ``data`` with cross-plan ``{{op.NAME.ID}}`` citations masked out so
+    # ``op_refs`` checks only local references; ``None`` when none were cited.
+    op_refs_data: dict | None = None
+
+    def resolved_op_numbers(self) -> dict[str, int]:
+        """``op_numbers``, falling back to ``operation_numbers(self.data)`` for
+        directly constructed ``LoadedPlan`` instances whose ops carry ``id``."""
+        if self.op_numbers:
+            return self.op_numbers
+        if any(
+            isinstance(op, dict) and "id" in op
+            for setup in self.data.get("setups", ())
+            if isinstance(setup, dict)
+            for op in setup.get("operations", ())
+        ):
+            return operation_numbers(self.data)
+        return {}
 
     def scopes(self, *tables: dict) -> list[tuple[CadData | None, dict]]:
         """The CAD data and parameters a picture is drawn from: the part the
@@ -781,7 +800,8 @@ _PART_ID = re.compile(r"[a-z][a-z0-9_]*")
 _OP_ID = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 # ``{{op.ID}}`` prints the operation's number as ``Op 70``, ``{{op.ID:d}}``
 # the bare number, for lists and ranges (``Ops {{op.a:d}} and {{op.b:d}}``).
-_OP_TOKEN = re.compile(r"\{\{op\.([^{}:]*)(?::([^{}]*))?\}\}")
+_OP_TOKEN = re.compile(r"(?<!\{)\{\{op\.([^{}:]*)(?::([^{}]*))?\}\}(?!\})")
+_CITED_SENTINEL = re.compile(r"\x00cited:(\d+)\x00")
 
 
 def operation_numbers(plan: dict) -> dict[str, int]:
@@ -817,7 +837,14 @@ def operation_numbers(plan: dict) -> dict[str, int]:
     return numbers
 
 
-def bind_ops(text: str, numbers: dict[str, int], where: str | None = None) -> str:
+def bind_ops(
+    text: str,
+    numbers: dict[str, int],
+    where: str | None = None,
+    *,
+    mask_cited: bool = False,
+    cited_sentinels: list[str] | None = None,
+) -> str:
     """``text`` with each ``{{op.*}}`` token printed from ``numbers`` (a
     loaded plan's ``op_numbers``); an unknown id, a format other than ``d`` or
     a malformed token is refused."""
@@ -831,7 +858,15 @@ def bind_ops(text: str, numbers: dict[str, int], where: str | None = None) -> st
             raise PlanError(f"{at}{match[0]}: no operation has id {op_id!r}")
         if spec not in (None, "d"):
             raise PlanError(f"{at}{match[0]}: an op token takes only the d format")
-        return str(numbers[op_id]) if spec else f"Op {numbers[op_id]}"
+        rendered = str(numbers[op_id]) if spec else f"Op {numbers[op_id]}"
+        if "." in op_id:
+            if mask_cited:
+                return "cited"
+            if cited_sentinels is not None:
+                index = len(cited_sentinels)
+                cited_sentinels.append(rendered)
+                return f"\x00cited:{index}\x00"
+        return rendered
 
     # Check the authored syntax first: whatever the tokens leave holds no op token.
     remainder = _OP_TOKEN.sub("", text)
@@ -840,50 +875,80 @@ def bind_ops(text: str, numbers: dict[str, int], where: str | None = None) -> st
     return _OP_TOKEN.sub(replace, text)
 
 
-def bind_ops_svg(content: bytes, numbers: dict[str, int]) -> bytes:
+def bind_ops_svg(
+    content: bytes, numbers: dict[str, int], *, mask_cited: bool = False
+) -> bytes:
     """A picture's SVG bytes with its op tokens printed (``bind_ops``)."""
     if b"{{op." not in content:
         return content
-    return bind_ops(content.decode("utf-8"), numbers).encode("utf-8")
+    return bind_ops(content.decode("utf-8"), numbers, mask_cited=mask_cited).encode(
+        "utf-8"
+    )
 
 
-def _bind_op_tokens(value: object, numbers: dict[str, int], where: str) -> object:
+def _bind_op_tokens(
+    value: object,
+    numbers: dict[str, int],
+    where: str,
+    cited_sentinels: list[str] | None = None,
+) -> object:
     """``value`` with the ``{{op.*}}`` tokens of every string in it printed."""
     if isinstance(value, str):
-        return bind_ops(value, numbers, where)
+        return bind_ops(value, numbers, where, cited_sentinels=cited_sentinels)
     if isinstance(value, list):
         return [
-            _bind_op_tokens(item, numbers, f"{where}[{index}]")
+            _bind_op_tokens(item, numbers, f"{where}[{index}]", cited_sentinels)
             for index, item in enumerate(value, 1)
         ]
     if isinstance(value, dict):
         return {
-            key: _bind_op_tokens(item, numbers, f"{where}.{key}")
+            key: _bind_op_tokens(item, numbers, f"{where}.{key}", cited_sentinels)
             for key, item in value.items()
         }
     return value
 
 
-def _cited_numbers(cited: object, path: Path) -> dict[str, int]:
+def _resolve_cited(value: object, sentinels: list[str], *, mask: bool) -> object:
+    """Replace cited-op sentinels with their rendered text (or ``"cited"``)."""
+    if isinstance(value, str):
+        if "\x00cited:" not in value:
+            return value
+        return _CITED_SENTINEL.sub(
+            lambda m: "cited" if mask else sentinels[int(m[1])], value
+        )
+    if isinstance(value, list):
+        return [_resolve_cited(item, sentinels, mask=mask) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: _resolve_cited(item, sentinels, mask=mask)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _cited_numbers(cited: object, path: Path) -> tuple[dict[str, int], list[Path]]:
     """``NAME.ID`` -> the printed number of each operation id of the plans the
     ``[plans]`` table names (``NAME = "other/plan.toml"``, relative to this
-    plan), so text can cite another plan's operation as ``{{op.NAME.ID}}``."""
+    plan), plus the resolved cited plan paths, so text can cite another plan's
+    operation as ``{{op.NAME.ID}}``."""
     if not isinstance(cited, dict):
         raise PlanError("plans: expected a table of plan files")
     numbers: dict[str, int] = {}
+    files: list[Path] = []
     for name in cited:
         where = f"plans.{name}"
         if not _OP_ID.fullmatch(name):
             raise PlanError(f"{where}: expected a kebab-case name")
-        file = path.parent / _text(cited, name, "plans")
+        file = (path.parent / _text(cited, name, "plans")).resolve()
         try:
             with file.open("rb") as source:
                 other = tomllib.load(source)
             ids = operation_numbers(other)
         except (OSError, UnicodeError, tomllib.TOMLDecodeError, PlanError) as error:
             raise PlanError(f"{where}: {error}") from error
+        files.append(file)
         numbers |= {f"{name}.{op_id}": number for op_id, number in ids.items()}
-    return numbers
+    return numbers, files
 
 
 def _parameters(parameters: object, where: str) -> None:
@@ -1009,11 +1074,18 @@ def load_plan(path: Path) -> LoadedPlan:
         plan = tomllib.load(source)
     # An op token prints its operation's number, in any of the plan's text.
     op_numbers = operation_numbers(plan)
+    plan_files: list[Path] = []
+    cited_sentinels: list[str] | None = None
     if "plans" in plan:
-        op_numbers |= _cited_numbers(plan.pop("plans"), path)
+        cited_numbers, plan_files = _cited_numbers(plan.pop("plans"), path)
+        op_numbers |= cited_numbers
+        cited_sentinels = []
     plan = {
         key: _bind_op_tokens(
-            value, op_numbers, key if isinstance(value, list | dict) else f"plan.{key}"
+            value,
+            op_numbers,
+            key if isinstance(value, list | dict) else f"plan.{key}",
+            cited_sentinels,
         )
         for key, value in plan.items()
     }
@@ -1623,6 +1695,12 @@ def load_plan(path: Path) -> LoadedPlan:
         note = sheet.get(key, sheet["unproven_note"])
         if note:
             plan["unproven_note"] = note
+    op_refs_data: dict | None = None
+    if cited_sentinels:
+        op_refs_data = _resolve_cited(plan, cited_sentinels, mask=True)
+        plan = _resolve_cited(plan, cited_sentinels, mask=False)
+        labels = _resolve_cited(labels, cited_sentinels, mask=False)
+        titles = _resolve_cited(titles, cited_sentinels, mask=False)
     return LoadedPlan(
         plan,
         path.resolve(),
@@ -1637,6 +1715,8 @@ def load_plan(path: Path) -> LoadedPlan:
         inventory_path,
         drawn,
         op_numbers,
+        plan_files,
+        op_refs_data,
     )
 
 
@@ -2417,7 +2497,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 and loaded.fluid(materials.resolve("material_key", plan, setup)),
                 _beam_supports(setup.get("beam"), where),
                 loaded.shop_data if loaded.shop is not None else None,
-                ops=loaded.op_numbers,
+                ops=loaded.resolved_op_numbers(),
             )
             drawn |= roles
             # The picture stands beside the setup's facts at its own width
@@ -2471,7 +2551,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     ),
                     _beam_supports(operation.get("beam", setup.get("beam")), op_where),
                     loaded.shop_data if loaded.shop is not None else None,
-                    ops=loaded.op_numbers,
+                    ops=loaded.resolved_op_numbers(),
                 )
                 drawn |= roles
                 op_diagrams = True
@@ -2514,7 +2594,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 )
             # An operation's id rides on its number's cell, unprinted, so a
             # reader of the sheet can find the number an id prints as.
-            op_id = f' data-op="{operation["id"]}"' if "id" in operation else ""
+            op_id = f' data-op="{_html(operation["id"])}"' if "id" in operation else ""
             lines.append(
                 f'{reopen}<tr><td class="op-number"{op_id}>{operation_number}</td>'
                 f"{cell}{work}"

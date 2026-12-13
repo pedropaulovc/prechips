@@ -879,7 +879,14 @@ def test_a_picture_opening_with_another_ops_token_refuses(tmp_path, capsys):
         ('id = "drill"', "{{op.dril}}", "drill.svg': {{op.dril}}: no operation has id"),
         ('id = "drill"', "{{op.drill:.1f}}", "takes only the d format"),
         ('id = "drill"', "{{op.drill:d}", "malformed op token '{{op.drill:d}<"),
-        ('id = "drill"', "{{op.a{{op.drill}}}}", "malformed op token '{{op.a}}<"),
+        (
+            'id = "drill"',
+            "{{op.a{{op.drill}}}}",
+            "malformed op token '{{op.a{{op.drill}}}}<",
+        ),
+        ('id = "drill"', "{{{{op.drill}}}}", "malformed op token '{{op.drill}}}}<"),
+        ('id = "drill"', "{{{op.drill}}", "malformed op token '{{op.drill}}<"),
+        ('id = "drill"', "{{op.drill}}}", "malformed op token '{{op.drill}}}<"),
     ],
 )
 def test_bad_op_ids_and_tokens_refuse(tmp_path, capsys, drill_id, title, message):
@@ -892,16 +899,54 @@ def test_bad_op_ids_and_tokens_refuse(tmp_path, capsys, drill_id, title, message
 def test_a_plan_cites_another_plans_ops_by_name_and_id(tmp_path, capsys):
     (tmp_path / "plate").mkdir()
     (tmp_path / "plate" / "plan.toml").write_text(
-        '[[setups]]\n[[setups.operations]]\n[[setups.operations]]\nid = "tap-drill"\n',
+        "[[setups]]\n"
+        "[[setups.operations]]\n"
+        "[[setups.operations]]\n"
+        "[[setups.operations]]\n"
+        '[[setups.operations]]\nid = "tap-drill"\n',
         encoding="utf-8",
     )
     cites = '\n[plans]\nplate = "plate/plan.toml"\n'
-    code, out = _render_ids(
-        tmp_path, title="Pilot as the plate's {{op.plate.tap-drill}}", cites=cites
+    # Cited op 40 exceeds this plan's Op 10-30, and appears in both prose
+    # (including a "'s picture" phrase) and an SVG title; op_references must
+    # not mis-validate it as a local op.
+    plan_file = tmp_path / "plan.toml"
+    out = tmp_path / "traveler.html"
+    profile = tmp_path / "profile.toml"
+    profile.write_text(
+        'name = "ids"\nfeatures = ["setup_diagrams"]\nenforce = ["op_references"]\n',
+        encoding="utf-8",
+    )
+    plan_text = _ID_PLAN.format(drill_id='id = "drill"').replace(
+        "Spot.",
+        "Pilot as the plate's {{op.plate.tap-drill}}; see the plate's {{op.plate.tap-drill}}'s picture.",
+    )
+    plan_file.write_text(plan_text + cites, encoding="utf-8")
+    (tmp_path / "drill.svg").write_text(
+        _ID_SVG.format(title="{{op.plate.tap-drill}}: pilot"), encoding="utf-8"
+    )
+    code = main(
+        ["traveler", str(plan_file), "--profile", str(profile), "--out", str(out)]
     )
     assert code == 0
-    (svg,) = re.findall(r"base64,([A-Za-z0-9+/=]+)", out.read_text(encoding="utf-8"))
-    assert ">Pilot as the plate's Op 20<" in base64.b64decode(svg).decode("utf-8")
+    sheet = out.read_text(encoding="utf-8")
+    assert "Pilot as the plate&#x27;s Op 40;" in sheet
+    (svg,) = re.findall(r"base64,([A-Za-z0-9+/=]+)", sheet)
+    assert ">Op 40: pilot<" in base64.b64decode(svg).decode("utf-8")
+
+    # --out must not overwrite a cited [plans] file.
+    code = main(
+        [
+            "traveler",
+            str(plan_file),
+            "--profile",
+            str(profile),
+            "--out",
+            str(tmp_path / "plate" / "plan.toml"),
+        ]
+    )
+    assert code == 2
+    assert "output must not overwrite" in capsys.readouterr().err
 
     code, _ = _render_ids(tmp_path, title="{{op.plate.tap}}", cites=cites)
     assert code == 2
@@ -914,3 +959,45 @@ def test_a_plan_cites_another_plans_ops_by_name_and_id(tmp_path, capsys):
     )
     assert code == 2
     assert "prechips: plans.plate: " in capsys.readouterr().err
+
+
+def test_direct_loaded_plan_resolves_local_svg_op_ids_and_escapes_data_op(tmp_path):
+    from prechips.profiles import HOBBY, PRO
+    from prechips.traveler import LoadedPlan, render_traveler
+
+    (tmp_path / "op.svg").write_text(
+        _ID_SVG.format(title="{{op.drill}}: drill"), encoding="utf-8"
+    )
+    data = {
+        "title": "Direct",
+        "part": "DEMO",
+        "revision": "A",
+        "material": "Al",
+        "stock": "Bar",
+        "tools": [],
+        "setups": [
+            {
+                "title": "Cut",
+                "machine": "Mill",
+                "diagram": {"file": "op.svg", "alt": "Op 10: drill."},
+                "operations": [
+                    {
+                        "id": "drill",
+                        "instruction": "Drill.",
+                        "diagram": {"file": "op.svg", "alt": "Op 10: drill."},
+                    }
+                ],
+            }
+        ],
+    }
+    loaded = LoadedPlan(data, tmp_path / "plan.toml", None, {}, None, {})
+    check(loaded)
+    html_out = render_traveler(loaded, profile=HOBBY)
+    svgs = re.findall(r"base64,([A-Za-z0-9+/=]+)", html_out)
+    assert len(svgs) == 2
+    for svg in svgs:
+        assert ">Op 10: drill<" in base64.b64decode(svg).decode("utf-8")
+
+    data["setups"][0]["operations"][0]["id"] = 'a"b<c'
+    escaped = render_traveler(loaded, profile=PRO)
+    assert 'data-op="a&quot;b&lt;c"' in escaped
