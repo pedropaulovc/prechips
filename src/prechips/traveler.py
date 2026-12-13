@@ -881,7 +881,7 @@ def bind_ops(
     where: str | None = None,
     *,
     cited: CitedMode = CitedMode.RENDER,
-    seen_cited: list[bool] | None = None,
+    seen_cited: set[str] | None = None,
 ) -> str:
     """``text`` with each ``{{op.*}}`` token printed from ``numbers`` (a
     loaded plan's ``op_numbers``); an unknown id, a format other than ``d`` or
@@ -898,9 +898,11 @@ def bind_ops(
             raise PlanError(f"{at}{match[0]}: an op token takes only the d format")
         if "." in op_id:
             if seen_cited is not None:
-                seen_cited.append(True)
+                seen_cited.add(op_id)
             if cited is CitedMode.MASK:
-                return f"cited-{op_id}"
+                # Single \w-only identifier: unique per op_id with no internal
+                # word boundaries so op_refs cannot match trailing keywords.
+                return f"cited_{op_id.replace('-', '_').replace('.', '__')}_ref"
         return str(numbers[op_id]) if spec else f"Op {numbers[op_id]}"
 
     # Check the authored syntax first: whatever the tokens leave holds no op token.
@@ -931,7 +933,7 @@ def _bind_op_tokens(
     where: str,
     *,
     cited: CitedMode = CitedMode.RENDER,
-    seen_cited: list[bool] | None = None,
+    seen_cited: set[str] | None = None,
 ) -> object:
     """``value`` with the ``{{op.*}}`` tokens of every string in it printed."""
     if isinstance(value, str):
@@ -952,7 +954,9 @@ def _bind_op_tokens(
             key: _bind_op_tokens(
                 item,
                 numbers,
-                f"{where}.{key}",
+                f"{where}.{key}"
+                if where
+                else (key if isinstance(item, list | dict) else f"plan.{key}"),
                 cited=CitedMode.RENDER if key in _PATH_KEYS else cited,
                 seen_cited=None if key in _PATH_KEYS else seen_cited,
             )
@@ -1133,18 +1137,9 @@ def _load_plan_body(
     plan_files: list[Path],
     *,
     cited: CitedMode,
-) -> tuple[LoadedPlan, bool]:
-    seen_cited: list[bool] = []
-    plan = {
-        key: _bind_op_tokens(
-            value,
-            op_numbers,
-            key if isinstance(value, list | dict) else f"plan.{key}",
-            cited=CitedMode.RENDER if key in _PATH_KEYS else cited,
-            seen_cited=None if key in _PATH_KEYS else seen_cited,
-        )
-        for key, value in plan.items()
-    }
+) -> tuple[LoadedPlan, set[str]]:
+    seen_cited: set[str] | None = set() if cited is CitedMode.RENDER else None
+    plan = _bind_op_tokens(plan, op_numbers, "", cited=cited, seen_cited=seen_cited)
     # The shop is read first: parameter, shop and fluid tokens bind from its tables.
     shop_path = None
     shop = {}
@@ -1769,7 +1764,7 @@ def _load_plan_body(
             op_numbers,
             plan_files,
         ),
-        bool(seen_cited),
+        seen_cited or set(),
     )
 
 
