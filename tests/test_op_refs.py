@@ -621,7 +621,7 @@ def test_missing_svg_is_skipped_by_op_references(tmp_path):
     check(loaded)
 
 
-def test_a_bad_op_token_in_a_picture_is_a_finding(tmp_path):
+def test_a_bad_ref_token_in_a_picture_is_a_finding(tmp_path):
     (tmp_path / "s1.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 40">'
         '<text class="title" x="10" y="20">{{op.gone}}: face</text></svg>',
@@ -638,6 +638,14 @@ def test_a_bad_op_token_in_a_picture_is_a_finding(tmp_path):
         path=tmp_path / "plan.toml",
     )
     with pytest.raises(CheckError, match="no operation has id 'gone'"):
+        check(loaded)
+
+    (tmp_path / "s1.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 40">'
+        '<text class="title" x="10" y="20">{{setup.gone}}: face</text></svg>',
+        encoding="utf-8",
+    )
+    with pytest.raises(CheckError, match="no setup has id 'gone'"):
         check(loaded)
 
 
@@ -783,34 +791,38 @@ part = "DEMO"
 revision = "A"
 material = "Al"
 stock = "Bar"
-note = "Ops {{{{op.face:d}}}}–{{{{op.drill:d}}}} in the vise."
+note = "Setups {{{{setup.face:d}}}}–{{{{setup.drill:d}}}} and Ops {{{{op.face:d}}}}–{{{{op.drill:d}}}} in the vise."
 
 [[tools]]
 id = "t"
 description = "End mill"
 
 [[setups]]
+id = "face"
 title = "Face"
 machine = "Mill"
+diagram = {{ file = "face.svg", alt = "{{{{setup.face}}}}: face." }}
 
 [[setups.operations]]
 id = "face"
 tool = "t"
-instruction = "Face; {{{{op.drill}}}} drills through."
+instruction = "Face; {{{{setup.drill}}}} ({{{{op.drill}}}}) drills through."
 
 [[setups.operations]]
 tool = "t"
 instruction = "Spot."
 
 [[setups]]
+{drill_setup_id}
 title = "Drill"
 machine = "Mill"
+zero = {{ offset = "G54", z = "face cut in {{{{setup.face}}}}, {{{{op.face}}}}" }}
 
 [[setups.operations]]
 {drill_id}
 tool = "t"
-steps = [{{ kind = "check", text = "As {{{{op.face}}}} left it." }}]
-diagram = {{ file = "drill.svg", alt = "{{{{op.drill}}}}: drill." }}
+steps = [{{ kind = "check", text = "As {{{{setup.face}}}} / {{{{op.face}}}} left it." }}]
+diagram = {{ file = "drill.svg", alt = "{{{{setup.drill}}}}, {{{{op.drill}}}}: drill." }}
 """
 
 _ID_SVG = (
@@ -820,7 +832,13 @@ _ID_SVG = (
 
 
 def _render_ids(
-    tmp_path, *, drill_id='id = "drill"', title="{{op.drill}}: drill", cites=""
+    tmp_path,
+    *,
+    drill_setup_id='id = "drill"',
+    drill_id='id = "drill"',
+    face_title="{{setup.face}}: face",
+    title="{{setup.drill}}, {{op.drill}}: drill",
+    cites="",
 ):
     plan = tmp_path / "plan.toml"
     out = tmp_path / "traveler.html"
@@ -829,87 +847,227 @@ def _render_ids(
         'name = "ids"\nfeatures = ["setup_diagrams"]\nenforce = ["op_references"]\n',
         encoding="utf-8",
     )
-    plan.write_text(_ID_PLAN.format(drill_id=drill_id) + cites, encoding="utf-8")
+    plan.write_text(
+        _ID_PLAN.format(drill_setup_id=drill_setup_id, drill_id=drill_id) + cites,
+        encoding="utf-8",
+    )
+    (tmp_path / "face.svg").write_text(
+        _ID_SVG.format(title=face_title), encoding="utf-8"
+    )
     (tmp_path / "drill.svg").write_text(_ID_SVG.format(title=title), encoding="utf-8")
     code = main(["traveler", str(plan), "--profile", str(profile), "--out", str(out)])
     return code, out
 
 
-def test_op_tokens_print_their_operations_numbers(tmp_path):
+def test_setup_and_op_tokens_print_their_numbers(tmp_path):
+    from prechips.traveler import operation_numbers, ref_numbers, setup_numbers
 
     code, out = _render_ids(tmp_path)
     assert code == 0
     sheet = out.read_text(encoding="utf-8")
     text = html.unescape(sheet)
+    # Setup and op namespaces are independent: both may reuse "face" and "drill".
     # Op 30 is the second setup's first operation: ids do not change numbering.
-    assert "Ops 10–30 in the vise." in text
-    assert "Face; Op 30 drills through." in text
-    assert "As Op 10 left it." in text
-    assert 'alt="Op 30: drill."' in sheet
-    (svg,) = re.findall(r"base64,([A-Za-z0-9+/=]+)", sheet)
-    assert ">Op 30: drill<" in base64.b64decode(svg).decode("utf-8")
+    assert "Setups 1–2 and Ops 10–30 in the vise." in text
+    assert "Face; Setup 2 (Op 30) drills through." in text
+    assert "face cut in Setup 1, Op 10" in text
+    assert "As Setup 1 / Op 10 left it." in text
+    assert 'alt="Setup 1: face."' in sheet
+    assert 'alt="Setup 2, Op 30: drill."' in sheet
+    svgs = [
+        base64.b64decode(svg).decode("utf-8")
+        for svg in re.findall(r"base64,([A-Za-z0-9+/=]+)", sheet)
+    ]
+    assert len(svgs) == 2
+    assert ">Setup 1: face<" in svgs[0]
+    assert ">Setup 2, Op 30: drill<" in svgs[1]
+    assert "{{setup." not in text
     assert "{{op." not in text
-    # The number cell carries its op's id, unprinted.
+    # Setup and op ids ride unprinted on <section> and the op number cell.
+    assert '<section data-setup="face">' in sheet
+    assert '<section data-setup="drill">' in sheet
     assert '<td class="op-number" data-op="face">10</td>' in sheet
     assert '<td class="op-number">20</td>' in sheet
     assert '<td class="op-number" data-op="drill">30</td>' in sheet
 
+    raw = {
+        "setups": [
+            {"id": "face", "operations": [{"id": "face"}, {}]},
+            {"operations": [{}]},
+            {"id": "drill", "operations": [{"id": "drill"}]},
+        ]
+    }
+    assert setup_numbers(raw) == {"face": 1, "drill": 3}
+    assert operation_numbers(raw) == {"face": 10, "drill": 40}
+    assert ref_numbers(raw) == {
+        "setup": {"face": 1, "drill": 3},
+        "op": {"face": 10, "drill": 40},
+    }
 
-def test_a_picture_opening_with_another_ops_token_refuses(tmp_path, capsys):
+
+def test_a_picture_opening_with_another_setup_or_ops_token_refuses(tmp_path, capsys):
     code, _ = _render_ids(tmp_path, title="{{op.face}}: drill")
     assert code == 2
     assert "opens with 'Op 10', not its own Op 30" in capsys.readouterr().err
 
+    code, _ = _render_ids(tmp_path, face_title="{{setup.drill}}: face")
+    assert code == 2
+    assert "opens with 'Setup 2', not its own Setup 1" in capsys.readouterr().err
+
 
 @pytest.mark.parametrize(
-    ("drill_id", "title", "message"),
+    ("drill_setup_id", "drill_id", "title", "message"),
     [
         (
+            'id = "face"',
+            'id = "drill"',
+            "Drill",
+            "setups[2].id: duplicate setup id 'face'",
+        ),
+        (
+            'id = "Drill_1"',
+            'id = "drill"',
+            "Drill",
+            "setups[2].id: expected a kebab-case id",
+        ),
+        (
+            "",
+            'id = "drill"',
+            "Drill",
+            "plan.note: {{setup.drill:d}}: no setup has id 'drill'",
+        ),
+        (
+            'id = "drill"',
             'id = "face"',
             "Drill",
             "setups[2].operations[1].id: duplicate operation id 'face'",
         ),
         (
+            'id = "drill"',
             'id = "Drill_1"',
             "Drill",
             "setups[2].operations[1].id: expected a kebab-case id",
         ),
-        ('id = "drill--1"', "Drill", "expected a kebab-case id"),
-        ("", "Drill", "plan.note: {{op.drill:d}}: no operation has id 'drill'"),
-        ('id = "drill"', "{{op.dril}}", "drill.svg': {{op.dril}}: no operation has id"),
-        ('id = "drill"', "{{op.drill:.1f}}", "takes only the d format"),
-        ('id = "drill"', "{{op.drill:d}", "malformed op token '{{op.drill:d}<"),
+        ('id = "drill"', 'id = "drill--1"', "Drill", "expected a kebab-case id"),
         (
             'id = "drill"',
-            "{{op.a{{op.drill}}}}",
-            "malformed op token '{{op.a{{op.drill}}}}<",
+            "",
+            "Drill",
+            "plan.note: {{op.drill:d}}: no operation has id 'drill'",
         ),
-        ('id = "drill"', "{{{{op.drill}}}}", "malformed op token '{{op.drill}}}}<"),
-        ('id = "drill"', "{{{op.drill}}", "malformed op token '{{op.drill}}<"),
-        ('id = "drill"', "{{op.drill}}}", "malformed op token '{{op.drill}}}<"),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{op.dril}}",
+            "drill.svg': {{op.dril}}: no operation has id",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{setup.dril}}",
+            "drill.svg': {{setup.dril}}: no setup has id",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{op.drill:.1f}}",
+            "takes only the d format",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{setup.drill:.1f}}",
+            "takes only the d format",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{op.drill:d}",
+            "malformed reference token '{{op.drill:d}<",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{setup.drill:d}",
+            "malformed reference token '{{setup.drill:d}<",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{op.a{{op.drill}}}}",
+            "malformed reference token '{{op.a{{op.drill}}}}<",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{{{op.drill}}}}",
+            "malformed reference token '{{op.drill}}}}<",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{{{setup.drill}}}}",
+            "malformed reference token '{{setup.drill}}}}<",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{{setup.drill}}",
+            "malformed reference token '{{setup.drill}}<",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{setup.drill}}}",
+            "malformed reference token '{{setup.drill}}}<",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{{op.drill}}",
+            "malformed reference token '{{op.drill}}<",
+        ),
+        (
+            'id = "drill"',
+            'id = "drill"',
+            "{{op.drill}}}",
+            "malformed reference token '{{op.drill}}}<",
+        ),
     ],
 )
-def test_bad_op_ids_and_tokens_refuse(tmp_path, capsys, drill_id, title, message):
-    code, out = _render_ids(tmp_path, drill_id=drill_id, title=title)
+def test_bad_setup_and_op_ids_and_tokens_refuse(
+    tmp_path, capsys, drill_setup_id, drill_id, title, message
+):
+    code, out = _render_ids(
+        tmp_path, drill_setup_id=drill_setup_id, drill_id=drill_id, title=title
+    )
     assert code == 2
     assert message in capsys.readouterr().err
     assert not out.exists()
 
 
-def test_a_plan_cites_another_plans_ops_by_name_and_id(tmp_path, capsys):
+def test_a_plan_cites_another_plans_setups_and_ops_by_name_and_id(tmp_path, capsys):
     (tmp_path / "plate").mkdir()
     (tmp_path / "plate" / "plan.toml").write_text(
         "[[setups]]\n"
         "[[setups.operations]]\n"
+        "[[setups]]\n"
+        "[[setups.operations]]\n"
+        "[[setups]]\n"
+        'id = "tap-setup"\n'
         "[[setups.operations]]\n"
         "[[setups.operations]]\n"
-        '[[setups.operations]]\nid = "tap-drill"\n',
+        'id = "tap-op"\n'
+        "[[setups]]\n"
+        'id = "bore-mating"\n'
+        "[[setups.operations]]\n",
         encoding="utf-8",
     )
     cites = '\n[plans]\nplate = "plate/plan.toml"\n'
-    # Cited op 40 exceeds this plan's Op 10-30, and appears in both prose
-    # (including a "'s picture" phrase) and an SVG title; op_references must
-    # not mis-validate it as a local op.
+    # Cited Setup 3 / Op 40 exceed this plan's Setup 1-2 / Op 10-30, and appear
+    # in prose (including "'s picture" and keyword-suffixed ids like "tap-setup"
+    # and "tap-op") plus an SVG title; op_references must not mis-validate them
+    # as local references.
     plan_file = tmp_path / "plan.toml"
     out = tmp_path / "traveler.html"
     profile = tmp_path / "profile.toml"
@@ -917,22 +1075,51 @@ def test_a_plan_cites_another_plans_ops_by_name_and_id(tmp_path, capsys):
         'name = "ids"\nfeatures = ["setup_diagrams"]\nenforce = ["op_references"]\n',
         encoding="utf-8",
     )
-    plan_text = _ID_PLAN.format(drill_id='id = "drill"').replace(
+    plan_text = _ID_PLAN.format(
+        drill_setup_id='id = "drill"', drill_id='id = "drill"'
+    ).replace(
         "Spot.",
-        "Pilot as the plate's {{op.plate.tap-drill}}; see the plate's {{op.plate.tap-drill}}'s picture.",
+        "Pilot as the plate's {{setup.plate.tap-setup}} ({{op.plate.tap-op}}); "
+        "see {{setup.plate.tap-setup}}'s picture and {{op.plate.tap-op}}'s picture; "
+        "check {{setup.plate.tap-setup}} 99 and {{op.plate.tap-op}} 99.",
     )
     plan_file.write_text(plan_text + cites, encoding="utf-8")
+    (tmp_path / "face.svg").write_text(
+        _ID_SVG.format(title="{{setup.face}}: face"), encoding="utf-8"
+    )
     (tmp_path / "drill.svg").write_text(
-        _ID_SVG.format(title="{{op.plate.tap-drill}}: pilot"), encoding="utf-8"
+        _ID_SVG.format(title="{{setup.plate.tap-setup}}, {{op.plate.tap-op}}: pilot"),
+        encoding="utf-8",
     )
     code = main(
         ["traveler", str(plan_file), "--profile", str(profile), "--out", str(out)]
     )
     assert code == 0
     sheet = out.read_text(encoding="utf-8")
-    assert "Pilot as the plate&#x27;s Op 40;" in sheet
-    (svg,) = re.findall(r"base64,([A-Za-z0-9+/=]+)", sheet)
-    assert ">Op 40: pilot<" in base64.b64decode(svg).decode("utf-8")
+    assert "Pilot as the plate&#x27;s Setup 3 (Op 40);" in sheet
+    svgs = [
+        base64.b64decode(svg).decode("utf-8")
+        for svg in re.findall(r"base64,([A-Za-z0-9+/=]+)", sheet)
+    ]
+    assert ">Setup 3, Op 40: pilot<" in svgs[1]
+
+    # A cited id ending in "-mating" must not create a word boundary that hides
+    # a broken local "its Setup 99" / "its Op 99" reference later in the text.
+    bad_plan = tmp_path / "bad_mating.toml"
+    bad_plan.write_text(
+        _ID_PLAN.format(drill_setup_id='id = "drill"', drill_id='id = "drill"').replace(
+            "Spot.",
+            "After {{setup.plate.bore-mating}} part, run its Setup 99.",
+        )
+        + cites,
+        encoding="utf-8",
+    )
+    bad_out = tmp_path / "bad.html"
+    code = main(
+        ["traveler", str(bad_plan), "--profile", str(profile), "--out", str(bad_out)]
+    )
+    assert code == 2
+    assert "names Setup 99" in capsys.readouterr().err
 
     # --out must not overwrite a cited [plans] file.
     code = main(
@@ -954,6 +1141,10 @@ def test_a_plan_cites_another_plans_ops_by_name_and_id(tmp_path, capsys):
         "{{op.plate.tap}}: no operation has id 'plate.tap'" in capsys.readouterr().err
     )
 
+    code, _ = _render_ids(tmp_path, title="{{setup.plate.tap}}", cites=cites)
+    assert code == 2
+    assert "{{setup.plate.tap}}: no setup has id 'plate.tap'" in capsys.readouterr().err
+
     code, _ = _render_ids(
         tmp_path, title="Drill", cites=cites.replace("plate/", "gone/")
     )
@@ -961,12 +1152,12 @@ def test_a_plan_cites_another_plans_ops_by_name_and_id(tmp_path, capsys):
     assert "prechips: plans.plate: " in capsys.readouterr().err
 
 
-def test_direct_loaded_plan_resolves_local_svg_op_ids_and_escapes_data_op(tmp_path):
+def test_direct_loaded_plan_resolves_local_svg_ids_and_escapes_data_attrs(tmp_path):
     from prechips.profiles import HOBBY, PRO
     from prechips.traveler import LoadedPlan, render_traveler
 
     (tmp_path / "op.svg").write_text(
-        _ID_SVG.format(title="{{op.drill}}: drill"), encoding="utf-8"
+        _ID_SVG.format(title="{{setup.cut}}, {{op.drill}}: drill"), encoding="utf-8"
     )
     data = {
         "title": "Direct",
@@ -977,14 +1168,15 @@ def test_direct_loaded_plan_resolves_local_svg_op_ids_and_escapes_data_op(tmp_pa
         "tools": [],
         "setups": [
             {
+                "id": "cut",
                 "title": "Cut",
                 "machine": "Mill",
-                "diagram": {"file": "op.svg", "alt": "Op 10: drill."},
+                "diagram": {"file": "op.svg", "alt": "Setup 1, Op 10: drill."},
                 "operations": [
                     {
                         "id": "drill",
                         "instruction": "Drill.",
-                        "diagram": {"file": "op.svg", "alt": "Op 10: drill."},
+                        "diagram": {"file": "op.svg", "alt": "Setup 1, Op 10: drill."},
                     }
                 ],
             }
@@ -996,16 +1188,21 @@ def test_direct_loaded_plan_resolves_local_svg_op_ids_and_escapes_data_op(tmp_pa
     svgs = re.findall(r"base64,([A-Za-z0-9+/=]+)", html_out)
     assert len(svgs) == 2
     for svg in svgs:
-        assert ">Op 10: drill<" in base64.b64decode(svg).decode("utf-8")
+        assert ">Setup 1, Op 10: drill<" in base64.b64decode(svg).decode("utf-8")
 
+    data["setups"][0]["id"] = 's"1<x'
     data["setups"][0]["operations"][0]["id"] = 'a"b<c'
     escaped = render_traveler(loaded, profile=PRO)
+    assert '<section data-setup="s&quot;1&lt;x">' in escaped
     assert 'data-op="a&quot;b&lt;c"' in escaped
 
-    # Direct LoadedPlan with an empty operations setup before an invalid op id
-    # preserves original 1-based setup numbering and does not emit spurious SVG errors.
+    # Direct LoadedPlan with an empty operations setup before an invalid setup/op
+    # id preserves original 1-based setup numbering and emits no spurious SVG errors.
+    data["setups"][0]["id"] = "cut"
     data["setups"][0]["operations"][0]["id"] = "drill"
     data["setups"].insert(0, {"title": "Empty", "machine": "Bench", "operations": []})
+    data["setups"][1]["diagram"]["alt"] = "Setup 2, Op 10: drill."
+    data["setups"][1]["operations"][0]["diagram"]["alt"] = "Setup 2, Op 10: drill."
     check(loaded)
 
     data["setups"][1]["operations"][0]["id"] = "BAD_ID"
@@ -1014,26 +1211,37 @@ def test_direct_loaded_plan_resolves_local_svg_op_ids_and_escapes_data_op(tmp_pa
     assert "setups[2].operations[1].id: expected a kebab-case id" in str(exc_info.value)
     assert "no operation has id" not in str(exc_info.value)
 
+    data["setups"][1]["operations"][0]["id"] = "drill"
+    data["setups"][1]["id"] = "BAD_SETUP"
+    with pytest.raises(CheckError) as exc_info:
+        check(loaded)
+    assert "setups[2].id: expected a kebab-case id" in str(exc_info.value)
+    assert "no setup has id" not in str(exc_info.value)
 
-def test_cited_ops_resolve_cleanly_in_tool_labels_and_availability(tmp_path):
+
+def test_cited_refs_resolve_cleanly_in_tool_labels_and_availability(tmp_path):
     from prechips.traveler import PlanError, load_plan
 
     (tmp_path / "plate").mkdir()
     (tmp_path / "plate" / "plan.toml").write_text(
         "[[setups]]\n"
         "[[setups.operations]]\n"
+        "[[setups]]\n"
+        "[[setups.operations]]\n"
+        "[[setups]]\n"
+        'id = "tap-setup"\n'
         "[[setups.operations]]\n"
         "[[setups.operations]]\n"
-        '[[setups.operations]]\nid = "tap-drill"\n',
+        'id = "tap-drill"\n',
         encoding="utf-8",
     )
-    # Duplicate short labels that cite the same external op must still collide.
+    # Duplicate short labels that cite the same external setup/op must still collide.
     dup_plan = tmp_path / "dup.toml"
     dup_plan.write_text(
         'title = "Dup"\npart = "DEMO"\nrevision = "A"\nmaterial = "Al"\nstock = "Bar"\n'
         '[plans]\nplate = "plate/plan.toml"\n'
-        '[[tools]]\nid = "a"\nshort = "Guide ({{op.plate.tap-drill}})"\ndescription = "Guide A"\n'
-        '[[tools]]\nid = "b"\nshort = "Guide ({{op.plate.tap-drill}})"\ndescription = "Guide B"\n'
+        '[[tools]]\nid = "a"\nshort = "Guide ({{setup.plate.tap-setup}}, {{op.plate.tap-drill}})"\ndescription = "Guide A"\n'
+        '[[tools]]\nid = "b"\nshort = "Guide ({{setup.plate.tap-setup}}, {{op.plate.tap-drill}})"\ndescription = "Guide B"\n'
         '[[setups]]\ntitle = "S"\nmachine = "Mill"\n'
         '[[setups.operations]]\ntool = "a"\ninstruction = "Use a."\n'
         '[[setups.operations]]\ntool = "b"\ninstruction = "Use b."\n',
@@ -1043,8 +1251,9 @@ def test_cited_ops_resolve_cleanly_in_tool_labels_and_availability(tmp_path):
         load_plan(dup_plan)
 
     # Inventory-backed plan: derived "This job" note insertion, derived
-    # availability rows containing cited Op 40 (beyond local Op 10), authored
-    # notes citing Op 40, and mixed {{process.*}} + cited op prose all pass op_refs.
+    # availability rows containing cited Setup 3 / Op 40 (beyond local Setup 1 /
+    # Op 10), authored notes citing them, and mixed {{process.*}} + cited refs
+    # all pass op_refs.
     (tmp_path / "inv").mkdir()
     (tmp_path / "inv" / "tools.toml").write_text(
         '[tools.guide]\nname = "Guide"\nstatus = "to_order"\n',
@@ -1061,16 +1270,18 @@ def test_cited_ops_resolve_cleanly_in_tool_labels_and_availability(tmp_path):
         'shop = "shop.toml"\n'
         '[plans]\nplate = "plate/plan.toml"\n'
         "[parameters]\ndepth_mm = 6.35\n"
-        '[[notes]]\ntitle = "Authored"\nitems = ["Matches plate {{op.plate.tap-drill}}."]\n'
-        '[[tools]]\nid = "g"\nref = "guide"\nname = "Guide ({{op.plate.tap-drill}})"\n'
-        '[[setups]]\ntitle = "S"\nmachine = "Mill"\n'
+        '[[notes]]\ntitle = "Authored"\nitems = ["Matches plate {{setup.plate.tap-setup}} / {{op.plate.tap-drill}}."]\n'
+        '[[tools]]\nid = "g"\nref = "guide"\nname = "Guide ({{setup.plate.tap-setup}}, {{op.plate.tap-drill}})"\n'
+        '[[setups]]\nid = "main"\ntitle = "S"\nmachine = "Mill"\n'
         '[[setups.operations]]\nid = "cut"\ntool = "g"\n'
-        'instruction = "Cut {{process.depth_mm:in.3f}} in per plate {{op.plate.tap-drill}} and {{op.cut}}."\n',
+        'instruction = "Cut {{process.depth_mm:in.3f}} in per plate {{setup.plate.tap-setup}} / {{op.plate.tap-drill}} and {{setup.main}} / {{op.cut}}."\n',
         encoding="utf-8",
     )
     loaded = load_plan(inv_plan)
     items = loaded.data["availability"]["items"]
-    assert any(item.label == "Guide (Op 40)" for item in items)
+    assert any(item.label == "Guide (Setup 3, Op 40)" for item in items)
     assert loaded.data["notes"][0]["title"] == "This job"
-    assert any("Guide (Op 40)" in row[1] for row in loaded.data["notes"][0]["rows"])
+    assert any(
+        "Guide (Setup 3, Op 40)" in row[1] for row in loaded.data["notes"][0]["rows"]
+    )
     check(loaded)

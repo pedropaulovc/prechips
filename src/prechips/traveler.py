@@ -763,40 +763,44 @@ class LoadedPlan:
     # Resolves the ``{{fluid.*}}`` tokens of the plan's pictures for a
     # material key (a setup's or operation's, from ``materials.resolve``).
     fluid: Callable[[str | None], FluidToken] | None = None
-    # Each op token's printed number, by the id it names (``NAME.ID`` for an
-    # operation of a plan the ``[plans]`` table cites). ``None`` only for
-    # directly constructed instances that did not compute it.
-    op_numbers: dict[str, int] | None = None
+    # Each setup/op reference token's printed number, by kind ("setup", "op")
+    # and the id it names (``NAME.ID`` for one of a plan the ``[plans]`` table
+    # cites). ``None`` only for directly constructed instances that did not
+    # compute it.
+    ref_numbers: dict[str, dict[str, int]] | None = None
     # The plan files read for ``[plans]`` citations, if any.
     plan_files: list[Path] = field(default_factory=list)
-    # ``data`` with cross-plan ``{{op.NAME.ID}}`` citations masked out so
-    # ``op_refs`` checks only local references; ``None`` when none were cited.
+    # ``data`` with cross-plan ``{{setup.NAME.ID}}`` / ``{{op.NAME.ID}}``
+    # citations masked out so ``op_refs`` checks only local references;
+    # ``None`` when none were cited.
     op_refs_data: dict | None = None
 
-    def resolved_op_numbers(self) -> dict[str, int]:
-        """``op_numbers``, falling back to local op ids in ``self.data`` for
-        directly constructed ``LoadedPlan`` instances."""
-        if self.op_numbers is not None:
-            return self.op_numbers
+    def resolved_ref_numbers(self) -> dict[str, dict[str, int]]:
+        """``ref_numbers``, falling back to local setup/op ids in ``self.data``
+        for directly constructed ``LoadedPlan`` instances."""
+        if self.ref_numbers is not None:
+            return self.ref_numbers
         setups = self.data.get("setups")
         if not isinstance(setups, list):
-            return {}
-        numbers: dict[str, int] = {}
-        places: dict[str, str] = {}
+            return {"setup": {}, "op": {}}
+        numbers: dict[str, dict[str, int]] = {"setup": {}, "op": {}}
+        places: dict[tuple[str, str], str] = {}
         number = 0
         for index, setup in enumerate(setups, 1):
             if not isinstance(setup, dict):
                 continue
+            where = f"setups[{index}]"
+            _record_ref_id(setup, f"{where}.id", "setup", index, numbers, places)
             ops = setup.get("operations")
             if not isinstance(ops, list):
                 continue
-            where = f"setups[{index}]"
             for op_index, operation in enumerate(ops, 1):
                 number += 10
                 if isinstance(operation, dict):
-                    _record_op_id(
+                    _record_ref_id(
                         operation,
                         f"{where}.operations[{op_index}].id",
+                        "op",
                         number,
                         numbers,
                         places,
@@ -814,60 +818,67 @@ class LoadedPlan:
 
 _PART_ID = re.compile(r"[a-z][a-z0-9_]*")
 
-# An operation's stable ``id``: kebab-case, unique in the plan, never printed.
-_OP_ID = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
-# ``{{op.ID}}`` prints the operation's number as ``Op 70``, ``{{op.ID:d}}``
-# the bare number, for lists and ranges (``Ops {{op.a:d}} and {{op.b:d}}``).
-_OP_TOKEN = re.compile(r"(?<!\{)\{\{op\.([^{}:]*)(?::([^{}]*))?\}\}(?!\})")
+# A setup's or operation's stable ``id``: kebab-case, unique among the plan's
+# setups or its operations, never printed.
+_REF_ID = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+# ``{{setup.ID}}`` prints ``Setup 7`` and ``{{op.ID}}`` prints ``Op 70``;
+# ``:d`` prints the bare number, for lists and ranges.
+_REF_TOKEN = re.compile(r"(?<!\{)\{\{(setup|op)\.([^{}:]*)(?::([^{}]*))?\}\}(?!\})")
+_REF_START = re.compile(r"\{\{(?:setup|op)\.")
+_REF_WORDS = {"setup": ("setup", "Setup"), "op": ("operation", "Op")}
 
 
 class CitedMode(Enum):
-    """How ``bind_ops`` handles cross-plan ``{{op.NAME.ID}}`` tokens."""
+    """How ``bind_refs`` handles cross-plan ``{{setup.NAME.ID}}`` /
+    ``{{op.NAME.ID}}`` tokens."""
 
     RENDER = "render"
     MASK = "mask"
 
 
-def _record_op_id(
-    operation: dict,
-    op_where: str,
+def _record_ref_id(
+    table: dict,
+    where: str,
+    kind: str,
     number: int,
-    numbers: dict[str, int],
-    places: dict[str, str],
+    numbers: dict[str, dict[str, int]],
+    places: dict[tuple[str, str], str],
 ) -> None:
-    if "id" not in operation:
+    if "id" not in table:
         return
-    op_id = operation["id"]
-    if not isinstance(op_id, str) or not _OP_ID.fullmatch(op_id):
+    ref_id = table["id"]
+    if not isinstance(ref_id, str) or not _REF_ID.fullmatch(ref_id):
         raise PlanError(
-            f"{op_where}: expected a kebab-case id (lowercase letters "
+            f"{where}: expected a kebab-case id (lowercase letters "
             "and digits in words joined by single hyphens, starting "
             "with a letter)"
         )
-    if op_id in numbers:
+    if ref_id in numbers[kind]:
         raise PlanError(
-            f"{op_where}: duplicate operation id {op_id!r} (also {places[op_id]})"
+            f"{where}: duplicate {_REF_WORDS[kind][0]} id {ref_id!r} "
+            f"(also {places[kind, ref_id]})"
         )
-    numbers[op_id] = number
-    places[op_id] = op_where
+    numbers[kind][ref_id] = number
+    places[kind, ref_id] = where
 
 
-def operation_numbers(plan: dict) -> dict[str, int]:
-    """Each operation id's printed number, from a plan's TOML table (a loaded
-    plan keeps them, cited plans' too, as ``LoadedPlan.op_numbers``).
-    Operations count 10, 20, ... in route order across the setups, with an id
-    or without, so an id names its operation wherever inserting or removing
-    another one moves it."""
-    numbers: dict[str, int] = {}
-    places: dict[str, str] = {}
+def ref_numbers(plan: dict) -> dict[str, dict[str, int]]:
+    """Each setup id's and operation id's printed number, by kind (``"setup"``,
+    ``"op"``), from a plan's TOML table (a loaded plan keeps them, cited plans'
+    too, as ``LoadedPlan.ref_numbers``). Setups count 1, 2, ... and operations
+    10, 20, ... in route order across the setups, with an id or without."""
+    numbers: dict[str, dict[str, int]] = {"setup": {}, "op": {}}
+    places: dict[tuple[str, str], str] = {}
     number = 0
     for index, setup in enumerate(_tables(plan, "setups", "plan"), 1):
         where = f"setups[{index}]"
+        _record_ref_id(setup, f"{where}.id", "setup", index, numbers, places)
         for op_index, operation in enumerate(_tables(setup, "operations", where), 1):
             number += 10
-            _record_op_id(
+            _record_ref_id(
                 operation,
                 f"{where}.operations[{op_index}].id",
+                "op",
                 number,
                 numbers,
                 places,
@@ -875,72 +886,87 @@ def operation_numbers(plan: dict) -> dict[str, int]:
     return numbers
 
 
-def bind_ops(
+def setup_numbers(plan: dict) -> dict[str, int]:
+    """Each setup id's printed number, from a plan's TOML table."""
+    return ref_numbers(plan)["setup"]
+
+
+def operation_numbers(plan: dict) -> dict[str, int]:
+    """Each operation id's printed number, from a plan's TOML table."""
+    return ref_numbers(plan)["op"]
+
+
+def bind_refs(
     text: str,
-    numbers: dict[str, int],
+    numbers: dict[str, dict[str, int]],
     where: str | None = None,
     *,
     cited: CitedMode = CitedMode.RENDER,
     seen_cited: set[str] | None = None,
 ) -> str:
-    """``text`` with each ``{{op.*}}`` token printed from ``numbers`` (a
-    loaded plan's ``op_numbers``); an unknown id, a format other than ``d`` or
-    a malformed token is refused."""
-    if "{{op." not in text:
+    """``text`` with each ``{{setup.*}}`` / ``{{op.*}}`` token printed from
+    ``numbers`` (a loaded plan's ``ref_numbers``); an unknown id, a format
+    other than ``d`` or a malformed token is refused."""
+    if "{{op." not in text and "{{setup." not in text:
         return text
     at = f"{where}: " if where else ""
 
     def replace(match: re.Match) -> str:
-        op_id, spec = match[1], match[2]
-        if op_id not in numbers:
-            raise PlanError(f"{at}{match[0]}: no operation has id {op_id!r}")
+        kind, ref_id, spec = match[1], match[2], match[3]
+        noun, label = _REF_WORDS[kind]
+        if ref_id not in numbers[kind]:
+            raise PlanError(f"{at}{match[0]}: no {noun} has id {ref_id!r}")
         if spec not in (None, "d"):
-            raise PlanError(f"{at}{match[0]}: an op token takes only the d format")
-        if "." in op_id:
+            raise PlanError(f"{at}{match[0]}: takes only the d format")
+        if "." in ref_id:
             if seen_cited is not None:
-                seen_cited.add(op_id)
+                seen_cited.add(f"{kind}.{ref_id}")
             if cited is CitedMode.MASK:
-                # Single \w-only identifier: unique per op_id with no internal
-                # word boundaries so op_refs cannot match trailing keywords.
-                return f"cited_{op_id.replace('-', '_').replace('.', '__')}_ref"
-        return str(numbers[op_id]) if spec else f"Op {numbers[op_id]}"
+                # Single \w-only identifier: unique per (kind, ref_id) with no
+                # internal word boundaries so op_refs cannot match keywords.
+                escaped = ref_id.replace("-", "_").replace(".", "__")
+                return f"cited_{kind}_{escaped}_ref"
+        value = numbers[kind][ref_id]
+        return str(value) if spec else f"{label} {value}"
 
-    # Check the authored syntax first: whatever the tokens leave holds no op token.
-    remainder = _OP_TOKEN.sub("", text)
-    if (start := remainder.find("{{op.")) >= 0:
-        raise PlanError(f"{at}malformed op token {remainder[start : start + 40]!r}")
-    return _OP_TOKEN.sub(replace, text)
+    # Check the authored syntax first: whatever valid tokens leave holds no ref token.
+    remainder = _REF_TOKEN.sub("", text)
+    if (bad := _REF_START.search(remainder)) is not None:
+        snippet = remainder[bad.start() : bad.start() + 40]
+        raise PlanError(f"{at}malformed reference token {snippet!r}")
+    return _REF_TOKEN.sub(replace, text)
 
 
-def bind_ops_svg(
+def bind_refs_svg(
     content: bytes,
-    numbers: dict[str, int],
+    numbers: dict[str, dict[str, int]],
     *,
     cited: CitedMode = CitedMode.RENDER,
 ) -> bytes:
-    """A picture's SVG bytes with its op tokens printed (``bind_ops``)."""
-    if b"{{op." not in content:
+    """A picture's SVG bytes with its setup/op tokens printed (``bind_refs``)."""
+    if b"{{op." not in content and b"{{setup." not in content:
         return content
-    return bind_ops(content.decode("utf-8"), numbers, cited=cited).encode("utf-8")
+    return bind_refs(content.decode("utf-8"), numbers, cited=cited).encode("utf-8")
 
 
 _PATH_KEYS = frozenset({"file", "shop"})
 
 
-def _bind_op_tokens(
+def _bind_ref_tokens(
     value: object,
-    numbers: dict[str, int],
+    numbers: dict[str, dict[str, int]],
     where: str,
     *,
     cited: CitedMode = CitedMode.RENDER,
     seen_cited: set[str] | None = None,
 ) -> object:
-    """``value`` with the ``{{op.*}}`` tokens of every string in it printed."""
+    """``value`` with the ``{{setup.*}}`` / ``{{op.*}}`` tokens of every string
+    in it printed."""
     if isinstance(value, str):
-        return bind_ops(value, numbers, where, cited=cited, seen_cited=seen_cited)
+        return bind_refs(value, numbers, where, cited=cited, seen_cited=seen_cited)
     if isinstance(value, list):
         return [
-            _bind_op_tokens(
+            _bind_ref_tokens(
                 item,
                 numbers,
                 f"{where}[{index}]",
@@ -951,7 +977,7 @@ def _bind_op_tokens(
         ]
     if isinstance(value, dict):
         return {
-            key: _bind_op_tokens(
+            key: _bind_ref_tokens(
                 item,
                 numbers,
                 f"{where}.{key}"
@@ -965,28 +991,30 @@ def _bind_op_tokens(
     return value
 
 
-def _cited_numbers(cited: object, path: Path) -> tuple[dict[str, int], list[Path]]:
-    """``NAME.ID`` -> the printed number of each operation id of the plans the
-    ``[plans]`` table names (``NAME = "other/plan.toml"``, relative to this
-    plan), plus the resolved cited plan paths, so text can cite another plan's
-    operation as ``{{op.NAME.ID}}``."""
+def _cited_numbers(
+    cited: object, path: Path
+) -> tuple[dict[str, dict[str, int]], list[Path]]:
+    """``NAME.ID`` -> the printed number of each setup/operation id of the
+    plans the ``[plans]`` table names (``NAME = "other/plan.toml"``, relative
+    to this plan), plus the resolved cited plan paths."""
     if not isinstance(cited, dict):
         raise PlanError("plans: expected a table of plan files")
-    numbers: dict[str, int] = {}
+    numbers: dict[str, dict[str, int]] = {"setup": {}, "op": {}}
     files: list[Path] = []
     for name in cited:
         where = f"plans.{name}"
-        if not _OP_ID.fullmatch(name):
+        if not _REF_ID.fullmatch(name):
             raise PlanError(f"{where}: expected a kebab-case name")
         file = (path.parent / _text(cited, name, "plans")).resolve()
         try:
             with file.open("rb") as source:
                 other = tomllib.load(source)
-            ids = operation_numbers(other)
+            ids = ref_numbers(other)
         except (OSError, UnicodeError, tomllib.TOMLDecodeError, PlanError) as error:
             raise PlanError(f"{where}: {error}") from error
         files.append(file)
-        numbers |= {f"{name}.{op_id}": number for op_id, number in ids.items()}
+        for kind, own in ids.items():
+            numbers[kind] |= {f"{name}.{ref_id}": n for ref_id, n in own.items()}
     return numbers, files
 
 
@@ -1111,20 +1139,21 @@ def _load_parts(
 def load_plan(path: Path) -> LoadedPlan:
     with path.open("rb") as source:
         raw = tomllib.load(source)
-    # An op token prints its operation's number, in any of the plan's text.
-    op_numbers = operation_numbers(raw)
+    # A setup or op token prints its number, in any of the plan's text.
+    numbers = ref_numbers(raw)
     plan_files: list[Path] = []
     has_plans = "plans" in raw
     if has_plans:
         cited_numbers, plan_files = _cited_numbers(raw.pop("plans"), path)
-        op_numbers |= cited_numbers
+        for kind, own in cited_numbers.items():
+            numbers[kind] |= own
     snapshot = copy.deepcopy(raw) if has_plans else None
     loaded, cited_used = _load_plan_body(
-        raw, path, op_numbers, plan_files, cited=CitedMode.RENDER
+        raw, path, numbers, plan_files, cited=CitedMode.RENDER
     )
     if cited_used and snapshot is not None:
         masked, _ = _load_plan_body(
-            snapshot, path, op_numbers, plan_files, cited=CitedMode.MASK
+            snapshot, path, numbers, plan_files, cited=CitedMode.MASK
         )
         loaded.op_refs_data = masked.data
     return loaded
@@ -1133,13 +1162,13 @@ def load_plan(path: Path) -> LoadedPlan:
 def _load_plan_body(
     plan: dict,
     path: Path,
-    op_numbers: dict[str, int],
+    numbers: dict[str, dict[str, int]],
     plan_files: list[Path],
     *,
     cited: CitedMode,
 ) -> tuple[LoadedPlan, set[str]]:
     seen_cited: set[str] | None = set() if cited is CitedMode.RENDER else None
-    plan = _bind_op_tokens(plan, op_numbers, "", cited=cited, seen_cited=seen_cited)
+    plan = _bind_ref_tokens(plan, numbers, "", cited=cited, seen_cited=seen_cited)
     # The shop is read first: parameter, shop and fluid tokens bind from its tables.
     shop_path = None
     shop = {}
@@ -1437,6 +1466,7 @@ def _load_plan_body(
         _keys(
             setup,
             {
+                "id",
                 "title",
                 "machine",
                 "machine_ref",
@@ -1705,7 +1735,7 @@ def _load_plan_body(
                 refs = fluid_refs(text)
             except CadError as error:
                 raise PlanError(f"{where}.diagram {file!r}: {error}") from error
-            bind_ops(text, op_numbers, f"{where}.diagram {file!r}")
+            bind_refs(text, numbers, f"{where}.diagram {file!r}")
             for ref in refs:
                 key, name = _fluid(
                     fluids,
@@ -1761,7 +1791,7 @@ def _load_plan_body(
             titles,
             inventory_path,
             drawn,
-            op_numbers,
+            numbers,
             plan_files,
         ),
         seen_cited or set(),
@@ -2099,7 +2129,7 @@ def _diagram_html(
     supports: tuple[tuple[str, float, str], ...] = (),
     shop: dict | None = None,
     *,
-    ops: dict[str, int],
+    refs: dict[str, dict[str, int]],
 ) -> tuple[str, set[str]]:
     """Return a setup's or operation's picture figure and the roles it draws.
 
@@ -2110,7 +2140,7 @@ def _diagram_html(
     path = source_dir / diagram["file"]
     try:
         content = path.read_bytes()
-        content = bind_ops_svg(content, ops)
+        content = bind_refs_svg(content, refs)
         if scopes[0][0] is not None or b"{{" in content:
             from prechips.cad_diagrams import render_cad_svg
 
@@ -2485,7 +2515,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
     detailed = "detailed_instructions" in profile.features
     layout = StepLayout.SPACED if detailed else StepLayout.COMPACT
     pictures_on = "setup_diagrams" in profile.features
-    op_numbers = loaded.resolved_op_numbers() if pictures_on else {}
+    refs = loaded.resolved_ref_numbers() if pictures_on else {"setup": {}, "op": {}}
     operation_number = 0
     for setup_number, setup in enumerate(plan["setups"], 1):
         # The heading is a flex row: a title with markup is one item, its
@@ -2533,6 +2563,11 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
         # optional additions under the same feature.
         pictures = used_diagrams(setup, profile)
         where = f"setup {setup['title']!r}.diagram"
+        section = (
+            f'<section data-setup="{_html(setup["id"])}">'
+            if "id" in setup
+            else "<section>"
+        )
         if 0 in pictures:
             diagram, roles = _diagram_html(
                 pictures[0],
@@ -2546,7 +2581,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 and loaded.fluid(materials.resolve("material_key", plan, setup)),
                 _beam_supports(setup.get("beam"), where),
                 loaded.shop_data if loaded.shop is not None else None,
-                ops=op_numbers,
+                refs=refs,
             )
             drawn |= roles
             # The picture stands beside the setup's facts at its own width
@@ -2554,14 +2589,14 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
             # may start on the next page: a picture that does not fit no
             # longer drags the table's first row along.
             lines.append(
-                f'<section><div class="setup-heading pictured">{heading}'
+                f'{section}<div class="setup-heading pictured">{heading}'
                 '<div class="setup-top">'
             )
             lines += [*facts, diagram, "</div></div>"]
         else:
             if pictures_on and "setup_diagrams" in profile.enforce:
                 raise PlanError(f"{where}: required by profile {profile.name!r}")
-            lines.append(f'<section><div class="setup-heading">{heading}')
+            lines.append(f'{section}<div class="setup-heading">{heading}')
             lines += [*facts, "</div>"]
         lines.append(
             '<table class="operations"><colgroup><col class="op-column">'
@@ -2600,7 +2635,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     ),
                     _beam_supports(operation.get("beam", setup.get("beam")), op_where),
                     loaded.shop_data if loaded.shop is not None else None,
-                    ops=op_numbers,
+                    refs=refs,
                 )
                 drawn |= roles
                 op_diagrams = True

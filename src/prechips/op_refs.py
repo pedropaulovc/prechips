@@ -23,10 +23,10 @@ Explicit references scoped to another document or traveler (e.g.
 are ignored, while local references (including ``this traveler's Setup 1``,
 ``this base bar's traveler (Setup 2)``, ``on the traveler (Setup 2)``,
 ``Setup 1 and its Op 20``, and ``Setup 4 here``) remain checked.
-Op tokens (``{{op.ID}}``) in a picture print before its text is read, so a
-picture opening with its own operation's token passes. Unreadable or missing
-SVG files are left to ``setup_diagrams`` / rendering when diagrams are
-enabled.
+Setup and op tokens (``{{setup.ID}}``, ``{{op.ID}}``) in a picture print
+before its text is read, so a picture opening with its own setup's or
+operation's token passes. Unreadable or missing SVG files are left to
+``setup_diagrams`` / rendering when diagrams are enabled.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from prechips.traveler import (
     INLINE_EM,
     CitedMode,
     PlanError,
-    bind_ops_svg,
+    bind_refs_svg,
 )
 
 if TYPE_CHECKING:
@@ -673,13 +673,15 @@ def _join_svg_text(element: ElementTree.Element) -> str:
     return "".join(pieces).strip()
 
 
-def _svg_texts(svg_path: Path, ops: dict[str, int]) -> list[tuple[str, str]]:
+def _svg_texts(
+    svg_path: Path, refs: dict[str, dict[str, int]]
+) -> list[tuple[str, str]]:
     """Return ``[("title" | "text", text), ...]`` from a readable local SVG file,
-    its local op tokens printed from ``ops`` and cross-plan citations masked
-    (a bad token raises ``PlanError``)."""
+    its local setup/op tokens printed from ``refs`` and cross-plan citations
+    masked (a bad token raises ``PlanError``)."""
     try:
         root = ElementTree.fromstring(
-            bind_ops_svg(svg_path.read_bytes(), ops, cited=CitedMode.MASK)
+            bind_refs_svg(svg_path.read_bytes(), refs, cited=CitedMode.MASK)
         )
     except (OSError, UnicodeError, ElementTree.ParseError):
         return []
@@ -765,10 +767,10 @@ def check(plan: LoadedPlan) -> None:
     data = plan.op_refs_data if plan.op_refs_data is not None else plan.data
     findings: list[str] = []
     try:
-        op_numbers: dict[str, int] | None = plan.resolved_op_numbers()
+        ref_numbers: dict[str, dict[str, int]] | None = plan.resolved_ref_numbers()
     except PlanError as error:
         findings.append(str(error))
-        op_numbers = None
+        ref_numbers = None
     setups = data.get("setups", ())
     valid_setups = set(range(1, len(setups) + 1))
     setup_ops: dict[int, list[int]] = {}
@@ -823,9 +825,9 @@ def check(plan: LoadedPlan) -> None:
             f"{f', Op {own_op}' if own_op is not None else ''})"
         )
         entries: list[tuple[str, str]] = []
-        if op_numbers is not None and isinstance(file_name, str) and file_name:
+        if ref_numbers is not None and isinstance(file_name, str) and file_name:
             try:
-                entries.extend(_svg_texts(source_dir / file_name, op_numbers))
+                entries.extend(_svg_texts(source_dir / file_name, ref_numbers))
             except PlanError as error:
                 findings.append(f"{label}: {error}")
         alt = diagram.get("alt")
