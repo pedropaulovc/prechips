@@ -621,6 +621,26 @@ def test_missing_svg_is_skipped_by_op_references(tmp_path):
     check(loaded)
 
 
+def test_a_bad_op_token_in_a_picture_is_a_finding(tmp_path):
+    (tmp_path / "s1.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 40">'
+        '<text class="title" x="10" y="20">{{op.gone}}: face</text></svg>',
+        encoding="utf-8",
+    )
+    loaded = _plan(
+        [
+            {
+                "title": "One",
+                "diagram": {"file": "s1.svg", "alt": "Setup 1 view."},
+                "operations": [{"instruction": "Face."}],
+            }
+        ],
+        path=tmp_path / "plan.toml",
+    )
+    with pytest.raises(CheckError, match="no operation has id 'gone'"):
+        check(loaded)
+
+
 def test_cli_enforces_op_references_and_supports_disable_check(tmp_path, capsys):
     plan = tmp_path / "plan.toml"
     out = tmp_path / "traveler.html"
@@ -858,6 +878,8 @@ def test_a_picture_opening_with_another_ops_token_refuses(tmp_path, capsys):
         ("", "Drill", "plan.note: {{op.drill:d}}: no operation has id 'drill'"),
         ('id = "drill"', "{{op.dril}}", "drill.svg': {{op.dril}}: no operation has id"),
         ('id = "drill"', "{{op.drill:.1f}}", "takes only the d format"),
+        ('id = "drill"', "{{op.drill:d}", "malformed op token '{{op.drill:d}<"),
+        ('id = "drill"', "{{op.a{{op.drill}}}}", "malformed op token '{{op.a}}<"),
     ],
 )
 def test_bad_op_ids_and_tokens_refuse(tmp_path, capsys, drill_id, title, message):

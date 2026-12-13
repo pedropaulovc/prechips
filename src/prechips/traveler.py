@@ -785,9 +785,11 @@ _OP_TOKEN = re.compile(r"\{\{op\.([^{}:]*)(?::([^{}]*))?\}\}")
 
 
 def operation_numbers(plan: dict) -> dict[str, int]:
-    """Each operation id's printed number. Operations count 10, 20, ... in
-    route order across the setups, with an id or without, so an id names its
-    operation wherever inserting or removing another one moves it."""
+    """Each operation id's printed number, from a plan's TOML table (a loaded
+    plan keeps them, cited plans' too, as ``LoadedPlan.op_numbers``).
+    Operations count 10, 20, ... in route order across the setups, with an id
+    or without, so an id names its operation wherever inserting or removing
+    another one moves it."""
     numbers: dict[str, int] = {}
     places: dict[str, str] = {}
     number = 0
@@ -816,26 +818,39 @@ def operation_numbers(plan: dict) -> dict[str, int]:
 
 
 def bind_ops(text: str, numbers: dict[str, int], where: str | None = None) -> str:
-    """``text`` with each ``{{op.*}}`` token printed from ``numbers``
-    (``operation_numbers``); an unknown id or a format other than ``d`` is
-    refused."""
+    """``text`` with each ``{{op.*}}`` token printed from ``numbers`` (a
+    loaded plan's ``op_numbers``); an unknown id, a format other than ``d`` or
+    a malformed token is refused."""
+    if "{{op." not in text:
+        return text
+    at = f"{where}: " if where else ""
 
     def replace(match: re.Match) -> str:
         op_id, spec = match[1], match[2]
-        at = f"{where}: " if where else ""
         if op_id not in numbers:
             raise PlanError(f"{at}{match[0]}: no operation has id {op_id!r}")
         if spec not in (None, "d"):
             raise PlanError(f"{at}{match[0]}: an op token takes only the d format")
         return str(numbers[op_id]) if spec else f"Op {numbers[op_id]}"
 
+    # Check the authored syntax first: whatever the tokens leave holds no op token.
+    remainder = _OP_TOKEN.sub("", text)
+    if (start := remainder.find("{{op.")) >= 0:
+        raise PlanError(f"{at}malformed op token {remainder[start : start + 40]!r}")
     return _OP_TOKEN.sub(replace, text)
+
+
+def bind_ops_svg(content: bytes, numbers: dict[str, int]) -> bytes:
+    """A picture's SVG bytes with its op tokens printed (``bind_ops``)."""
+    if b"{{op." not in content:
+        return content
+    return bind_ops(content.decode("utf-8"), numbers).encode("utf-8")
 
 
 def _bind_op_tokens(value: object, numbers: dict[str, int], where: str) -> object:
     """``value`` with the ``{{op.*}}`` tokens of every string in it printed."""
     if isinstance(value, str):
-        return bind_ops(value, numbers, where) if "{{op." in value else value
+        return bind_ops(value, numbers, where)
     if isinstance(value, list):
         return [
             _bind_op_tokens(item, numbers, f"{where}[{index}]")
@@ -1567,8 +1582,7 @@ def load_plan(path: Path) -> LoadedPlan:
                 refs = fluid_refs(text)
             except CadError as error:
                 raise PlanError(f"{where}.diagram {file!r}: {error}") from error
-            if "{{op." in text:
-                bind_ops(text, op_numbers, f"{where}.diagram {file!r}")
+            bind_ops(text, op_numbers, f"{where}.diagram {file!r}")
             for ref in refs:
                 key, name = _fluid(
                     fluids,
@@ -1968,8 +1982,7 @@ def _diagram_html(
     path = source_dir / diagram["file"]
     try:
         content = path.read_bytes()
-        if b"{{op." in content:
-            content = bind_ops(content.decode("utf-8"), ops).encode("utf-8")
+        content = bind_ops_svg(content, ops)
         if scopes[0][0] is not None or b"{{" in content:
             from prechips.cad_diagrams import render_cad_svg
 

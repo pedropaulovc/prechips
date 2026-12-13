@@ -40,7 +40,13 @@ from xml.etree import ElementTree
 from prechips.cad_diagrams import SVG_NS
 from prechips.checks import CheckError
 from prechips.diagram_clip import SKIPPED_SVG_TAGS
-from prechips.traveler import INLINE_BOLD, INLINE_CODE, INLINE_EM, PlanError, bind_ops
+from prechips.traveler import (
+    INLINE_BOLD,
+    INLINE_CODE,
+    INLINE_EM,
+    PlanError,
+    bind_ops_svg,
+)
 
 if TYPE_CHECKING:
     from prechips.traveler import LoadedPlan
@@ -668,13 +674,10 @@ def _join_svg_text(element: ElementTree.Element) -> str:
 
 def _svg_texts(svg_path: Path, ops: dict[str, int]) -> list[tuple[str, str]]:
     """Return ``[("title" | "text", text), ...]`` from a readable local SVG file,
-    its op tokens printed from ``ops``."""
+    its op tokens printed from ``ops`` (a bad token raises ``PlanError``)."""
     try:
-        content = svg_path.read_bytes()
-        if b"{{op." in content:
-            content = bind_ops(content.decode("utf-8"), ops).encode("utf-8")
-        root = ElementTree.fromstring(content)
-    except (OSError, UnicodeError, ElementTree.ParseError, PlanError):
+        root = ElementTree.fromstring(bind_ops_svg(svg_path.read_bytes(), ops))
+    except (OSError, UnicodeError, ElementTree.ParseError):
         return []
     found: list[tuple[str, str]] = []
 
@@ -812,7 +815,10 @@ def check(plan: LoadedPlan) -> None:
         )
         entries: list[tuple[str, str]] = []
         if isinstance(file_name, str) and file_name:
-            entries.extend(_svg_texts(source_dir / file_name, plan.op_numbers))
+            try:
+                entries.extend(_svg_texts(source_dir / file_name, plan.op_numbers))
+            except PlanError as error:
+                findings.append(f"{label}: {error}")
         alt = diagram.get("alt")
         if isinstance(alt, str):
             entries.append(("alt", alt))
