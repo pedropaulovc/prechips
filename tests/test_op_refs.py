@@ -1001,3 +1001,37 @@ def test_direct_loaded_plan_resolves_local_svg_op_ids_and_escapes_data_op(tmp_pa
     data["setups"][0]["operations"][0]["id"] = 'a"b<c'
     escaped = render_traveler(loaded, profile=PRO)
     assert 'data-op="a&quot;b&lt;c"' in escaped
+
+    # Direct LoadedPlan with an empty operations setup still passes check().
+    data["setups"][0]["operations"][0]["id"] = "drill"
+    data["setups"].append({"title": "Empty", "machine": "Bench", "operations": []})
+    check(loaded)
+
+    # Invalid op id on a directly constructed LoadedPlan reports CheckError, not PlanError.
+    data["setups"][0]["operations"][0]["id"] = "BAD_ID"
+    with pytest.raises(CheckError, match="expected a kebab-case id"):
+        check(loaded)
+
+
+def test_cited_ops_resolve_cleanly_in_tool_labels_and_availability(tmp_path):
+    from prechips.traveler import PlanError, load_plan
+
+    (tmp_path / "plate").mkdir()
+    (tmp_path / "plate" / "plan.toml").write_text(
+        '[[setups]]\n[[setups.operations]]\n[[setups.operations]]\nid = "tap-drill"\n',
+        encoding="utf-8",
+    )
+    # Duplicate short labels that cite the same external op must still collide.
+    dup_plan = tmp_path / "dup.toml"
+    dup_plan.write_text(
+        'title = "Dup"\npart = "DEMO"\nrevision = "A"\nmaterial = "Al"\nstock = "Bar"\n'
+        '[plans]\nplate = "plate/plan.toml"\n'
+        '[[tools]]\nid = "a"\nshort = "Guide ({{op.plate.tap-drill}})"\ndescription = "Guide A"\n'
+        '[[tools]]\nid = "b"\nshort = "Guide ({{op.plate.tap-drill}})"\ndescription = "Guide B"\n'
+        '[[setups]]\ntitle = "S"\nmachine = "Mill"\n'
+        '[[setups.operations]]\ntool = "a"\ninstruction = "Use a."\n'
+        '[[setups.operations]]\ntool = "b"\ninstruction = "Use b."\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(PlanError, match="short"):
+        load_plan(dup_plan)

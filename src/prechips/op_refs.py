@@ -44,6 +44,7 @@ from prechips.traveler import (
     INLINE_BOLD,
     INLINE_CODE,
     INLINE_EM,
+    CitedMode,
     PlanError,
     bind_ops_svg,
 )
@@ -678,7 +679,7 @@ def _svg_texts(svg_path: Path, ops: dict[str, int]) -> list[tuple[str, str]]:
     (a bad token raises ``PlanError``)."""
     try:
         root = ElementTree.fromstring(
-            bind_ops_svg(svg_path.read_bytes(), ops, mask_cited=True)
+            bind_ops_svg(svg_path.read_bytes(), ops, cited=CitedMode.MASK)
         )
     except (OSError, UnicodeError, ElementTree.ParseError):
         return []
@@ -762,7 +763,12 @@ def _check_picture_refs(
 def check(plan: LoadedPlan) -> None:
     """Refuse dangling or inconsistent Op/Setup cross-references in prose or SVGs."""
     data = plan.op_refs_data if plan.op_refs_data is not None else plan.data
-    op_numbers = plan.resolved_op_numbers()
+    findings: list[str] = []
+    try:
+        op_numbers = plan.resolved_op_numbers()
+    except PlanError as error:
+        findings.append(str(error))
+        op_numbers = {}
     setups = data.get("setups", ())
     valid_setups = set(range(1, len(setups) + 1))
     setup_ops: dict[int, list[int]] = {}
@@ -787,7 +793,6 @@ def check(plan: LoadedPlan) -> None:
     valid_ops = {n for ops in setup_ops.values() for n in ops}
     max_op = max(valid_ops, default=0)
     max_setup = max(valid_setups, default=0)
-    findings: list[str] = []
 
     # 1. Printed plan prose (including diagram alt text).
     for where, text in _printed_plan_texts(data):

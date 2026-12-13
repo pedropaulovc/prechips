@@ -763,8 +763,9 @@ class LoadedPlan:
     # material key (a setup's or operation's, from ``materials.resolve``).
     fluid: Callable[[str | None], FluidToken] | None = None
     # Each op token's printed number, by the id it names (``NAME.ID`` for an
-    # operation of a plan the ``[plans]`` table cites).
-    op_numbers: dict[str, int] = field(default_factory=dict)
+    # operation of a plan the ``[plans]`` table cites). ``None`` only for
+    # directly constructed instances that did not compute it.
+    op_numbers: dict[str, int] | None = None
     # The plan files read for ``[plans]`` citations, if any.
     plan_files: list[Path] = field(default_factory=list)
     # ``data`` with cross-plan ``{{op.NAME.ID}}`` citations masked out so
@@ -772,18 +773,25 @@ class LoadedPlan:
     op_refs_data: dict | None = None
 
     def resolved_op_numbers(self) -> dict[str, int]:
-        """``op_numbers``, falling back to ``operation_numbers(self.data)`` for
-        directly constructed ``LoadedPlan`` instances whose ops carry ``id``."""
-        if self.op_numbers:
+        """``op_numbers``, falling back to local op ids in ``self.data`` for
+        directly constructed ``LoadedPlan`` instances."""
+        if self.op_numbers is not None:
             return self.op_numbers
-        if any(
+        setups = self.data.get("setups")
+        if not isinstance(setups, list):
+            return {}
+        nonempty = [
+            setup
+            for setup in setups
+            if isinstance(setup, dict) and setup.get("operations")
+        ]
+        if not any(
             isinstance(op, dict) and "id" in op
-            for setup in self.data.get("setups", ())
-            if isinstance(setup, dict)
-            for op in setup.get("operations", ())
+            for setup in nonempty
+            for op in setup["operations"]
         ):
-            return operation_numbers(self.data)
-        return {}
+            return {}
+        return operation_numbers({"setups": nonempty})
 
     def scopes(self, *tables: dict) -> list[tuple[CadData | None, dict]]:
         """The CAD data and parameters a picture is drawn from: the part the
@@ -801,7 +809,13 @@ _OP_ID = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 # ``{{op.ID}}`` prints the operation's number as ``Op 70``, ``{{op.ID:d}}``
 # the bare number, for lists and ranges (``Ops {{op.a:d}} and {{op.b:d}}``).
 _OP_TOKEN = re.compile(r"(?<!\{)\{\{op\.([^{}:]*)(?::([^{}]*))?\}\}(?!\})")
-_CITED_SENTINEL = re.compile(r"\x00cited:(\d+)\x00")
+
+
+class CitedMode(Enum):
+    """How ``bind_ops`` handles cross-plan ``{{op.NAME.ID}}`` tokens."""
+
+    RENDER = "render"
+    MASK = "mask"
 
 
 def operation_numbers(plan: dict) -> dict[str, int]:
@@ -842,8 +856,7 @@ def bind_ops(
     numbers: dict[str, int],
     where: str | None = None,
     *,
-    mask_cited: bool = False,
-    cited_sentinels: list[str] | None = None,
+    cited: CitedMode = CitedMode.RENDER,
 ) -> str:
     """``text`` with each ``{{op.*}}`` token printed from ``numbers`` (a
     loaded plan's ``op_numbers``); an unknown id, a format other than ``d`` or
@@ -858,15 +871,9 @@ def bind_ops(
             raise PlanError(f"{at}{match[0]}: no operation has id {op_id!r}")
         if spec not in (None, "d"):
             raise PlanError(f"{at}{match[0]}: an op token takes only the d format")
-        rendered = str(numbers[op_id]) if spec else f"Op {numbers[op_id]}"
-        if "." in op_id:
-            if mask_cited:
-                return "cited"
-            if cited_sentinels is not None:
-                index = len(cited_sentinels)
-                cited_sentinels.append(rendered)
-                return f"\x00cited:{index}\x00"
-        return rendered
+        if "." in op_id and cited is CitedMode.MASK:
+            return "cited"
+        return str(numbers[op_id]) if spec else f"Op {numbers[op_id]}"
 
     # Check the authored syntax first: whatever the tokens leave holds no op token.
     remainder = _OP_TOKEN.sub("", text)
@@ -876,54 +883,102 @@ def bind_ops(
 
 
 def bind_ops_svg(
-    content: bytes, numbers: dict[str, int], *, mask_cited: bool = False
+    content: bytes,
+    numbers: dict[str, int],
+    *,
+    cited: CitedMode = CitedMode.RENDER,
 ) -> bytes:
     """A picture's SVG bytes with its op tokens printed (``bind_ops``)."""
     if b"{{op." not in content:
         return content
-    return bind_ops(content.decode("utf-8"), numbers, mask_cited=mask_cited).encode(
-        "utf-8"
-    )
+    return bind_ops(content.decode("utf-8"), numbers, cited=cited).encode("utf-8")
 
 
 def _bind_op_tokens(
     value: object,
     numbers: dict[str, int],
     where: str,
-    cited_sentinels: list[str] | None = None,
+    masked: dict[tuple[str | int, ...], str] | None = None,
+    path: tuple[str | int, ...] = (),
 ) -> object:
-    """``value`` with the ``{{op.*}}`` tokens of every string in it printed."""
+    """``value`` with the ``{{op.*}}`` tokens of every string in it printed.
+
+    When ``masked`` is provided, records the ``CitedMode.MASK`` rendering for
+    any string whose output differs under masking (i.e., containing a
+    cross-plan ``{{op.NAME.ID}}`` citation).
+    """
     if isinstance(value, str):
-        return bind_ops(value, numbers, where, cited_sentinels=cited_sentinels)
+        rendered = bind_ops(value, numbers, where)
+        if masked is not None and "{{op." in value:
+            hidden = bind_ops(value, numbers, where, cited=CitedMode.MASK)
+            if hidden != rendered:
+                masked[path] = hidden
+        return rendered
     if isinstance(value, list):
         return [
-            _bind_op_tokens(item, numbers, f"{where}[{index}]", cited_sentinels)
-            for index, item in enumerate(value, 1)
+            _bind_op_tokens(
+                item, numbers, f"{where}[{index + 1}]", masked, (*path, index)
+            )
+            for index, item in enumerate(value)
         ]
     if isinstance(value, dict):
         return {
-            key: _bind_op_tokens(item, numbers, f"{where}.{key}", cited_sentinels)
+            key: _bind_op_tokens(item, numbers, f"{where}.{key}", masked, (*path, key))
             for key, item in value.items()
         }
     return value
 
 
-def _resolve_cited(value: object, sentinels: list[str], *, mask: bool) -> object:
-    """Replace cited-op sentinels with their rendered text (or ``"cited"``)."""
-    if isinstance(value, str):
-        if "\x00cited:" not in value:
-            return value
-        return _CITED_SENTINEL.sub(
-            lambda m: "cited" if mask else sentinels[int(m[1])], value
-        )
-    if isinstance(value, list):
-        return [_resolve_cited(item, sentinels, mask=mask) for item in value]
-    if isinstance(value, dict):
-        return {
-            key: _resolve_cited(item, sentinels, mask=mask)
-            for key, item in value.items()
-        }
-    return value
+def _apply_masked_prose(plan: dict, masked: dict[tuple[str | int, ...], str]) -> dict:
+    """Shallow-copy only branches of ``plan`` carrying masked cited-op strings."""
+    root: dict = dict(plan)
+    for steps, text in masked.items():
+        if not steps or steps[0] not in root:
+            continue
+        cursor: object = root
+        valid = True
+        for step in steps[:-1]:
+            if (
+                isinstance(cursor, dict)
+                and isinstance(step, str)
+                and step in cursor
+                or (
+                    isinstance(cursor, list)
+                    and isinstance(step, int)
+                    and 0 <= step < len(cursor)
+                )
+            ):
+                nxt = cursor[step]
+                nxt_copy = (
+                    dict(nxt)
+                    if isinstance(nxt, dict)
+                    else list(nxt)
+                    if isinstance(nxt, list)
+                    else None
+                )
+                if nxt_copy is None:
+                    valid = False
+                    break
+                cursor[step] = nxt_copy
+                cursor = nxt_copy
+            else:
+                valid = False
+                break
+        if not valid:
+            continue
+        last = steps[-1]
+        if (
+            isinstance(cursor, dict)
+            and isinstance(last, str)
+            and last in cursor
+            or (
+                isinstance(cursor, list)
+                and isinstance(last, int)
+                and 0 <= last < len(cursor)
+            )
+        ):
+            cursor[last] = text
+    return root
 
 
 def _cited_numbers(cited: object, path: Path) -> tuple[dict[str, int], list[Path]]:
@@ -1075,17 +1130,18 @@ def load_plan(path: Path) -> LoadedPlan:
     # An op token prints its operation's number, in any of the plan's text.
     op_numbers = operation_numbers(plan)
     plan_files: list[Path] = []
-    cited_sentinels: list[str] | None = None
+    masked_prose: dict[tuple[str | int, ...], str] | None = None
     if "plans" in plan:
         cited_numbers, plan_files = _cited_numbers(plan.pop("plans"), path)
         op_numbers |= cited_numbers
-        cited_sentinels = []
+        masked_prose = {}
     plan = {
         key: _bind_op_tokens(
             value,
             op_numbers,
             key if isinstance(value, list | dict) else f"plan.{key}",
-            cited_sentinels,
+            masked_prose,
+            (key,),
         )
         for key, value in plan.items()
     }
@@ -1695,12 +1751,7 @@ def load_plan(path: Path) -> LoadedPlan:
         note = sheet.get(key, sheet["unproven_note"])
         if note:
             plan["unproven_note"] = note
-    op_refs_data: dict | None = None
-    if cited_sentinels:
-        op_refs_data = _resolve_cited(plan, cited_sentinels, mask=True)
-        plan = _resolve_cited(plan, cited_sentinels, mask=False)
-        labels = _resolve_cited(labels, cited_sentinels, mask=False)
-        titles = _resolve_cited(titles, cited_sentinels, mask=False)
+    op_refs_data = _apply_masked_prose(plan, masked_prose) if masked_prose else None
     return LoadedPlan(
         plan,
         path.resolve(),
@@ -2437,6 +2488,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
     detailed = "detailed_instructions" in profile.features
     layout = StepLayout.SPACED if detailed else StepLayout.COMPACT
     pictures_on = "setup_diagrams" in profile.features
+    op_numbers = loaded.resolved_op_numbers() if pictures_on else {}
     operation_number = 0
     for setup_number, setup in enumerate(plan["setups"], 1):
         # The heading is a flex row: a title with markup is one item, its
@@ -2497,7 +2549,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                 and loaded.fluid(materials.resolve("material_key", plan, setup)),
                 _beam_supports(setup.get("beam"), where),
                 loaded.shop_data if loaded.shop is not None else None,
-                ops=loaded.resolved_op_numbers(),
+                ops=op_numbers,
             )
             drawn |= roles
             # The picture stands beside the setup's facts at its own width
@@ -2551,7 +2603,7 @@ def render_traveler(loaded: LoadedPlan, *, profile: Profile = PRO) -> str:
                     ),
                     _beam_supports(operation.get("beam", setup.get("beam")), op_where),
                     loaded.shop_data if loaded.shop is not None else None,
-                    ops=loaded.resolved_op_numbers(),
+                    ops=op_numbers,
                 )
                 drawn |= roles
                 op_diagrams = True
