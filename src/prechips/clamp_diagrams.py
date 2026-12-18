@@ -691,13 +691,15 @@ def _plan(
     ]
     groups["part-kept"].append(_rect(x0, y0, wide, deep))
     # At the top of the near line, above the stations' dimensions, reading
-    # into the column over the part; Y0 crosses it on the fixed jaw's face.
+    # into the column over the part. Y0 crosses it on the fixed jaw's face
+    # and runs on outward past the jaw's end, where no jaw edge hides it.
     _datum_label(
         groups, near, y0 - 92, "X0 (near side) Y0", "end" if mirror else "start"
     )
+    outward = 1 if mirror else -1
     groups["datum"] += [
         _line(near, y0 - 86, near, y0 + deep + 22),
-        _line(near - 14, y0, near + 14, y0),
+        _line(near - 14 * outward, y0, near + 40 * outward, y0),
     ]
     bottom = y0 + deep + 40
     if stop is not None:
