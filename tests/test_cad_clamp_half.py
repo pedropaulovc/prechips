@@ -282,7 +282,12 @@ def _text_x(svg: str, text: str) -> float:
 
 
 def _datum_x(svg: str) -> float:
-    return float(re.search(r'<g class="datum"><line x1="([-\d.]+)"', svg)[1])
+    """The plan's X0 line: the upright datum line right of the column split."""
+    return next(
+        float(line.get("x1"))
+        for line in _group(svg, "datum")
+        if line.get("x1") == line.get("x2") and float(line.get("x1")) > _SPLIT
+    )
 
 
 def test_lying_holds_put_the_near_side_where_the_hold_does():
@@ -303,8 +308,8 @@ def test_lying_holds_put_the_near_side_where_the_hold_does():
         assert _datum_x(mirror) >= _datum_x(plain) + width - 0.01
         # The plan in the right column: its labels stay in it, the jaw
         # label ending left of the part when mirrored.
-        assert _text_x(mirror, "X0: near side") == _datum_x(mirror)
-        assert _text_x(plain, "X0: near side") == _datum_x(plain) > _SPLIT
+        assert _text_x(mirror, "X0 (near side) Y0") == _datum_x(mirror)
+        assert _text_x(plain, "X0 (near side) Y0") == _datum_x(plain) > _SPLIT
         label = "BOTTOM face"
         assert _text_x(mirror, label) - len(label) * CHAR > _SPLIT
     assert _datum_x(hold(back, "mating", "face-off")) == _datum_x(

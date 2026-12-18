@@ -179,7 +179,7 @@ machine = "PM-30MV / 6 in vise"
 indexing = "none"
 machine_ref = "pm-30mv"
 holding = "Rod along X on 1-1/2 in parallels; the datum end {{process.vise_jaw_from_x0_mm:g}} mm past the left jaw side."
-datum = "X0 the datum end's apex; Z0 the rod's top."
+datum = "X0 the datum end's apex; Y0 the rod's axis; Z0 the rod's top."
 diagram = { file = "diagrams/demo-turned-shaft/flats.svg", alt = "Top view: the shaft in the vise, both flats up, their stations from the datum end and the hemisphere's root; end view of the hold." }
 envelope = { x_span_mm = ["{{cad.length_mm}}", "{{process.flat_cutter_dia_mm}}"], y_span_mm = ["{{cad.outer_dia_mm}}", "{{process.flat_cutter_dia_mm}}"], work_top_mm = ["{{process.vise_bed_height_mm}}", "{{process.parallel_height_mm}}", "{{cad.outer_dia_mm}}"], deepest_cut_mm = ["{{process.vise_bed_height_mm}}", "{{process.parallel_height_mm}}", "{{cad.flat_a_across_mm}}"], longest_tool_mm = ["{{process.r8_collet_gauge_mm}}", "{{process.small_mill_projection_max_mm}}"], shortest_tool_mm = ["{{process.r8_collet_gauge_mm}}", "{{process.small_mill_projection_min_mm}}"] }
 vise_hold = { vise = "vise-pm-6", across_jaws_mm = "{{cad.outer_dia_mm}}", along_jaws_mm = "{{cad.length_mm}}", part_height_mm = "{{cad.outer_dia_mm}}", parallel_height_mm = "{{process.parallel_height_mm}}", overhang_mm = ["{{process.vise_jaw_from_x0_mm}}", "rest"], jaw_offset = "centred", fixed_jaw_face = "as_bought", moving_jaw_face = "as_bought", moving_jaw_contact = "flat" }

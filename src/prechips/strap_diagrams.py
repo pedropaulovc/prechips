@@ -8,7 +8,8 @@ plate and screwed down through the hub hole, the fence notched under the
 strap's tips. The strap outline, hub hole and notch extents come from the
 adapter; plate, fence and cutter sizes from authored parameters; the supports
 under the plate's overhang from the setup's beam. The plate, fence, stop,
-screw, clamps and supports are schematic symbols.
+screw, clamps and supports are schematic symbols. Z0, the plate's top, which
+a plan cannot show edge on, is labelled under the plate and led onto it.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import math
 from typing import NamedTuple
 from xml.etree import ElementTree
 
+from prechips._font_metrics import text_width
 from prechips.cad import CadError, _shorthand
 from prechips.cad_diagrams import (
     Element,
@@ -53,6 +55,7 @@ _SUPPORT = 9.0  # schematic support head under the plate, radius px
 _SUPPORTS = {"jack": "jack", "jack_screw": "jack screw", "stand": "stand"}
 _X0_LABEL = "X0: end stop"
 _Y0_LABEL = "Y0: fence face"
+_Z0_LABEL = "Z0: plate top"
 _TITLE_CLEAR = 34.0  # the highest a label's text may rise, below the title, px
 _BACK = 96.0  # the fence's back edge below the title and the back labels, px
 _KNEE = 18.0  # the supports' leader knee above the jaws, px
@@ -216,6 +219,44 @@ def _fixture(
     return base
 
 
+def _plate_z0(
+    groups: Groups,
+    plan: _Plan,
+    items: list,
+    base: float,
+    covers: list[tuple[float, float, float, float]],
+) -> None:
+    """Z0 under the plate at its right end, left of any callout's leader
+    there (they run down to their row from ``items``' anchors) and clear of
+    the axes at the plate's left end, led up onto the plate where it shows
+    in front of everything ``covers`` (boxes: blank, tape, clamps) there;
+    ``base`` is the fixture's lowest y. Refused where either has no room."""
+    width = text_width(_Z0_LABEL, FONT, bold=True)
+    end = plan.px(plan.plate[1])
+    for x in sorted((item[0] for item in items), reverse=True):
+        if end - width - 6 <= x <= end + 6:
+            end = x - 8
+    # The axes' "+X" ends about 64 px past the plate's left end.
+    if end - width < plan.px(plan.plate[0]) + 70:
+        raise CadError("plate-strap: no room under the plate for the Z0 label")
+    x = end - 6
+    front = base - _JAW
+    shown = max(
+        [plan.y0] + [y + h for left, y, w, h in covers if left - 2 <= x <= left + w + 2]
+    )
+    if front - shown < 4:
+        raise CadError(
+            "plate-strap: no plate shows in front of the blank for the Z0 leader"
+        )
+    baseline = base + 20
+    dot = (shown + front) / 2
+    groups["leader"] += [
+        _line(x, baseline - FONT, x, dot),
+        _el("circle", cx=x, cy=dot, r=1.8, **{"class": "leader-dot"}),
+    ]
+    _datum_label(groups, end, baseline, _Z0_LABEL, "end")
+
+
 class _SupportLabel(NamedTuple):
     """Where the declared supports' one label goes (see _support_label)."""
 
@@ -327,14 +368,21 @@ def _blank_plan(
     return box
 
 
-def _tape_peek(plan: _Plan, box: tuple[float, float, float, float]) -> Element:
+def _tape_box(
+    plan: _Plan, box: tuple[float, float, float, float]
+) -> tuple[float, float, float, float]:
     """The bonded blank's tape: the blank's box run on past its right end and
     its front edge by up to ``_TAPE_PEEK`` px each, clamped to the plate."""
     x, y, width, height = box
     plate_front = plan.py(plan.plate_width - plan.fence)
     right = max(min(_TAPE_PEEK, plan.px(plan.plate[1]) - (x + width)), 0.0)
     front = max(min(_TAPE_PEEK, plate_front - (y + height)), 0.0)
-    return _rect(x, y, width + right, height + front)
+    return x, y, width + right, height + front
+
+
+def _tape_peek(plan: _Plan, box: tuple[float, float, float, float]) -> Element:
+    """The tape's box (``_tape_box``) drawn."""
+    return _rect(*_tape_box(plan, box))
 
 
 def _hub(plan: _Plan, values: dict) -> tuple[Point, float]:
@@ -348,7 +396,7 @@ def _faces(
     groups: Groups, plan: _Plan, values: dict, parameters: dict, step: str
 ) -> Layout:
     bottom = _fixture(groups, plan, plan.clamps, [], parameters)
-    _blank_plan(groups, plan, ("part-arriving", "part-kept"))
+    box = _blank_plan(groups, plan, ("part-arriving", "part-kept"))
     radius = _param(parameters, "face_cutter_dia_mm") / 2 * plan.scale
     middle = (plan.y0 + plan.front) / 2
     # On its pass over the blank, entering at the end-stop end.
@@ -391,6 +439,10 @@ def _faces(
         items.append(
             (x, y, ["hub hole X {{cad.hub_x_in:.3f}}", "Y −{{cad.hub_y_in:.3f}}"])
         )
+    clamps = [
+        (plan.px(x) - _CLAMP / 2, plan.front, _CLAMP, _CLAMP) for x in plan.clamps
+    ]
+    _plate_z0(groups, plan, items, bottom, [box, *clamps])
     return _finish(groups, _callouts(groups, items, bottom + 40, above=False))
 
 
@@ -459,6 +511,7 @@ def _outline_plan(
             ["fence notched under both tips;", "end mill's first pass there"],
         ),
     ]
+    _plate_z0(groups, plan, items, bottom, [box, _tape_box(plan, box)])
     return _finish(groups, _callouts(groups, items, bottom + 40, above=False))
 
 
