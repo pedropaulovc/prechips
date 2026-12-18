@@ -33,7 +33,9 @@ One picture per setup, drawn from the ``turned_shaft`` adapter's values.
   its shank broken off above the flat or the jaw tops; refused where the jaw
   tops reach a flat of the setup (flush counts) and the mill is no narrower
   than the clamped (largest) diameter, or when too wide to draw in the end
-  view;
+  view. X0 is marked on its end, Y0 on the axis the mill is centred on, and
+  Z0, the top of the O.D. (hidden by the mill in the end view), with a
+  leader onto the rod's top from above;
 - ``inspect``: the finished part with its printed sizes, its ``data-x0``
   end (``datum`` or ``far``: the end its lengths are read from) at the left,
   marked "<end> end" or ``data-end-label`` (the plan's own name for it).
@@ -163,6 +165,8 @@ _END_VIEW_HALF = 60.0
 # With no process.jaw_top_over_od_mm, the jaw tops drawn this far above
 # the rod's centre, px (schematic).
 _JAW_TOP_DRAWN = 4.0
+# The vise's Z0 callout, a datum label.
+_Z0_TEXT = "Z0 top of O.D."
 # The saw picture: bar drawn past the cut for the saw's vise, px; the
 # blade's drawn thickness when no process.saw_kerf_in states it, px; the
 # blade drawn this far above the bar, then broken off, px; the saw bed's
@@ -1550,6 +1554,9 @@ def _vise(
     if x0_label is not None and len(_bound(named)) * CHAR > end - 4:
         raise CadError("turned-shaft: data-end-label runs off the picture")
     _datum_label(groups, end - 4, top - 28, named, "end")
+    # Y0 the axis the end mill is centred on, crossing X0 at the end.
+    groups["datum"].append(_line(end - 12, _AXIS, end + 12, _AXIS))
+    _datum_label(groups, end - 16, _AXIS + 5, "Y0 axis", "end")
     # The flats' stations, each from the end its drawing states.
     origins = {
         "datum_end": 0.0,
@@ -1734,7 +1741,18 @@ def _vise(
     groups["label"].append(
         _el("text", "end view", x=cx, y=cy + big + 40, text_anchor="middle")
     )
+    # Z0 the top of the O.D., seen from above on the rod's crown line: a
+    # datum callout led onto the axis in the widest stretch of the part
+    # between the other callouts' anchors.
+    ends = sorted((view.x(0.0), view.x(length)))
+    stops = sorted([*ends, *(x for x, _, _ in above if ends[0] < x < ends[1])])
+    a, b = max(pairwise(stops), key=lambda pair: pair[1] - pair[0])
+    above.append(((a + b) / 2, _AXIS, [_Z0_TEXT]))
     head = _callouts(groups, above, top - 40, above=True)
+    labels = groups["label"]
+    for index, (tag, attrs, text) in enumerate(labels):
+        if text == _Z0_TEXT:
+            labels[index] = (tag, {**attrs, "class": "datum-label"}, text)
     if head < 34:
         raise CadError("turned-shaft: labels run off the top of the picture")
     return _finish(groups, max(y, cy + big + 50))

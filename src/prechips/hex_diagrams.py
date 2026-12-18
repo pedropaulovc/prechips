@@ -18,7 +18,11 @@ in the middle of its reach band, the spring tap guide at
 parallels and the tap's wrench are schematic symbols; the tap's shank is
 broken between the end and the wrench (its length is not on record). Each
 tool's feed is arrowed. Bottom end up, the blank stands at
-``process.upright_top_max_mm`` when given (the top not yet faced).
+``process.upright_top_max_mm`` when given (the top not yet faced). The vise
+pictures mark the zeros their holds set: upright, X0 Y0 on the hex axis and
+Z0 beside the work at the faced bottom end (bottom end up) or the parallels'
+top (top end up); for the cross bore, X0 the bottom end, Y0 the hex axis and
+Z0 level with the top corner.
 """
 
 from __future__ import annotations
@@ -176,7 +180,19 @@ def _upright(
         ),
     ]
     name = "BOTTOM" if end == "bottom" else "TOP"
-    _label(groups, right + 10, top + 4, f"{name} end up", "start")
+    # Z0 beside the work, level with its surface: the bottom end faced in
+    # this setup, else the parallels' top under the faced bottom end
+    # (outside the jaw).
+    if end == "bottom":
+        z, z_text, tick = top, "Z0: faced end", right + 4
+    else:
+        z, z_text, tick = seat, "Z0: parallels", right + _JAW + 4
+    groups["datum"].append(_line(tick, z, tick + 18, z))
+    _datum_label(groups, tick + 22, z + 5, z_text, "start")
+    # The end named under a Z0 at the part's top.
+    _label(
+        groups, right + 10, top + (4 if z == seat else 24), f"{name} end up", "start"
+    )
     if work == "tap":
         # The tap at its thread's major diameter, its square end (drawn
         # round) at the middle of the reach band the plan stops it in, under
@@ -273,6 +289,10 @@ def _cross(groups: Groups, values: dict, parameters: dict) -> Layout:
     _datum_label(
         groups, centre + bore / 2 + 6, middle - ac / 2 - 30, "Y0: hex axis", "start"
     )
+    # Z0 the top corner: a tick level with it, outside the jaw.
+    corner = middle - ac / 2
+    groups["datum"].append(_line(right + _JAW + 4, corner, right + _JAW + 20, corner))
+    _datum_label(groups, right + _JAW + 24, corner + 5, "Z0: top corner", "start")
     items = [
         (
             left + thick,
