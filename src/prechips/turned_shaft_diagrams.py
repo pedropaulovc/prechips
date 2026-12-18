@@ -1473,6 +1473,104 @@ def values_on(values: dict, station: float) -> str:
     return _diameters(values)[0]
 
 
+def _clear(
+    spans: list[tuple[float, float]], blocked: list[tuple[float, float]]
+) -> list[tuple[float, float]]:
+    """The parts of ``spans`` (page x) at least 4 px clear of every
+    ``blocked`` span."""
+    pieces = [(lo + 4, hi - 4) for lo, hi in spans if hi - lo > 8]
+    for b0, b1 in blocked:
+        kept = []
+        for lo, hi in pieces:
+            if b1 + 4 <= lo or b0 - 4 >= hi:
+                kept.append((lo, hi))
+                continue
+            if lo < b0 - 4:
+                kept.append((lo, b0 - 4))
+            if b1 + 4 < hi:
+                kept.append((b1 + 4, hi))
+        pieces = kept
+    return pieces
+
+
+def _z0_callout(
+    groups: Groups,
+    values: dict,
+    view: _View,
+    profile: Profile,
+    milled: list[str],
+    mill: tuple[float, float],
+    above: list,
+    top: float,
+) -> float:
+    """The vise's callouts over the top view, Z0 among them: the top of the
+    O.D., a datum callout led onto the rod's crown line from above, in the
+    middle of the widest stretch where the full, uncut O.D. shows, clear of
+    every ``milled`` flat, the thread, the cross holes, the end mill from
+    above (``mill``, page x) and the other callouts' anchors. On one row
+    when it fits, else the others' row first and Z0's above it, its leader
+    clear of their text. Returns the top of the highest text."""
+    largest = max(r for _, r in profile)
+    uncut = [
+        tuple(sorted((view.x(z0), view.x(z1))))
+        for (z0, r0), (z1, r1) in pairwise(profile)
+        if z1 > z0 and abs(r0 - largest) < 1e-9 and abs(r1 - largest) < 1e-9
+    ]
+    blocked = [
+        tuple(sorted((view.x(values[f"{f}_z0_mm"]), view.x(values[f"{f}_z1_mm"]))))
+        for f in milled
+    ]
+    if "thread_z0_mm" in values:
+        blocked.append(
+            tuple(
+                sorted((view.x(values["thread_z0_mm"]), view.x(values["thread_z1_mm"])))
+            )
+        )
+    for h in _names(values, "cross_hole", "_z_mm"):
+        if values[f"{h}_made_at"] != "assembly":
+            x, half = (
+                view.x(values[f"{h}_z_mm"]),
+                values[f"{h}_dia_mm"] / 2 * view.scale,
+            )
+            blocked.append((x - half, x + half))
+    blocked += [mill, *((x - 4, x + 4) for x, _, _ in above)]
+    free = _clear(uncut, blocked)
+    if not free:
+        raise CadError("turned-shaft: no uncut O.D. shows on the vise picture for Z0")
+
+    def middle(pieces: list[tuple[float, float]]) -> float:
+        lo, hi = max(pieces, key=lambda piece: piece[1] - piece[0])
+        return (lo + hi) / 2
+
+    first = len(groups["label"])
+    try:
+        head = _callouts(
+            groups, [*above, (middle(free), _AXIS, [_Z0_TEXT])], top - 40, above=True
+        )
+    except CadError:
+        # Too many for one row: the others first, Z0's leader rising
+        # between their labels to a row of its own.
+        head = _callouts(groups, above, top - 40, above=True)
+        texts = [
+            (float(attrs["x"]), len(_bound(text)) * CHAR / 2)
+            for _, attrs, text in groups["label"][first:]
+        ]
+        free = _clear(free, [(x - half, x + half) for x, half in texts])
+        if not free:
+            raise CadError(
+                "turned-shaft: no room on the vise picture for the Z0 callout"
+            ) from None
+        head = _callouts(
+            groups, [(middle(free), _AXIS, [_Z0_TEXT])], head - 8, above=True
+        )
+    labels = groups["label"]
+    for index in range(first, len(labels)):
+        tag, attrs, text = labels[index]
+        if text == _Z0_TEXT:
+            labels[index] = (tag, {**attrs, "class": "datum-label"}, text)
+    return head
+
+
 def _vise(
     groups: Groups,
     values: dict,
@@ -1496,6 +1594,7 @@ def _vise(
         raise CadError("turned-shaft: the vise picture draws flats on one clock")
     flats = every if milled is None else milled
     before = set(milled_before or ())
+    milled_flats = [*flats, *sorted(before)]
     unknown = (set(flats) | before) - set(every)
     if unknown or not flats or before & set(flats):
         raise CadError(
@@ -1520,7 +1619,10 @@ def _vise(
     groups["part-kept"].append(_outline(view, profile))
     largest = max(r for _, r in profile)
     top, bottom = view.up(largest), view.down(largest)
-    groups["centre-line"].append(_line(px(left) - 10, _AXIS, px(right) + 10, _AXIS))
+    # The X0 end, drawn at the left: the centre line starts just short of
+    # it, clear of the Y0 label beside it, wherever the jaws start.
+    end = view.x(0.0 if x0 == "datum" else length)
+    groups["centre-line"].append(_line(end - 10, _AXIS, px(right) + 10, _AXIS))
     groups["clamp"] += [
         _rect(px(jaw_from), top - 14, jaw_width * scale, 14),
         _rect(px(jaw_from), bottom, jaw_width * scale, 14),
@@ -1547,7 +1649,6 @@ def _vise(
             )
         )
     _holes(groups, values, view, normal, assembly=False)
-    end = view.x(0.0 if x0 == "datum" else length)
     groups["datum"].append(_line(end, top - 24, end, bottom + 24))
     # Left of its line, clear of the flats' leaders.
     named = f"X0 {x0_label or f'{x0} end'}"
@@ -1741,18 +1842,9 @@ def _vise(
     groups["label"].append(
         _el("text", "end view", x=cx, y=cy + big + 40, text_anchor="middle")
     )
-    # Z0 the top of the O.D., seen from above on the rod's crown line: a
-    # datum callout led onto the axis in the widest stretch of the part
-    # between the other callouts' anchors.
-    ends = sorted((view.x(0.0), view.x(length)))
-    stops = sorted([*ends, *(x for x, _, _ in above if ends[0] < x < ends[1])])
-    a, b = max(pairwise(stops), key=lambda pair: pair[1] - pair[0])
-    above.append(((a + b) / 2, _AXIS, [_Z0_TEXT]))
-    head = _callouts(groups, above, top - 40, above=True)
-    labels = groups["label"]
-    for index, (tag, attrs, text) in enumerate(labels):
-        if text == _Z0_TEXT:
-            labels[index] = (tag, {**attrs, "class": "datum-label"}, text)
+    head = _z0_callout(
+        groups, values, view, profile, milled_flats, (a, a + 2 * rx), above, top
+    )
     if head < 34:
         raise CadError("turned-shaft: labels run off the top of the picture")
     return _finish(groups, max(y, cy + big + 50))

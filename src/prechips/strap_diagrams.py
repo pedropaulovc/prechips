@@ -219,21 +219,40 @@ def _fixture(
     return base
 
 
-def _plate_z0(groups: Groups, plan: _Plan, items: list, base: float) -> None:
+def _plate_z0(
+    groups: Groups,
+    plan: _Plan,
+    items: list,
+    base: float,
+    covers: list[tuple[float, float, float, float]],
+) -> None:
     """Z0 under the plate at its right end, left of any callout's leader
-    there (they run down to their row from ``items``' anchors), led up onto
-    the plate's front strip; ``base`` is the fixture's lowest y."""
+    there (they run down to their row from ``items``' anchors) and clear of
+    the axes at the plate's left end, led up onto the plate where it shows
+    in front of everything ``covers`` (boxes: blank, tape, clamps) there;
+    ``base`` is the fixture's lowest y. Refused where either has no room."""
     width = text_width(_Z0_LABEL, FONT, bold=True)
     end = plan.px(plan.plate[1])
     for x in sorted((item[0] for item in items), reverse=True):
         if end - width - 6 <= x <= end + 6:
             end = x - 8
-    baseline = base + 20
+    # The axes' "+X" ends about 64 px past the plate's left end.
+    if end - width < plan.px(plan.plate[0]) + 70:
+        raise CadError("plate-strap: no room under the plate for the Z0 label")
     x = end - 6
     front = base - _JAW
+    shown = max(
+        [plan.y0] + [y + h for left, y, w, h in covers if left - 2 <= x <= left + w + 2]
+    )
+    if front - shown < 4:
+        raise CadError(
+            "plate-strap: no plate shows in front of the blank for the Z0 leader"
+        )
+    baseline = base + 20
+    dot = (shown + front) / 2
     groups["leader"] += [
-        _line(x, baseline - FONT, x, front - 5),
-        _el("circle", cx=x, cy=front - 5, r=1.8, **{"class": "leader-dot"}),
+        _line(x, baseline - FONT, x, dot),
+        _el("circle", cx=x, cy=dot, r=1.8, **{"class": "leader-dot"}),
     ]
     _datum_label(groups, end, baseline, _Z0_LABEL, "end")
 
@@ -349,14 +368,21 @@ def _blank_plan(
     return box
 
 
-def _tape_peek(plan: _Plan, box: tuple[float, float, float, float]) -> Element:
+def _tape_box(
+    plan: _Plan, box: tuple[float, float, float, float]
+) -> tuple[float, float, float, float]:
     """The bonded blank's tape: the blank's box run on past its right end and
     its front edge by up to ``_TAPE_PEEK`` px each, clamped to the plate."""
     x, y, width, height = box
     plate_front = plan.py(plan.plate_width - plan.fence)
     right = max(min(_TAPE_PEEK, plan.px(plan.plate[1]) - (x + width)), 0.0)
     front = max(min(_TAPE_PEEK, plate_front - (y + height)), 0.0)
-    return _rect(x, y, width + right, height + front)
+    return x, y, width + right, height + front
+
+
+def _tape_peek(plan: _Plan, box: tuple[float, float, float, float]) -> Element:
+    """The tape's box (``_tape_box``) drawn."""
+    return _rect(*_tape_box(plan, box))
 
 
 def _hub(plan: _Plan, values: dict) -> tuple[Point, float]:
@@ -370,7 +396,7 @@ def _faces(
     groups: Groups, plan: _Plan, values: dict, parameters: dict, step: str
 ) -> Layout:
     bottom = _fixture(groups, plan, plan.clamps, [], parameters)
-    _blank_plan(groups, plan, ("part-arriving", "part-kept"))
+    box = _blank_plan(groups, plan, ("part-arriving", "part-kept"))
     radius = _param(parameters, "face_cutter_dia_mm") / 2 * plan.scale
     middle = (plan.y0 + plan.front) / 2
     # On its pass over the blank, entering at the end-stop end.
@@ -413,7 +439,10 @@ def _faces(
         items.append(
             (x, y, ["hub hole X {{cad.hub_x_in:.3f}}", "Y −{{cad.hub_y_in:.3f}}"])
         )
-    _plate_z0(groups, plan, items, bottom)
+    clamps = [
+        (plan.px(x) - _CLAMP / 2, plan.front, _CLAMP, _CLAMP) for x in plan.clamps
+    ]
+    _plate_z0(groups, plan, items, bottom, [box, *clamps])
     return _finish(groups, _callouts(groups, items, bottom + 40, above=False))
 
 
@@ -482,7 +511,7 @@ def _outline_plan(
             ["fence notched under both tips;", "end mill's first pass there"],
         ),
     ]
-    _plate_z0(groups, plan, items, bottom)
+    _plate_z0(groups, plan, items, bottom, [box, _tape_box(plan, box)])
     return _finish(groups, _callouts(groups, items, bottom + 40, above=False))
 
 

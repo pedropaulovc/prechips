@@ -30,6 +30,7 @@ from __future__ import annotations
 import math
 from xml.etree import ElementTree
 
+from prechips._font_metrics import text_width
 from prechips.bush_diagrams import _bore_band
 from prechips.cad import CadError
 from prechips.cad_diagrams import Element, Layout, _cad, _el, _line, _process, _rect
@@ -181,18 +182,21 @@ def _upright(
     ]
     name = "BOTTOM" if end == "bottom" else "TOP"
     # Z0 beside the work, level with its surface: the bottom end faced in
-    # this setup, else the parallels' top under the faced bottom end
-    # (outside the jaw).
+    # this setup, beside the part where it stands clear above the jaw, else
+    # outside the jaw; or the parallels' top under the faced bottom end,
+    # outside the jaw. The end up is named beside the part above the jaw,
+    # else outside it.
+    jaw_top = bed - jaw
     if end == "bottom":
-        z, z_text, tick = top, "Z0: faced end", right + 4
+        z, z_text = top, "Z0: faced end"
+        tick = (right if top < jaw_top - 10 else right + _JAW) + 4
     else:
         z, z_text, tick = seat, "Z0: parallels", right + _JAW + 4
     groups["datum"].append(_line(tick, z, tick + 18, z))
     _datum_label(groups, tick + 22, z + 5, z_text, "start")
-    # The end named under a Z0 at the part's top.
-    _label(
-        groups, right + 10, top + (4 if z == seat else 24), f"{name} end up", "start"
-    )
+    face_y = top + (4 if z == seat else 24)
+    face_x = right + 10 if face_y + 4 <= jaw_top else right + _JAW + 6
+    _label(groups, face_x, face_y, f"{name} end up", "start")
     if work == "tap":
         # The tap at its thread's major diameter, its square end (drawn
         # round) at the middle of the reach band the plan stops it in, under
@@ -291,6 +295,7 @@ def _cross(groups: Groups, values: dict, parameters: dict) -> Layout:
     )
     # Z0 the top corner: a tick level with it, outside the jaw.
     corner = middle - ac / 2
+    z_end = right + _JAW + 24 + text_width("Z0: top corner", 14, bold=True)
     groups["datum"].append(_line(right + _JAW + 4, corner, right + _JAW + 20, corner))
     _datum_label(groups, right + _JAW + 24, corner + 5, "Z0: top corner", "start")
     items = [
@@ -312,9 +317,13 @@ def _cross(groups: Groups, values: dict, parameters: dict) -> Layout:
         ),
     ]
     # Plan: the block along the jaws, bottom end at the left; the parallels
-    # stop short of the bore.
-    s = 9.0
-    x0, y0 = 400.0, middle - af * s / scale / 2
+    # stop short of the bore. It starts clear of the Z0 label, its jaws
+    # 30 px either side, drawn smaller when the block is too long for that.
+    x0 = max(400.0, z_end + 40)
+    s = min(9.0, (710 - 30 - x0) / _cad(values, "block_height_mm"))
+    if s <= 0:
+        raise CadError("hex-block: the cross-bore plan has no room beside its end view")
+    y0 = middle - af * s / scale / 2
     tall = _cad(values, "block_height_mm") * s
     wide = _cad(values, "af_mm") * s
     end = _param(parameters, "cross_parallel_end_mm") * s

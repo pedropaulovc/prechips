@@ -445,20 +445,53 @@ def _half(
         tall = depth if up == "outside" or work == "face-off" else section
         grip = ["jaws on the top", "and bottom faces"]
         rest = "riser_height_mm"
-    thick = _param(parameters, "parallel_thickness_mm") * s
-    rise = _param(parameters, rest) * s
-    jaw = _param(parameters, "vise_jaw_height_mm") * s
+    names = {
+        "end": "sawn END",
+        "bottom": "BOTTOM face",
+        "top": "TOP face",
+        "mating": "MATING face",
+        "outside": "OUTSIDE face",
+    }
+    face_text = f"{names[up]} up"
     # Y0 seen along the jaws: a lying half's is the fixed jaw's face, named
-    # over that jaw by the face on it; the view moves right to make room.
-    # An upright blank's X0 Y0 is its axis, marked from above.
+    # over that jaw by the face on it. An upright blank's X0 Y0 is its axis,
+    # marked from above. Z0 is named beside the work at the right: an
+    # upright first end's faced end, the mating face as it stands before it
+    # is faced off, else the parallels' top.
     y0_text = None
     if up in ("bottom", "top"):
         y0_text = "Y0 (fixed jaw)"
     elif up != "end":
         y0_text = "Y0 (BOTTOM)"
-    centre = 130.0
-    if y0_text is not None:
-        centre = max(centre, 16 + text_width(y0_text, 14, bold=True) + across * s / 2)
+    if end == "first":
+        z_text = "Z0 (faced end)"
+    elif work == "face-off":
+        z_text = "Z0 (MATING face)"
+    else:
+        z_text = "Z0 (parallels)"
+    # The view with its labels stays left of the plan column: room for the
+    # Y0 label (else the fixed jaw and the vise's end) at the left, the jaw,
+    # the face up and Z0 at the right, and the end mill standing past the
+    # far edge (mm); drawn smaller when the part is too wide for that.
+    left_room = 16 + text_width(y0_text, 14, bold=True) if y0_text else _JAW + 22.0
+    right_room = _JAW + max(
+        6 + text_width(face_text, 14), 26 + text_width(z_text, 14, bold=True)
+    )
+    over = 0.0
+    if work in ("face", "face-off"):
+        inside = _shown_pass(parameters, across)[0]
+        over = max(0.0, inside + _param(parameters, "face_cutter_dia_mm") / 2 - across)
+    room = _SPLIT - 6
+    s = min(s, (room - left_room - right_room) / (across + over))
+    if s <= 0:
+        raise CadError("clamp-half: the view along the jaws has no room for its labels")
+    centre = min(
+        max(130.0, left_room + across * s / 2),
+        room - right_room - (across / 2 + over) * s,
+    )
+    thick = _param(parameters, "parallel_thickness_mm") * s
+    rise = _param(parameters, rest) * s
+    jaw = _param(parameters, "vise_jaw_height_mm") * s
     # The tool standing on the part, px above its top: the end mill its
     # whole stick-out; a drill, or the tap guide over the tap's wrench,
     # drawn short to a break line.
@@ -496,36 +529,23 @@ def _half(
     ]
     top = seat - tall * s
     groups["part-kept"].append(_rect(left, top, across * s, tall * s))
-    names = {
-        "end": "sawn END",
-        "bottom": "BOTTOM face",
-        "top": "TOP face",
-        "mating": "MATING face",
-        "outside": "OUTSIDE face",
-    }
     if y0_text is not None:
         # Up the fixed jaw's face, named over the jaw.
         groups["datum"].append(_line(left, bed - jaw - 26, left, cut))
         _datum_label(groups, left - 6, bed - jaw - 8, y0_text, "end")
-    # Z0 beside the work at the right, level with the surface it is set on:
-    # an upright first end's faced end, the mating face as it stands before
-    # it is faced off, else the parallels' top (outside the moving jaw).
-    if end == "first":
-        z, z_text, tick = top, "Z0 (faced end)", right + 4
-    elif work == "face-off":
-        z, z_text, tick = top - _REMOVED, "Z0 (MATING face)", right + 4
+    # The Z0 tick beside the work: the parallels' outside the moving jaw; one
+    # at the part's top beside it where it stands clear above the jaw, else
+    # outside the jaw, and clear of the end mill either way.
+    if end == "first" or work == "face-off":
+        z = top if end == "first" else top - _REMOVED
+        clear = right if z < bed - jaw - 10 else right + _JAW
+        tick = max(clear, right + over * s) + 4
     else:
-        z, z_text, tick = seat, "Z0 (parallels)", right + _JAW + 4
+        z, tick = seat, right + _JAW + 4
     groups["datum"].append(_line(tick, z, tick + 18, z))
     _datum_label(groups, tick + 22, z + 5, z_text, "start")
     # The face named under a Z0 at the part's top.
-    _label(
-        groups,
-        right + _JAW + 6,
-        top + (4 if z == seat else 24),
-        f"{names[up]} up",
-        "start",
-    )
+    _label(groups, right + _JAW + 6, top + (4 if z == seat else 24), face_text, "start")
     items = [
         (left + thick / 2, (seat + cut) / 2, ["parallels against", "the jaws"]),
         (right + _JAW / 2, (bed - jaw + cut) / 2, grip),
@@ -1024,14 +1044,15 @@ def _pair(groups: Groups, values: dict, parameters: dict) -> Layout:
     _datum_label(groups, x0 + wide + 34, split + 5, "Y0: split line", "start")
     _datum_label(groups, x0 - 6, y0 - 46, "X0: near sides", "end")
     groups["datum"].append(_line(x0, y0 - 40, x0, face + 10))
-    # Z0 on the parallels' top, under the pair: led to the back's parallel
-    # where it shows past the near sides.
+    # Z0 on the parallels' top, under the pair: named over the fixed jaw,
+    # between it and the X0 label (clear of BACK whatever the depths), led
+    # down to the back's parallel where it shows past the near sides.
     rest = y0 + thick / 2
     groups["leader"] += [
-        _line(x0 - 28, rest, x0 - 8, rest),
+        _line(x0 - 8, y0 - 30, x0 - 8, rest),
         _el("circle", cx=x0 - 8, cy=rest, r=1.8, **{"class": "leader-dot"}),
     ]
-    _datum_label(groups, x0 - 32, rest + 5, "Z0: parallels", "end")
+    _datum_label(groups, x0 - 12, y0 - 26, "Z0: parallels", "end")
     _label(groups, x0 + wide + 28, y0 - 6, "fixed jaw", "start")
     _label(groups, x0 + wide + 28, face + stub + 16, "moving jaw", "start")
     _vdim(
