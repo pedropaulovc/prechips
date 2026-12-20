@@ -85,6 +85,7 @@ from .cad import (
     _string,
     inch_thread,
     is_ref_hole,
+    no_feel,
     ref_hole,
     tried_on,
 )
@@ -500,8 +501,7 @@ def _bore(item: dict, frame: tuple, values: dict) -> None:
         if "fit_feel" in item:
             values["bore_fit_feel"] = item["fit_feel"]
     else:
-        if "fit_feel" in item or "fit_feel" in item.get("requirements", []):
-            raise CadError("bore.fit_feel: a fit by feel is a dia_ref, no dia band")
+        no_feel(item, "bore")
         band = _limits(item, "dia", "bore", "bore_dia", values)
         nominal = _positive(item.get("nominal_dia"), "bore.nominal_dia")
         if nominal < band[0] - _TOLERANCE:

@@ -103,6 +103,7 @@ from .cad import (
     _string,
     inch_thread,
     is_ref_hole,
+    no_feel,
     ref_hole,
     tried_on,
 )
@@ -708,6 +709,7 @@ def _hole(name: str, feature: dict, values: dict, shape: _Shape, kind: str) -> N
     if kind == "hole" and is_ref_hole(feature):
         _bind_mm(values, f"{name}_dia_ref", ref_hole(feature, name, values))
     else:
+        no_feel(feature, name)
         dia = _band(feature, "dia", name)
     blind = "drill_depth" if kind == "threaded_hole" else "depth"
     ends = [key for key in ("thru", "into", blind) if key in feature]

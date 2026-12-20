@@ -124,8 +124,20 @@ def _mid(band: tuple[float, float]) -> float:
 
 def is_ref_hole(feature: dict) -> bool:
     """A hole of ``ref_hole``'s form: its ``dia_ref`` listed as the drawing's
-    requirement. An unlisted ``dia_ref`` stays a plain bound number."""
-    return "dia_ref" in feature.get("requirements", [])
+    requirement. A hole with an unlisted ``dia_ref`` is read as before the
+    form (``flat_bar`` binds it as a number; ``drilled_block`` and
+    ``turned_bush`` still read the hole's ``dia`` band)."""
+    requirements = feature.get("requirements")
+    return isinstance(requirements, list) and "dia_ref" in requirements
+
+
+def no_feel(feature: dict, where: str) -> None:
+    """Refuse a fit by feel on a feature that is not of a no-band form."""
+    requirements = feature.get("requirements")
+    if "fit_feel" in feature or (
+        isinstance(requirements, list) and "fit_feel" in requirements
+    ):
+        raise CadError(f"{where}.fit_feel: a fit by feel is a dia_ref, no dia band")
 
 
 def ref_hole(feature: dict, where: str, values: dict) -> float:
@@ -136,7 +148,8 @@ def ref_hole(feature: dict, where: str, values: dict) -> float:
     without its mate is refused. Bind the mate it is tried on
     (``tried_on``), unless the hole is finished at assembly (``made_at``),
     where its part's traveler cannot try it; return the size."""
-    requirements = feature.get("requirements", [])
+    _required(feature, "dia_ref", where)
+    requirements = feature["requirements"]
     if {"dia", "nominal_dia", "dia_nominal"} & feature.keys() or "dia" in requirements:
         raise CadError(f"{where}.dia_ref: a hole at its tool's size takes no dia band")
     size = _positive(feature.get("dia_ref"), f"{where}.dia_ref")

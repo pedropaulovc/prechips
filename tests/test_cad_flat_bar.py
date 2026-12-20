@@ -545,3 +545,16 @@ def test_an_unlisted_dia_ref_on_a_hole_stays_a_bound_number(tmp_path):
     values = load_flat_bar(source, {}, "notched-bar").values
     assert values["cross_hole_dia_ref_mm"] == pytest.approx(3.175)
     assert "cross_hole_tried_on" not in values
+
+
+def test_a_fit_by_feel_hole_lists_its_dia_ref(tmp_path):
+    # Without its listed dia_ref the hole is no fit by feel.
+    source = _variant(
+        tmp_path,
+        '"nominal_dia" = 3.175\n',
+        '"nominal_dia" = 3.175\n"fit_feel" = "SLIDES IN BY HAND"\n',
+    )
+    with pytest.raises(
+        CadError, match="cross_hole.fit_feel: a fit by feel is a dia_ref"
+    ):
+        load_flat_bar(source, {}, "notched-bar")

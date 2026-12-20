@@ -81,6 +81,7 @@ from .cad import (
     _read_manifest,
     _string,
     is_ref_hole,
+    no_feel,
     ref_hole,
 )
 
@@ -292,6 +293,8 @@ def _bind_feature(
     if feature["kind"] == "hole" and is_ref_hole(feature):
         # Its tool's size, no band: accepted on its named mate.
         ref_hole(feature, name, values)
+    elif feature["kind"] in ("hole", "threaded_hole"):
+        no_feel(feature, name)
     claimed = {key for key in feature if claims is not None and claims(key)}
     for key in requirements:
         if key in claimed:
