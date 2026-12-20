@@ -12,8 +12,9 @@ Each kind has a geometric meaning:
 * ``outside_cylinder``: a turned outside (``at`` one end, ``axis`` along its
   length, ``dia`` with ``nominal_dia`` or a ``dia_ref`` reference size with
   an optional least ``dia_ref_min`` as bought, or at most one
-  ``diametral_clearance`` or ``diametral_interference`` band, ``length``
-  with ``length_nominal``);
+  ``diametral_clearance`` or ``diametral_interference`` band, or made to fit
+  its named ``mate`` by feel with no band (``fit_feel``, the printed
+  acceptance), ``length`` with ``length_nominal``);
 * ``outside_cone``: a tapered outside (a taper pin): ``at`` its large end,
   ``axis`` toward its small end, the large end's ``dia_ref`` (or ``dia``
   with ``nominal_dia``), ``small_dia_ref`` and ``length_ref`` (or
@@ -24,7 +25,10 @@ Each kind has a geometric meaning:
   direction square to the axis in which two corners lie);
 * ``hole`` and ``threaded_hole``: drilled, reamed or tapped along a model axis
   from its entry point (``at``, ``axis`` into the part), through, blind or
-  running into another hole.
+  running into another hole. A plain hole's size is a ``dia`` band, or the
+  size of the tool that makes it printed with no band (``dia_ref``, bound
+  ``<name>_dia_ref_mm``/``_in``), accepted by trying its named ``mate`` in
+  it (``cad.ref_hole``): its walls and ends read that size.
 
 Any other kind (a pocket, a step, a chamfer) is bound by its bands alone.
 Every banded drawing requirement binds the same way whatever it is named, and
@@ -95,8 +99,11 @@ from .cad import (
     _number,
     _positive,
     _read_manifest,
+    _required,
     _string,
     inch_thread,
+    ref_hole,
+    tried_on,
 )
 
 _AXES = "xyz"
@@ -494,7 +501,9 @@ def _cylinder(name: str, feature: dict, values: dict, shape: _Shape) -> None:
     band), or a `dia_ref` reference size: a bought outside left as
     supplied, with an optional least size `dia_ref_min` it may arrive at, or
     one turned to a measured mate with at most one fit band
-    (`diametral_clearance` under it, `diametral_interference` over it).
+    (`diametral_clearance` under it, `diametral_interference` over it), or
+    one made to fit its named `mate` by feel (`fit_feel`, no band; the
+    reference is its size, as for a bought outside).
     Walls read the least it can be: the band's low end, `dia_ref_min` (else
     the reference), the reference less the most clearance, or plus the least
     interference (the mate assumed at or over its reference). The envelope
@@ -512,6 +521,8 @@ def _cylinder(name: str, feature: dict, values: dict, shape: _Shape) -> None:
     if "dia" not in feature and "dia_ref" not in feature:
         raise CadError(f"{name}.dia: expected a dia band or a dia_ref")
     if "dia" in feature:
+        if "fit_feel" in feature:
+            raise CadError(f"{name}.fit_feel: a fit by feel is a dia_ref, no dia band")
         if "dia_ref_min" in feature:
             raise CadError(f"{name}.dia_ref_min: goes with a dia_ref")
         least, most = _band(feature, "dia", name)
@@ -529,6 +540,12 @@ def _cylinder(name: str, feature: dict, values: dict, shape: _Shape) -> None:
             least = _positive(feature["dia_ref_min"], f"{name}.dia_ref_min")
             if least > ref:
                 raise CadError(f"{name}.dia_ref_min: over the dia_ref")
+        if "fit_feel" in feature:
+            if "dia_ref_min" in feature:
+                raise CadError(f"{name}.fit_feel: a bought outside is not made to fit")
+            _required(feature, "fit_feel", name)
+            _string(feature["fit_feel"], f"{name}.fit_feel")
+            tried_on(values, name, feature.get("mate"))
         if fits:
             fit = _band(feature, fits[0], name)
             if fit[0] < 0:
@@ -687,7 +704,10 @@ def _depth(feature: dict, key: str, name: str) -> tuple[float, float]:
 def _hole(name: str, feature: dict, values: dict, shape: _Shape, kind: str) -> None:
     at = _point(feature.get("at"), f"{name}.at")
     vector, index, sign = _direction(feature.get("axis"), f"{name}.axis")
-    dia = _band(feature, "dia", name)
+    if kind == "hole" and "dia_ref" in feature:
+        _bind_mm(values, f"{name}_dia_ref", ref_hole(feature, name, values))
+    else:
+        dia = _band(feature, "dia", name)
     blind = "drill_depth" if kind == "threaded_hole" else "depth"
     ends = [key for key in ("thru", "into", blind) if key in feature]
     if feature.get("thru") not in (None, True) or len(ends) != 1:
@@ -845,10 +865,15 @@ def _located(name: str, feature: dict, features: dict, shape: _Shape) -> None:
             )
 
 
+def _hole_most(feature: dict) -> float:
+    """A plain hole's largest diameter: its band's top, or its tool's size."""
+    return feature["dia"][1] if "dia" in feature else feature["dia_ref"]
+
+
 def _hole_radius(name: str, feature: dict, values: dict) -> float:
     """A hole's largest radius: its diameter band's top, or a tapped hole's
     thread major when larger."""
-    radius = feature["dia"][1] / 2
+    radius = _hole_most(feature) / 2
     if feature["kind"] == "threaded_hole":
         radius = max(radius, values[f"{name}_thread_major_mm"] / 2)
     return radius
@@ -949,7 +974,7 @@ def _inside(name: str, feature: dict, values: dict, shape: _Shape) -> None:
     if run != "thru" and run[0] == "depth":
         # Every blind hole is drilled first (a reamed one too, its pilot under
         # the reamed size): bound its point with the largest diameter.
-        point = feature["dia"][1] / 2 / math.tan(_POINT_HALF_ANGLE)
+        point = _hole_most(feature) / 2 / math.tan(_POINT_HALF_ANGLE)
         far = end + sign * point
         if (
             not shape.low[index] - _TOLERANCE <= far <= shape.high[index] + _TOLERANCE

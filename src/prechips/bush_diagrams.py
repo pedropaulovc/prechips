@@ -322,7 +322,10 @@ def _places(values: dict, key: str) -> int:
 
 
 def _bore_band(values: dict) -> str:
-    """``min–max`` tokens of the bore's band, at ``_places``."""
+    """``min–max`` tokens of the bore's band, at ``_places``; a bore printed
+    at its tool's size with no band (``bore_ref_in``), that size."""
+    if "bore_ref_in" in values:
+        return "{{cad.bore_dia_mm:in.4dot}}"
     return _band("bore_dia", _places(values, "bore_dia"))
 
 
@@ -341,6 +344,17 @@ def _supplied(values: dict, name: str) -> str:
     return f"bar Ø{{{{process.{key}:.4dot}}}} as supplied"
 
 
+def _fit_feel(values: dict, name: str) -> list[str]:
+    """A diameter made to fit its named mate by feel: the mate, and its
+    printed fit band if any, else its REF size; never a measured size."""
+    first = f"to fit {{{{cad.{name}_mate}}}} by feel,"
+    if f"{name}_interference_min_in" in values:
+        return [first, f"{_band(f'{name}_interference', 4)} over"]
+    if f"{name}_clearance_min_in" in values:
+        return [first, f"{_band(f'{name}_clearance', 4)} under"]
+    return [first, f"Ø{{{{cad.{name}_ref_in:.4dot}}}} REF"]
+
+
 def _size(values: dict, name: str) -> list[str]:
     """The printed acceptance of one turned diameter, on two lines."""
     if values.get(f"{name}_stock"):
@@ -357,6 +371,8 @@ def _size(values: dict, name: str) -> list[str]:
             return [f"{band[0]} over", *_knurl_lines(name)]
         # A band with a fit on its mate prints both: the fit holds too.
         return band + fit if f"{name}_clearance_min_in" in values else band
+    if f"{name}_fit_feel" in values:
+        return _fit_feel(values, name)
     if f"{name}_interference_min_in" in values:
         return ["to its measured mate,", f"{_band(f'{name}_interference', 4)} over"]
     return ["to its measured mate,", f"{_band(f'{name}_clearance', 4)} under"]

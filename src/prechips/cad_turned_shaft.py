@@ -986,7 +986,7 @@ def _turned(item: dict, name: str, frame: tuple, values: dict) -> float:
     if "mates" in item:
         if "mate" in item:
             raise CadError(f"{name}: names its mate or its mates, not both")
-        if not fitted:
+        if not fitted and "fit_feel" not in item.get("requirements", []):
             raise CadError(f"{name}.mates: binds only with a fit")
         mates = item["mates"]
         if not isinstance(mates, list) or not mates:

@@ -502,3 +502,31 @@ def test_a_plan_names_its_blank_groups(tmp_path, capsys, old, new, message):
     assert message in error if message else error == ""
     if not message:
         assert "Saw 2 plates." in out.read_text(encoding="utf-8")
+
+
+def test_a_hole_at_its_reamers_size_names_its_mate(tmp_path):
+    ref = _variant(
+        tmp_path,
+        '"requirements" = ["dia", "thru", "process", "location_from_back", "drop", '
+        '"finish_ra"]',
+        '"requirements" = ["dia_ref", "mate", "thru", "process", "location_from_back", '
+        '"drop", "finish_ra"]\n"dia_ref" = 3.175\n"mate" = "DEMO-DOWEL"',
+    )
+    text = ref.read_text(encoding="utf-8")
+    ref.write_text(
+        text.replace('"dia" = [3.175, 3.1877]\n"nominal_dia" = 3.175\n', ""),
+        encoding="utf-8",
+    )
+    values = load_flat_bar(ref, {}, "notched-bar").values
+    assert values["cross_hole_dia_ref_in"] == pytest.approx(0.125)
+    assert values["cross_hole_mate"] == "DEMO-DOWEL"
+    assert values["cross_hole_tried_on"] == "DEMO-DOWEL"
+    assert "cross_hole_dia_band_mm" not in values
+    ref.write_text(
+        ref.read_text(encoding="utf-8").replace('\n"mate" = "DEMO-DOWEL"', ""),
+        encoding="utf-8",
+    )
+    text = ref.read_text(encoding="utf-8").replace('"dia_ref", "mate", ', '"dia_ref", ')
+    ref.write_text(text, encoding="utf-8")
+    with pytest.raises(CadError, match="cross_hole.mate: expected a known"):
+        load_flat_bar(ref, {}, "notched-bar")

@@ -34,10 +34,18 @@ check mode:
 - **Fixed attribute GO / NO-GO** — ``kind = "go_nogo"`` alone, accepted only for
   shop gauges declared ``kind = "go_nogo"`` without numeric ``sizes_*`` (such as
   a thread plug gauge or custom alignment bar).
+- **The mate** — ``mate`` alone, naming the part a hole or diameter is
+  accepted by trying it on, by feel (a hole printed at its tool's size with no
+  band, a diameter made to fit its mate): no gauge and no band. When the plan
+  binds CAD, the name must be a mate such a feature is tried on
+  (``<feature>_tried_on``) in every manifest the table's scope covers: a
+  banded or measured fit's mate is gauged, never tried in its place.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from math import isclose, isfinite
 from typing import TYPE_CHECKING
 
@@ -373,6 +381,37 @@ def _check_sized_go_nogo(item: dict, gauge: dict, unit: str, where: str) -> None
         )
 
 
+def _check_mate(item: dict, mates: set[str] | None, where: str) -> None:
+    if item.keys() != {"mate"}:
+        extra = ", ".join(sorted(item.keys() - {"mate"}))
+        raise CheckError(f"{where}: a mate acceptance takes no gauge or band ({extra})")
+    mate = item["mate"]
+    if not isinstance(mate, str) or not mate.strip():
+        raise CheckError(f"{where}.mate: expected the mate's name")
+    if mates is not None and mate not in mates:
+        raise CheckError(
+            f"{where}.mate: {mate!r} accepts no feature the drawing prints with no band"
+        )
+
+
+def _tried_mates(plan: LoadedPlan, *tables: dict) -> set[str] | None:
+    """The mates the manifests in the tables' scope accept a no-band feature
+    on (each ``<feature>_tried_on``, and each name of one joined with ``, ``):
+    a mate every scoped manifest names. None without CAD."""
+    sources = [cad for cad, _parameters in plan.scopes(*tables) if cad is not None]
+    if not sources:
+        return None
+    named = []
+    for cad in sources:
+        mates: set[str] = set()
+        for key, value in cad.values.items():
+            if key.endswith("_tried_on") and isinstance(value, str):
+                mates.add(value)
+                mates.update(value.split(", "))
+        named.append(mates)
+    return set.intersection(*named)
+
+
 def _capable(item: object, shop_data: dict, where: str) -> None:
     mode = _classify(item, where)
     assert isinstance(item, dict)
@@ -396,7 +435,9 @@ def _capable(item: object, shop_data: dict, where: str) -> None:
     _check_sized_go_nogo(item, gauge, mode, where)
 
 
-def _declared(owner: dict, shop_data: dict, where: str) -> None:
+def _declared(
+    owner: dict, shop_data: dict, mates: Callable[[], set[str] | None], where: str
+) -> None:
     inspected = bool(owner.get("inspection"))
     if "gauge_checks" not in owner:
         if inspected:
@@ -409,15 +450,27 @@ def _declared(owner: dict, shop_data: dict, where: str) -> None:
         return
     if not isinstance(declared, list) or not declared:
         raise CheckError(f"{where}.gauge_checks: {_SHAPE}")
+    tried = None
     for index, item in enumerate(declared, 1):
-        _capable(item, shop_data, f"{where}.gauge_checks[{index}]")
+        at = f"{where}.gauge_checks[{index}]"
+        if isinstance(item, dict) and "mate" in item:
+            if tried is None:
+                tried = (mates(),)
+            _check_mate(item, tried[0], at)
+        else:
+            _capable(item, shop_data, at)
 
 
 def check(plan: LoadedPlan) -> None:
     operation_number = 0
     for setup_index, setup in enumerate(plan.data["setups"], 1):
         where = f"setup {setup_index} ({setup.get('title', 'untitled')})"
-        _declared(setup, plan.shop_data, where)
+        _declared(setup, plan.shop_data, partial(_tried_mates, plan, setup), where)
         for operation in setup["operations"]:
             operation_number += 10
-            _declared(operation, plan.shop_data, f"{where}, Op {operation_number}")
+            _declared(
+                operation,
+                plan.shop_data,
+                partial(_tried_mates, plan, operation, setup),
+                f"{where}, Op {operation_number}",
+            )
