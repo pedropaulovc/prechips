@@ -122,6 +122,21 @@ def _mid(band: tuple[float, float]) -> float:
     return band[0] / 2 + band[1] / 2
 
 
+def ref_hole(feature: dict, where: str) -> float:
+    """A hole printed at the size of the tool that makes it and no band: its
+    ``dia_ref`` (the reamer's or drill's size) in place of a ``dia`` band. It
+    is accepted by trying its named ``mate`` in it (by feel, an optional
+    ``fit_feel`` saying how), never gauged to a band, so a hole of this form
+    without its mate is refused. Return the size."""
+    if "dia" in feature or "dia" in feature.get("requirements", []):
+        raise CadError(f"{where}.dia_ref: a hole at its tool's size takes no dia band")
+    size = _positive(feature.get("dia_ref"), f"{where}.dia_ref")
+    _string(feature.get("mate"), f"{where}.mate")
+    if "fit_feel" in feature:
+        _string(feature["fit_feel"], f"{where}.fit_feel")
+    return size
+
+
 # ASME B1.1 internal inch threads: numbered (#N-TPI) and fractional or whole
 # inch sizes (a/b-TPI, N-TPI), UNC, UNF or UNEF, classes 1B-3B.
 _INCH_THREAD = re.compile(

@@ -108,7 +108,15 @@ from dataclasses import dataclass
 from itertools import pairwise
 from xml.etree import ElementTree
 
-from prechips.bush_diagrams import _AXIS, _JAW, _SHIM, _chuck, _places, _supplied
+from prechips.bush_diagrams import (
+    _AXIS,
+    _JAW,
+    _SHIM,
+    _chuck,
+    _fit_feel,
+    _places,
+    _supplied,
+)
 from prechips.cad import CadError
 from prechips.cad_diagrams import Element, Layout, _bound, _cad, _el, _line, _rect
 from prechips.jig_diagrams import _datum_label, _finish, _groups, _label, _param, _title
@@ -1129,11 +1137,13 @@ def _labels(
             a = view.x(z_of(values[f"{name}_z0_mm"]))
             b = view.x(z_of(values[f"{name}_z1_mm"]))
             mid = (max(min(a, b), view.x0) + max(a, b)) / 2
-            text = (
-                [f"turn Ø{_band(f'{name}_dia', 4)}"]
-                if f"{name}_dia_min_in" in values
-                else ["turn to the measured mate,", *_size(values, name)[1:]]
-            )
+            if f"{name}_dia_min_in" in values:
+                text = [f"turn Ø{_band(f'{name}_dia', 4)}"]
+            elif f"{name}_fit_feel" in values:
+                first, *rest = _fit_feel(values, name)
+                text = [f"turn {first}", *rest]
+            else:
+                text = ["turn to the measured mate,", *_size(values, name)[1:]]
             if values.get("thread_on") == name:
                 text.append("thread blank")
             above.append((mid, view.up(values[f"{name}_dia_mm"] / 2), text))
@@ -1426,6 +1436,8 @@ def _size(values: dict, name: str) -> list[str]:
         return [f"Ø{_band(f'{name}_dia', 4)}", _supplied(values, name)]
     if f"{name}_dia_min_in" in values:
         return [f"Ø{_band(f'{name}_dia', 4)}"]
+    if f"{name}_fit_feel" in values:
+        return _fit_feel(values, name)
     if f"{name}_interference_min_in" in values:
         return ["to its measured mate,", f"{_band(f'{name}_interference', 4)} over"]
     return ["to its measured mate,", f"{_band(f'{name}_clearance', 4)} under"]

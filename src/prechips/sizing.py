@@ -2,7 +2,11 @@
 
 Every operation with a tool declares ``sizing``: ``"other"`` or a table. The
 check compares the selected tool only; it never searches for a nearer tool.
-A band may also declare the cut's ``depth_mm``: the tool's ``flute_length_mm``
+A ``band`` holds the tool's diameter inside a drawing band. A ``ref`` is a
+hole the drawing prints at the size of the tool that makes it, with no band
+(a reamer's size, accepted by trying the hole's mate): the tool's diameter
+must be that size (``ref_mm``, within ``REF_TOLERANCE_MM``).
+Either may also declare the cut's ``depth_mm``: the tool's ``flute_length_mm``
 must reach it so a full-size shank never enters the hole it cuts, unless the
 tool declares a reduced-shank ``reach_mm`` (requiring ``shank_diameter_mm <
 diameter_mm`` and ``flute_length_mm <= reach_mm``) on a non-twist-drill
@@ -21,6 +25,9 @@ from prechips.traveler import LoadedPlan
 
 # Archived op_chain criterion: tap-drill lengths agree within absolute 1e-6 mm.
 TAP_DRILL_TOLERANCE_MM = 1e-6
+# A tool's size against a size the drawing prints to .0001 in: they agree to
+# far finer than that (manifest and shop both convert from inches).
+REF_TOLERANCE_MM = 1e-3
 
 
 def _keys(table: dict, allowed: set[str], where: str) -> None:
@@ -58,7 +65,7 @@ def check(plan: LoadedPlan) -> None:
             if sizing is None:
                 raise CheckError(
                     f"{op_where}: tool {tool_id!r} requires sizing "
-                    '("other", band or tap_drill)'
+                    '("other", band, ref or tap_drill)'
                 )
             if sizing == "other":
                 continue
@@ -83,21 +90,33 @@ def _check_sizing(
     where: str,
 ) -> None:
     kind = sizing.get("kind")
-    if kind == "band":
-        _keys(sizing, {"kind", "band_mm", "depth_mm"}, where)
-        band = sizing.get("band_mm")
-        if not isinstance(band, list) or len(band) != 2:
-            raise CheckError(f"{where}.band_mm: expected [low, high] in mm")
-        low = positive_mm(band[0], f"{where}.band_mm")
-        high = positive_mm(band[1], f"{where}.band_mm")
-        if low > high:
-            raise CheckError(f"{where}.band_mm: reversed band {low:.6g}–{high:.6g} mm")
-        diameter = _tool_size(tool, "diameter_mm", where)
-        if not low <= diameter <= high:
-            raise CheckError(
-                f"{where}: tool {tool['id']!r} diameter {diameter:.6g} mm is outside "
-                f"band {low:.6g}–{high:.6g} mm"
-            )
+    if kind in ("band", "ref"):
+        if kind == "band":
+            _keys(sizing, {"kind", "band_mm", "depth_mm"}, where)
+            band = sizing.get("band_mm")
+            if not isinstance(band, list) or len(band) != 2:
+                raise CheckError(f"{where}.band_mm: expected [low, high] in mm")
+            low = positive_mm(band[0], f"{where}.band_mm")
+            high = positive_mm(band[1], f"{where}.band_mm")
+            if low > high:
+                raise CheckError(
+                    f"{where}.band_mm: reversed band {low:.6g}–{high:.6g} mm"
+                )
+            diameter = _tool_size(tool, "diameter_mm", where)
+            if not low <= diameter <= high:
+                raise CheckError(
+                    f"{where}: tool {tool['id']!r} diameter {diameter:.6g} mm is "
+                    f"outside band {low:.6g}–{high:.6g} mm"
+                )
+        else:
+            _keys(sizing, {"kind", "ref_mm", "depth_mm"}, where)
+            size = positive_mm(sizing.get("ref_mm"), f"{where}.ref_mm")
+            diameter = _tool_size(tool, "diameter_mm", where)
+            if abs(diameter - size) > REF_TOLERANCE_MM:
+                raise CheckError(
+                    f"{where}: tool {tool['id']!r} diameter {diameter:.6g} mm is "
+                    f"not the {size:.6g} mm the drawing prints"
+                )
         if "depth_mm" not in sizing:
             return
         depth = positive_mm(sizing["depth_mm"], f"{where}.depth_mm")
@@ -120,4 +139,4 @@ def _check_sizing(
             f"{where}: tool {tool['id']!r} diameter {diameter:.6g} mm does not "
             f"match tap {tap_id!r} tap drill {tap_drill:.6g} mm"
         )
-    raise CheckError(f"{where}.kind: expected band or tap_drill")
+    raise CheckError(f"{where}.kind: expected band, ref or tap_drill")

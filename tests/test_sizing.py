@@ -59,13 +59,37 @@ def test_tap_drill_mismatch_refuses(drill):
         check(_plan(TAP, drill=drill))
 
 
+REF = {"kind": "ref", "ref_mm": 3.2004, "depth_mm": 9.0}
+
+
+def test_a_ref_hole_takes_the_tool_of_its_printed_size():
+    # A .1260 reamer for a hole printed Ø.1260 REAM with no band; its flutes
+    # reach the depth or the shank would enter the hole.
+    plan = _plan(REF, drill=0.126 * 25.4)
+    plan.data["tools"][0]["flute_length_mm"] = 12.0
+    check(plan)
+    plan.data["tools"][0]["flute_length_mm"] = 8.0
+    with pytest.raises(CheckError, match="flute"):
+        check(plan)
+
+
+def test_a_ref_hole_refuses_a_tool_of_another_size():
+    # The .1255 reamer is not the .1260 the drawing prints.
+    with pytest.raises(CheckError) as error:
+        check(_plan(REF, drill=0.1255 * 25.4))
+    assert str(error.value) == (
+        "setup 1 (Holes), Op 20, sizing: tool 'drill' diameter 3.1877 mm is not "
+        "the 3.2004 mm the drawing prints"
+    )
+
+
 @pytest.mark.parametrize(
     ("sizing", "options", "message"),
     [
         (None, {}, "tool 'drill' requires sizing"),
         ("other", {"tool": None}, "sizing declared without a tool"),
         ("band", {}, 'sizing must be "other" or a table'),
-        ({"kind": "nearest"}, {}, "sizing.kind: expected band or tap_drill"),
+        ({"kind": "nearest"}, {}, "sizing.kind: expected band, ref or tap_drill"),
         (BAND, {"tool": "bare"}, "tool 'bare' diameter_mm is not declared"),
         ({"kind": "band", "band_mm": [5.1, 5.0]}, {}, "reversed band"),
         ({"kind": "band", "band_mm": "5.0"}, {}, "expected [low, high]"),

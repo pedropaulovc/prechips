@@ -731,6 +731,63 @@ def test_a_banded_outside_binds_its_least(tmp_path):
     assert fitted["outside_diametral_clearance_band_mm"] == [0.0, 0.1]
 
 
+_REF_BORE = (
+    '"requirements" = ["dia", "thru", "wall"]',
+    '"requirements" = ["dia_ref", "thru", "wall"]',
+    '"dia" = [6.3754, 6.3881]\n"nominal_dia" = 6.3754',
+    '"dia_ref" = 6.3754\n"mate" = "DEMO-SHAFT"\n"fit_feel" = "SLIDES IN BY HAND"',
+)
+
+
+def test_a_hole_at_its_reamers_size_binds_no_band_and_walls_at_that_size(tmp_path):
+    values = load_drilled_block(
+        _variant(tmp_path, DISC, *_REF_BORE), {}, "drilled-disc"
+    ).values
+    assert values["bore_dia_ref_in"] == pytest.approx(0.251)
+    assert values["bore_dia_ref_mm"] == pytest.approx(6.3754)
+    assert values["bore_mate"] == "DEMO-SHAFT"
+    assert values["bore_fit_feel"] == "SLIDES IN BY HAND"
+    assert not {"bore_dia_min_in", "bore_dia_max_in", "bore_dia_mm"} & set(values)
+    assert "bore_dia_band_mm" not in values
+    # .573/2 - .083 - .2510/2 = .078.
+    assert values["bore_wall_to_outside_worst_in"] == pytest.approx(0.078, abs=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("pairs", "message"),
+    [
+        # Accepted only by trying its mate: no mate, no form.
+        (
+            ('\n"mate" = "DEMO-SHAFT"', ""),
+            "bore.mate: expected a known nonempty string",
+        ),
+        (
+            ('"dia_ref" = 6.3754', '"dia_ref" = 6.3754\n"dia" = [6.3754, 6.3881]'),
+            "bore.dia_ref: a hole at its tool's size takes no dia band",
+        ),
+    ],
+)
+def test_a_hole_at_its_tools_size_needs_its_mate_and_no_band(tmp_path, pairs, message):
+    (tmp_path / "base").mkdir()
+    base = _variant(tmp_path / "base", DISC, *_REF_BORE)
+    path = _variant(tmp_path, base, *pairs)
+    with pytest.raises(CadError, match=message):
+        load_drilled_block(path, {}, "drilled-disc")
+
+
+def test_an_outside_made_to_fit_by_feel_names_its_mate(tmp_path):
+    feel = ('"fit_feel" = "TURNS FREE, NO SHAKE"', '"mate" = "DEMO-HUB"')
+    path = _variant(tmp_path, DISC, *_reference_outside(*feel))
+    values = load_drilled_block(path, {}, "drilled-disc").values
+    assert values["outside_fit_feel"] == "TURNS FREE, NO SHAKE"
+    assert values["outside_mate"] == "DEMO-HUB"
+    assert values["outside_dia_least_in"] == pytest.approx(0.575)
+    (tmp_path / "bare").mkdir()
+    bare = _variant(tmp_path / "bare", DISC, *_reference_outside(feel[0]))
+    with pytest.raises(CadError, match="outside.mate: expected a known"):
+        load_drilled_block(bare, {}, "drilled-disc")
+
+
 @pytest.mark.parametrize(
     ("pairs", "message"),
     [

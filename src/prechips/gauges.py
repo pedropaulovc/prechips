@@ -34,6 +34,11 @@ check mode:
 - **Fixed attribute GO / NO-GO** — ``kind = "go_nogo"`` alone, accepted only for
   shop gauges declared ``kind = "go_nogo"`` without numeric ``sizes_*`` (such as
   a thread plug gauge or custom alignment bar).
+- **The mate** — ``mate`` alone, naming the part a hole or diameter is
+  accepted by trying it on, by feel (a hole printed at its tool's size with no
+  band, a diameter made to fit its mate): no gauge and no band. When the plan
+  binds a CAD manifest the name must be one its features give as their
+  ``mate`` (or among their ``mates``).
 """
 
 from __future__ import annotations
@@ -373,6 +378,41 @@ def _check_sized_go_nogo(item: dict, gauge: dict, unit: str, where: str) -> None
         )
 
 
+def _check_mate(item: dict, mates: set[str] | None, where: str) -> None:
+    if item.keys() != {"mate"}:
+        extra = ", ".join(sorted(item.keys() - {"mate"}))
+        raise CheckError(f"{where}: a mate acceptance takes no gauge or band ({extra})")
+    mate = item["mate"]
+    if not isinstance(mate, str) or not mate.strip():
+        raise CheckError(f"{where}.mate: expected the mate's name")
+    if mates is not None and mate not in mates:
+        raise CheckError(f"{where}.mate: {mate!r} is no mate the drawing names")
+
+
+def _cad_mates(plan: LoadedPlan) -> set[str] | None:
+    """Every mate the plan's manifests name (``<feature>_mate`` and each of a
+    ``<feature>_mates`` list, joined with ``, `` or ``|``); None without CAD."""
+    sources = [plan.cad] if plan.cad is not None else []
+    sources += [cad for cad, _parameters in plan.parts.values()]
+    if not sources:
+        return None
+    mates: set[str] = set()
+    for cad in sources:
+        for key, value in cad.values.items():
+            if not isinstance(value, str):
+                continue
+            if key.endswith("_mate"):
+                mates.add(value)
+            elif key.endswith("_mates"):
+                mates.add(value)
+                mates.update(
+                    name.strip()
+                    for part in value.split("|")
+                    for name in part.split(", ")
+                )
+    return mates
+
+
 def _capable(item: object, shop_data: dict, where: str) -> None:
     mode = _classify(item, where)
     assert isinstance(item, dict)
@@ -396,7 +436,7 @@ def _capable(item: object, shop_data: dict, where: str) -> None:
     _check_sized_go_nogo(item, gauge, mode, where)
 
 
-def _declared(owner: dict, shop_data: dict, where: str) -> None:
+def _declared(owner: dict, shop_data: dict, mates: set[str] | None, where: str) -> None:
     inspected = bool(owner.get("inspection"))
     if "gauge_checks" not in owner:
         if inspected:
@@ -410,14 +450,21 @@ def _declared(owner: dict, shop_data: dict, where: str) -> None:
     if not isinstance(declared, list) or not declared:
         raise CheckError(f"{where}.gauge_checks: {_SHAPE}")
     for index, item in enumerate(declared, 1):
-        _capable(item, shop_data, f"{where}.gauge_checks[{index}]")
+        at = f"{where}.gauge_checks[{index}]"
+        if isinstance(item, dict) and "mate" in item:
+            _check_mate(item, mates, at)
+        else:
+            _capable(item, shop_data, at)
 
 
 def check(plan: LoadedPlan) -> None:
+    mates = _cad_mates(plan)
     operation_number = 0
     for setup_index, setup in enumerate(plan.data["setups"], 1):
         where = f"setup {setup_index} ({setup.get('title', 'untitled')})"
-        _declared(setup, plan.shop_data, where)
+        _declared(setup, plan.shop_data, mates, where)
         for operation in setup["operations"]:
             operation_number += 10
-            _declared(operation, plan.shop_data, f"{where}, Op {operation_number}")
+            _declared(
+                operation, plan.shop_data, mates, f"{where}, Op {operation_number}"
+            )

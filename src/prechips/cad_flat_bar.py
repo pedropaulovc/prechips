@@ -24,6 +24,10 @@ Per feature `F` and listed requirement `R`:
   other single number (a `*_max` limit, a BASIC distance, a position zone)
   binds `F_R_mm` and `F_R_in`.
 
+A hole printed at its tool's size with no band gives `dia_ref` in place of a
+`dia` band and is refused without the `mate` it is accepted on
+(`cad.ref_hole`); `dia_ref` binds `F_dia_ref_mm`/`_in` as any number.
+
 Other fields bind too: strings as `F_field`; `axis` as `F_axis` (`+X`...);
 every three-number point (`at`, `tip_at`...) as `F_field_x_mm`/`_y_mm`/
 `_z_mm` and `_in`; a two-number list as `F_field_band_mm`; a lone number
@@ -76,6 +80,7 @@ from .cad import (
     _positive,
     _read_manifest,
     _string,
+    ref_hole,
 )
 
 _KINDS = {"face", "boss", "profile", "hole", "threaded_hole", "notch", "slot"}
@@ -283,6 +288,9 @@ def _bind_feature(
         for key in ("at", "axis"):
             if key not in feature:
                 raise CadError(f"{name}.{key}: a hole needs its {key}")
+    if feature["kind"] == "hole" and "dia_ref" in feature:
+        # Its tool's size, no band: accepted on its named mate.
+        ref_hole(feature, name)
     claimed = {key for key in feature if claims is not None and claims(key)}
     for key in requirements:
         if key in claimed:

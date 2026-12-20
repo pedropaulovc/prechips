@@ -12,17 +12,24 @@ supply ``length_min``) from the datum end. Optional features:
   title block's inside corner);
 - ``outer``, ``step``, ``step_*`` and member ``outer_<member>``: kind
   ``diameter``, each with a ``span`` along the axis and one acceptance: a
-  ``dia`` band, a ``stock`` diameter left as bought (``dia_ref``), or a
+  ``dia`` band, a ``stock`` diameter left as bought (``dia_ref``), a
   ``dia_ref`` turned to a measured mate with a ``diametral_clearance`` or a
   press fit's ``diametral_interference`` (a ``dia`` band may add a
-  ``diametral_interference``); a banded diameter may be ``knurl``ed (its
-  ``knurl`` table's ``pattern`` and ``tpi``; the band is over the knurl);
-- ``bore``: a ``hole`` through, a ``dia`` band and its ``process``; a basic
-  ``nominal_dia`` under a plus band (a running fit's ream) binds as
-  ``bore_basic_*`` and the band's middle is the size made; an optional
-  mate's ``diametral_clearance_ref`` or ``diametral_interference`` and
-  ``made_at = "assembly"`` (finished after joining: the part's traveler
-  leaves it under size, its ``process`` optional);
+  ``diametral_interference``), or a ``dia_ref`` made to fit its named
+  ``mate`` by feel (``fit_feel`` listed, the printed acceptance; no band,
+  bound ``<name>_mate``/``<name>_fit_feel``, screened at the REF; with a fit
+  band it is a trial fit, and its pictures never say "measured"); a banded
+  diameter may be ``knurl``ed (its ``knurl`` table's ``pattern`` and
+  ``tpi``; the band is over the knurl);
+- ``bore``: a ``hole`` through, a ``dia`` band and its ``process``, or the
+  size of the tool that makes it with no band (``dia_ref``, bound
+  ``bore_dia_mm``/``bore_ref_in``), accepted by trying its named ``mate``
+  (``cad.ref_hole``); a basic ``nominal_dia`` under a plus band (a running
+  fit's ream) binds as ``bore_basic_*`` and the band's middle is the size
+  made; an optional mate's ``diametral_clearance_ref`` or
+  ``diametral_interference`` and ``made_at = "assembly"`` (finished after
+  joining: the part's traveler leaves it under size, its ``process``
+  optional);
 - ``pocket``: a ``counterbore`` from the datum end, a ``dia_ref`` bored to a
   measured mate's ``diametral_clearance`` under ``dia_max``, a ``depth`` band
   and a floor ``corner_radius_max``;
@@ -77,6 +84,7 @@ from .cad import (
     _required,
     _string,
     inch_thread,
+    ref_hole,
 )
 
 _AXES = "xyz"
@@ -272,10 +280,14 @@ def _diameter(
     _on_axis(item, name, frame[0])
     _span(item, name, frame, values)
     requirements = set(item.get("requirements", []))
+    feel = "fit_feel" in requirements
     # One acceptance per diameter: a dia band (with an optional fit on its
-    # mate, printed beside it), a stock size, or a REF turned to a mate.
+    # mate, printed beside it), a stock size, a REF turned to a mate, or a
+    # REF made to fit its mate by feel (``fit_feel``, no band).
     if "stock" in requirements and ({"dia"} | _FITS) & requirements:
         raise CadError(f"{name}: a stock size takes no dia band or fit")
+    if feel and requirements & {"dia", "stock"}:
+        raise CadError(f"{name}.fit_feel: a fit by feel is made to a REF, no band")
     if _FITS <= requirements:
         raise CadError(f"{name}: a fit is a clearance or a press, not both")
     press = "dia" not in requirements and "diametral_interference" in requirements
@@ -284,6 +296,10 @@ def _diameter(
     for fit in _FITS & requirements:
         _limits(item, fit, name, f"{name}_{fit.split('_')[1]}", values)
         values[f"{name}_mate"] = _string(item.get("mate"), f"{name}.mate")
+    if feel:
+        # The printed acceptance on the mate it is made to, which it names.
+        values[f"{name}_mate"] = _string(item.get("mate"), f"{name}.mate")
+        values[f"{name}_fit_feel"] = _string(item.get("fit_feel"), f"{name}.fit_feel")
     if "dia" in requirements:
         band = _limits(item, "dia", name, f"{name}_dia", values)
         nominal = _positive(item.get("dia_nominal"), f"{name}.dia_nominal")
@@ -297,7 +313,7 @@ def _diameter(
         # A bar over the band is turned down to it; one left as supplied
         # inside the band (``as_supplied``) is admitted in load_turned_bush.
         least_bar = band[1]
-    elif "stock" in requirements or _FITS & requirements:
+    elif "stock" in requirements or _FITS & requirements or feel:
         ref = _positive(item.get("dia_ref"), f"{name}.dia_ref")
         values[f"{name}_dia_mm"], values[f"{name}_ref_in"] = ref, ref / 25.4
         least_bar = ref
@@ -318,8 +334,15 @@ def _diameter(
             interference = values[f"{name}_interference_band_mm"]
             values[f"{name}_turn_min_mm"] = ref + interference[0]
             least_bar = ref + interference[1]
+        elif feel:
+            # Made to fit its mate by feel, no band: turned to the mate's
+            # REF, which the screens read as its size (the screen assumes the
+            # mate at its REF, as above).
+            values[f"{name}_turn_min_mm"] = ref
     else:
-        raise CadError(f"{name}: expected a dia band, a stock size or a matched fit")
+        raise CadError(
+            f"{name}: expected a dia band, a stock size, a matched fit or a fit by feel"
+        )
     values[f"{name}_stock"] = "stock" in requirements
     if "stock" in requirements and "stock_dia_min" in item:
         # The least bar the drawing accepts as supplied.
@@ -462,7 +485,26 @@ def _bore(item: dict, frame: tuple, values: dict) -> None:
     _required(item, "thru", "bore")
     if item.get("thru") is not True:
         raise CadError("bore.thru: expected a through hole")
-    band = _limits(item, "dia", "bore", "bore_dia", values)
+    if "dia_ref" in item:
+        # Printed at its tool's size with no band, accepted on its mate.
+        size = ref_hole(item, "bore")
+        values["bore_dia_mm"], values["bore_ref_in"] = size, size / 25.4
+        values["bore_mate"] = item["mate"]
+        if "fit_feel" in item:
+            values["bore_fit_feel"] = item["fit_feel"]
+    else:
+        band = _limits(item, "dia", "bore", "bore_dia", values)
+        nominal = _positive(item.get("nominal_dia"), "bore.nominal_dia")
+        if nominal < band[0] - _TOLERANCE:
+            # A basic size printed with a unilateral plus band (a running
+            # fit's ream, .1250 +.0015/+.0010; a press fit's, .1850
+            # +.0010/+.0005): the size made is the band's middle, and the
+            # basic size binds for the traveler to quote.
+            values["bore_basic_mm"] = nominal
+            values["bore_basic_in"] = nominal / 25.4
+            values["bore_dia_mm"] = _mid(band)
+        else:
+            values["bore_dia_mm"] = _nominal(item, "nominal_dia", band, "bore")
     fits = [
         key
         for key in ("diametral_clearance_ref", "diametral_interference")
@@ -482,16 +524,6 @@ def _bore(item: dict, frame: tuple, values: dict) -> None:
         low, high = (_positive(v, f"bore.{key}") for v in fit)
         _inch_limits(values, binding, (low, high))
         values["bore_mate"] = _string(item.get("mate"), "bore.mate")
-    nominal = _positive(item.get("nominal_dia"), "bore.nominal_dia")
-    if nominal < band[0] - _TOLERANCE:
-        # A basic size printed with a unilateral plus band (a running fit's
-        # ream, .1250 +.0015/+.0010; a press fit's, .1850 +.0010/+.0005):
-        # the size made is the band's middle, and the basic size binds for
-        # the traveler to quote.
-        values["bore_basic_mm"], values["bore_basic_in"] = nominal, nominal / 25.4
-        values["bore_dia_mm"] = _mid(band)
-    else:
-        values["bore_dia_mm"] = _nominal(item, "nominal_dia", band, "bore")
     # The drawing's least wall and a bonded bore's clearance on its mate
     # are printed acceptances the traveler states.
     if "wall_min" in item:
@@ -600,6 +632,16 @@ def _tap(item: dict, frame: tuple, values: dict, parameters: dict) -> None:
         )
 
 
+def _hole_most(values: dict, hole: str) -> float:
+    """The bore's or the tap drill's largest diameter: its band's top, or a
+    bore's tool size where the drawing prints no band (``bore_ref_in``)."""
+    if hole == "tap":
+        return values["tap_drill_dia_band_mm"][1]
+    if "bore_ref_in" in values:
+        return values["bore_dia_mm"]
+    return values["bore_dia_band_mm"][1]
+
+
 def _recess(item: dict, frame: tuple, values: dict, diameters: list[str]) -> None:
     """A conical recess in the far end down to a flat floor (a dished face)."""
     if item.get("kind") != "recess" or item.get("depth_from") != "far_end":
@@ -645,16 +687,16 @@ def _recess(item: dict, frame: tuple, values: dict, diameters: list[str]) -> Non
             raise CadError(f"recess.depth: runs past {name} into the next diameter")
     # A hole that reaches the floor: the bore, a through tap, or a blind tap
     # drilled (to its point) as deep as the floor of the shortest part.
-    holes = [("bore", "bore_dia_band_mm")] if "bore_dia_band_mm" in values else []
+    holes = ["bore"] if "bore_dia_mm" in values else []
     if "tap_drill_dia_band_mm" in values and (
         values.get("tap_kind") == "thru"
         or values["tap_drill_depth_band_mm"][1]
         + _DRILL_POINT * values["tap_drill_dia_band_mm"][1]
         >= floor_at
     ):
-        holes.append(("tap", "tap_drill_dia_band_mm"))
-    for hole, key in holes:
-        if values[key][1] >= floor[0]:
+        holes.append("tap")
+    for hole in holes:
+        if _hole_most(values, hole) >= floor[0]:
             raise CadError(f"recess.floor_dia: not over the {hole}")
     if "pocket_depth_band_mm" in values and (
         values["pocket_depth_band_mm"][1] + depth[1] >= _least_length(values)
@@ -696,9 +738,7 @@ def _countersink(item: dict, name: str, features: dict, values: dict) -> None:
     ):
         raise CadError(f"{name}.at_ends: a blind tap reaches only the datum end")
     most = _positive(item.get("dia_max"), f"{name}.dia_max")
-    hole_max = values[
-        "bore_dia_band_mm" if hole == "bore" else "tap_drill_dia_band_mm"
-    ][1]
+    hole_max = _hole_most(values, hole)
     if most <= hole_max:
         raise CadError(f"{name}.dia_max: not over its hole")
     if "recess" in ends and most >= values["recess_floor_dia_band_mm"][0]:
@@ -938,12 +978,12 @@ def _csk_dia(parameters: dict, values: dict) -> None:
     dia = _positive(parameters["csk_dia_in"], "process.csk_dia_in") * 25.4
     for name in values["countersinks"]:
         hole = values[f"{name}_edge_of"]
-        band = values["bore_dia_band_mm" if hole == "bore" else "tap_drill_dia_band_mm"]
-        least, most = band[1] + _TOLERANCE, values[f"{name}_dia_max_mm"] + _TOLERANCE
+        largest = _hole_most(values, hole)
+        least, most = largest + _TOLERANCE, values[f"{name}_dia_max_mm"] + _TOLERANCE
         if not least < dia <= most:
             raise CadError(
                 f"process.csk_dia_in: {dia:.3f} mm is not over the {hole}'s"
-                f" {band[1]:.3f} mm and inside {name}'s"
+                f" {largest:.3f} mm and inside {name}'s"
                 f" {values[f'{name}_dia_max_mm']:.3f} mm max"
             )
     values["csk_dia_mm"] = dia

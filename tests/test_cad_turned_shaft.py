@@ -1445,3 +1445,25 @@ def test_a_shared_form_radius_band_needs_a_dome_this_traveler_forms(tmp_path):
         load_turned_shaft(
             source, BAR | {"dome_form_radius_in": 0.1} | band, "demo-turned-pin"
         )
+
+
+def test_a_journal_made_to_fit_its_running_mates_by_feel(tmp_path):
+    # Turned last to the bores of two running mates, each tried on it by
+    # feel: no band, the mates named, the size a REF.
+    source = _edited(
+        tmp_path,
+        PIN,
+        '"requirements" = ["stock"]',
+        '"requirements" = ["fit_feel"]\n"mates" = ["DEMO-10", "DEMO-24"]\n'
+        '"fit_feel" = "EACH TURNS FREE, NO SHAKE"',
+    )
+    cad = load_turned_shaft(source, BAR, "demo-turned-pin")
+    values = cad.values
+    assert values["outer_mates"] == "DEMO-10, DEMO-24"
+    assert values["outer_fit_feel"] == "EACH TURNS FREE, NO SHAKE"
+    assert values["outer_ref_in"] == pytest.approx(0.1875)
+    assert "outer_dia_min_in" not in values
+    picture = render_cad_svg(_svg(hold="inspect"), cad, BAR).decode()
+    assert "to fit DEMO-10, DEMO-24 by feel," in picture
+    assert "Ø.1875 REF" in picture
+    assert "measured" not in picture

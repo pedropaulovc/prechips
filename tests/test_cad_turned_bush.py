@@ -53,6 +53,8 @@ def test_plug_stations_run_from_the_datum_end():
     )
     assert values["outer_dia_min_in"] == pytest.approx(0.49)
     assert values["step_ref_in"] == pytest.approx(0.363)
+    # Turned to the mate's REF: the turning screens read that size.
+    assert values["step_turn_min_mm"] == pytest.approx(0.363 * 25.4)
     assert values["step_clearance_min_in"] == pytest.approx(0.004)
     assert values["step_clearance_max_in"] == pytest.approx(0.009)
     assert values["tap_drill_depth_band_mm"] == [13.97, 14.478]
@@ -2100,3 +2102,91 @@ def test_a_through_tap_drilled_deeper_than_the_part_draws_its_depth():
             KNOB_BAR | {"tap_drill_depth_mm": 17.0, "tap_mark_in": 0.70},
             "turned-knob",
         )
+
+
+_FEEL = '"fit_feel" = "SLIDES IN BY HAND, NO SHAKE"'
+
+
+def test_a_diameter_made_to_fit_by_feel_prints_its_mate_and_ref(tmp_path):
+    plug = _edited(
+        PLUG,
+        tmp_path,
+        '"requirements" = ["diametral_clearance"]\n"axis" = [1.0, 0.0, 0.0]',
+        '"requirements" = ["fit_feel"]\n"axis" = [1.0, 0.0, 0.0]',
+    )
+    plug = _edited(plug, tmp_path, '"diametral_clearance" = [0.1016, 0.2286]', _FEEL)
+    cad = load_turned_bush(plug, BAR, "turned-plug")
+    values = cad.values
+    assert values["step_mate"] == "DEMO-TUBE BORE"
+    assert values["step_fit_feel"] == "SLIDES IN BY HAND, NO SHAKE"
+    assert values["step_ref_in"] == pytest.approx(0.363)
+    assert not {"step_clearance_band_mm", "step_dia_min_in"} & set(values)
+    picture = render_cad_svg(_svg(hold="inspect"), cad, BAR).decode()
+    assert "to fit DEMO-TUBE BORE by feel," in picture
+    assert "Ø.3630 REF" in picture
+    assert "measured" not in picture
+
+
+def test_a_trial_fit_with_a_printed_clearance_is_not_a_measured_one(tmp_path):
+    plug = _edited(
+        PLUG,
+        tmp_path,
+        '"requirements" = ["diametral_clearance"]',
+        f'"requirements" = ["diametral_clearance", "fit_feel"]\n{_FEEL}',
+    )
+    cad = load_turned_bush(plug, BAR, "turned-plug")
+    picture = render_cad_svg(_svg(hold="inspect"), cad, BAR).decode()
+    assert "to fit DEMO-TUBE BORE by feel," in picture
+    assert ".0040–.0090 under" in picture
+    assert "measured" not in picture
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ('"mate" = "DEMO-TUBE BORE"\n', "", "step.mate: expected a known"),
+        (
+            '"dia_ref" = 9.220199999999998',
+            '"dia_ref" = 9.220199999999998\n"stock_dia_min" = 9.0',
+            None,
+        ),
+    ],
+)
+def test_a_fit_by_feel_names_its_mate_and_takes_no_band(tmp_path, old, new, message):
+    plug = _edited(
+        PLUG,
+        tmp_path,
+        '"requirements" = ["diametral_clearance"]\n"axis" = [1.0, 0.0, 0.0]',
+        '"requirements" = ["fit_feel"]\n"axis" = [1.0, 0.0, 0.0]',
+    )
+    plug = _edited(plug, tmp_path, '"diametral_clearance" = [0.1016, 0.2286]', _FEEL)
+    if message is None:
+        # Listed with a band, it is no fit by feel.
+        plug = _edited(plug, tmp_path, '["fit_feel"]', '["dia", "fit_feel"]')
+        message = "step.fit_feel: a fit by feel is made to a REF, no band"
+    else:
+        plug = _edited(plug, tmp_path, old, new)
+    with pytest.raises(CadError, match=message):
+        load_turned_bush(plug, BAR, "turned-plug")
+
+
+def test_a_bore_at_its_tools_size_binds_no_band_and_names_its_mate(tmp_path):
+    cup = _edited(
+        CUP,
+        tmp_path,
+        '"dia" = [4.0894, 4.191]\n"nominal_dia" = 4.0894',
+        '"dia_ref" = 4.0894\n"mate" = "DEMO-PIN"',
+    )
+    cup = _edited(
+        cup, tmp_path, '"requirements" = ["dia", "thru"]', '"requirements" = ["thru"]'
+    )
+    cad = load_turned_bush(cup, {}, "turned-cup")
+    assert cad.values["bore_ref_in"] == pytest.approx(0.161)
+    assert cad.values["bore_mate"] == "DEMO-PIN"
+    assert not {"bore_dia_min_in", "bore_dia_max_in"} & set(cad.values)
+    assert "bore_dia_band_mm" not in cad.values
+    picture = render_cad_svg(_svg(hold="inspect"), cad, {}).decode()
+    assert "Ø.1610" in picture and "Ø.161–" not in picture
+    no_mate = _edited(cup, tmp_path, '"mate" = "DEMO-PIN"\n', "")
+    with pytest.raises(CadError, match="bore.mate: expected a known"):
+        load_turned_bush(no_mate, {}, "turned-cup")
