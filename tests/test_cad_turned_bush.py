@@ -53,8 +53,6 @@ def test_plug_stations_run_from_the_datum_end():
     )
     assert values["outer_dia_min_in"] == pytest.approx(0.49)
     assert values["step_ref_in"] == pytest.approx(0.363)
-    # Turned to the mate's REF: the turning screens read that size.
-    assert values["step_turn_min_mm"] == pytest.approx(0.363 * 25.4)
     assert values["step_clearance_min_in"] == pytest.approx(0.004)
     assert values["step_clearance_max_in"] == pytest.approx(0.009)
     assert values["tap_drill_depth_band_mm"] == [13.97, 14.478]
@@ -2120,6 +2118,8 @@ def test_a_diameter_made_to_fit_by_feel_prints_its_mate_and_ref(tmp_path):
     assert values["step_mate"] == "DEMO-TUBE BORE"
     assert values["step_fit_feel"] == "SLIDES IN BY HAND, NO SHAKE"
     assert values["step_ref_in"] == pytest.approx(0.363)
+    # Turned to the mate's REF: the turning screens read that size.
+    assert values["step_turn_min_mm"] == pytest.approx(0.363 * 25.4)
     assert not {"step_clearance_band_mm", "step_dia_min_in"} & set(values)
     picture = render_cad_svg(_svg(hold="inspect"), cad, BAR).decode()
     assert "to fit DEMO-TUBE BORE by feel," in picture
