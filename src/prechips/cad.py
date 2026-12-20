@@ -128,15 +128,17 @@ def ref_hole(feature: dict, where: str, values: dict) -> float:
     is accepted by trying its named ``mate`` in it (by feel, an optional
     ``fit_feel`` saying how), never gauged to a band, so a hole of this form
     without its mate is refused. Bind the mate it is tried on
-    (``tried_on``); return the size."""
-    if {"dia", "nominal_dia"} & feature.keys() or "dia" in feature.get(
-        "requirements", []
-    ):
+    (``tried_on``), unless the hole is finished at assembly (``made_at``),
+    where its part's traveler cannot try it; return the size."""
+    requirements = feature.get("requirements", [])
+    if {"dia", "nominal_dia", "dia_nominal"} & feature.keys() or "dia" in requirements:
         raise CadError(f"{where}.dia_ref: a hole at its tool's size takes no dia band")
     size = _positive(feature.get("dia_ref"), f"{where}.dia_ref")
-    tried_on(values, where, feature.get("mate"))
-    if "fit_feel" in feature:
-        _string(feature["fit_feel"], f"{where}.fit_feel")
+    mate = _string(feature.get("mate"), f"{where}.mate")
+    if feature.get("made_at") != "assembly":
+        tried_on(values, where, mate)
+    if "fit_feel" in feature or "fit_feel" in requirements:
+        _string(feature.get("fit_feel"), f"{where}.fit_feel")
     return size
 
 
@@ -144,8 +146,11 @@ def tried_on(values: dict, name: str, mate: object) -> str:
     """Bind ``<name>_tried_on``: the mate a feature with no band is accepted
     on by trying it (a hole at its tool's size, a diameter made to fit by
     feel). gauge_capability's ``{ mate = ... }`` entries must name one."""
-    values[f"{name}_tried_on"] = _string(mate, f"{name}.mate")
-    return values[f"{name}_tried_on"]
+    key = f"{name}_tried_on"
+    if key in values:
+        raise CadError(f"{key}: bound twice")
+    values[key] = _string(mate, f"{name}.mate")
+    return values[key]
 
 
 # ASME B1.1 internal inch threads: numbered (#N-TPI) and fractional or whole

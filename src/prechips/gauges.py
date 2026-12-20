@@ -44,6 +44,8 @@ check mode:
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from math import isclose, isfinite
 from typing import TYPE_CHECKING
 
@@ -403,7 +405,7 @@ def _tried_mates(plan: LoadedPlan, *tables: dict) -> set[str] | None:
     for cad in sources:
         mates: set[str] = set()
         for key, value in cad.values.items():
-            if key.endswith("_tried_on"):
+            if key.endswith("_tried_on") and isinstance(value, str):
                 mates.add(value)
                 mates.update(value.split(", "))
         named.append(mates)
@@ -433,7 +435,9 @@ def _capable(item: object, shop_data: dict, where: str) -> None:
     _check_sized_go_nogo(item, gauge, mode, where)
 
 
-def _declared(owner: dict, shop_data: dict, mates: set[str] | None, where: str) -> None:
+def _declared(
+    owner: dict, shop_data: dict, mates: Callable[[], set[str] | None], where: str
+) -> None:
     inspected = bool(owner.get("inspection"))
     if "gauge_checks" not in owner:
         if inspected:
@@ -449,7 +453,7 @@ def _declared(owner: dict, shop_data: dict, mates: set[str] | None, where: str) 
     for index, item in enumerate(declared, 1):
         at = f"{where}.gauge_checks[{index}]"
         if isinstance(item, dict) and "mate" in item:
-            _check_mate(item, mates, at)
+            _check_mate(item, mates(), at)
         else:
             _capable(item, shop_data, at)
 
@@ -458,12 +462,12 @@ def check(plan: LoadedPlan) -> None:
     operation_number = 0
     for setup_index, setup in enumerate(plan.data["setups"], 1):
         where = f"setup {setup_index} ({setup.get('title', 'untitled')})"
-        _declared(setup, plan.shop_data, _tried_mates(plan, setup), where)
+        _declared(setup, plan.shop_data, partial(_tried_mates, plan, setup), where)
         for operation in setup["operations"]:
             operation_number += 10
             _declared(
                 operation,
                 plan.shop_data,
-                _tried_mates(plan, operation, setup),
+                partial(_tried_mates, plan, operation, setup),
                 f"{where}, Op {operation_number}",
             )

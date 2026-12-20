@@ -752,6 +752,16 @@ def test_a_hole_at_its_reamers_size_binds_no_band_and_walls_at_that_size(tmp_pat
     assert "bore_dia_band_mm" not in values
     # .573/2 - .083 - .2510/2 = .078.
     assert values["bore_wall_to_outside_worst_in"] == pytest.approx(0.078, abs=1e-5)
+    # Finished at assembly, it is not tried on its mate on this traveler.
+    (tmp_path / "assembly").mkdir()
+    assembly = _variant(
+        tmp_path / "assembly",
+        _variant(tmp_path, DISC, *_REF_BORE),
+        '"mate" = "DEMO-SHAFT"',
+        '"mate" = "DEMO-SHAFT"\n"made_at" = "assembly"',
+    )
+    values = load_drilled_block(assembly, {}, "drilled-disc").values
+    assert values["bore_mate"] == "DEMO-SHAFT" and "bore_tried_on" not in values
 
 
 @pytest.mark.parametrize(
@@ -769,6 +779,20 @@ def test_a_hole_at_its_reamers_size_binds_no_band_and_walls_at_that_size(tmp_pat
         (
             ('"dia_ref" = 6.3754', '"dia_ref" = 6.3754\n"nominal_dia" = 6.3754'),
             "bore.dia_ref: a hole at its tool's size takes no dia band",
+        ),
+        (
+            ('"dia_ref" = 6.3754', '"dia_ref" = 6.3754\n"dia_nominal" = 6.3754'),
+            "bore.dia_ref: a hole at its tool's size takes no dia band",
+        ),
+        # A listed acceptance is given.
+        (
+            (
+                '\n"fit_feel" = "SLIDES IN BY HAND"',
+                "",
+                '["dia_ref",',
+                '["dia_ref", "fit_feel",',
+            ),
+            "bore.fit_feel: missing drawing requirement",
         ),
     ],
 )

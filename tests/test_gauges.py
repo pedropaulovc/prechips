@@ -768,6 +768,8 @@ def test_a_mate_is_the_acceptance_of_a_hole_or_fit_with_no_band():
     names = {"bore_tried_on": "DEMO-PIN", "outer_tried_on": "DEMO-10, DEMO-24"}
     gauges.check(_mate_plan([{"mate": "DEMO-PIN"}, {"mate": "DEMO-24"}], names))
     gauges.check(_mate_plan([{"mate": "DEMO-10, DEMO-24"}], names))
+    # A number bound under a like-named key is no mate.
+    gauges.check(_mate_plan([{"mate": "DEMO-PIN"}], names | {"x_tried_on": 2.0}))
 
 
 @pytest.mark.parametrize(
