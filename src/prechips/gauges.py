@@ -37,8 +37,9 @@ check mode:
 - **The mate** — ``mate`` alone, naming the part a hole or diameter is
   accepted by trying it on, by feel (a hole printed at its tool's size with no
   band, a diameter made to fit its mate): no gauge and no band. When the plan
-  binds a CAD manifest the name must be one its features give as their
-  ``mate`` (or among their ``mates``).
+  binds CAD, the name must be a mate such a feature is tried on
+  (``<feature>_tried_on``) in every manifest the table's scope covers: a
+  banded or measured fit's mate is gauged, never tried in its place.
 """
 
 from __future__ import annotations
@@ -386,31 +387,27 @@ def _check_mate(item: dict, mates: set[str] | None, where: str) -> None:
     if not isinstance(mate, str) or not mate.strip():
         raise CheckError(f"{where}.mate: expected the mate's name")
     if mates is not None and mate not in mates:
-        raise CheckError(f"{where}.mate: {mate!r} is no mate the drawing names")
+        raise CheckError(
+            f"{where}.mate: {mate!r} accepts no feature the drawing prints with no band"
+        )
 
 
-def _cad_mates(plan: LoadedPlan) -> set[str] | None:
-    """Every mate the plan's manifests name (``<feature>_mate`` and each of a
-    ``<feature>_mates`` list, joined with ``, `` or ``|``); None without CAD."""
-    sources = [plan.cad] if plan.cad is not None else []
-    sources += [cad for cad, _parameters in plan.parts.values()]
+def _tried_mates(plan: LoadedPlan, *tables: dict) -> set[str] | None:
+    """The mates the manifests in the tables' scope accept a no-band feature
+    on (each ``<feature>_tried_on``, and each name of one joined with ``, ``):
+    a mate every scoped manifest names. None without CAD."""
+    sources = [cad for cad, _parameters in plan.scopes(*tables) if cad is not None]
     if not sources:
         return None
-    mates: set[str] = set()
+    named = []
     for cad in sources:
+        mates: set[str] = set()
         for key, value in cad.values.items():
-            if not isinstance(value, str):
-                continue
-            if key.endswith("_mate"):
+            if key.endswith("_tried_on"):
                 mates.add(value)
-            elif key.endswith("_mates"):
-                mates.add(value)
-                mates.update(
-                    name.strip()
-                    for part in value.split("|")
-                    for name in part.split(", ")
-                )
-    return mates
+                mates.update(value.split(", "))
+        named.append(mates)
+    return set.intersection(*named)
 
 
 def _capable(item: object, shop_data: dict, where: str) -> None:
@@ -458,13 +455,15 @@ def _declared(owner: dict, shop_data: dict, mates: set[str] | None, where: str) 
 
 
 def check(plan: LoadedPlan) -> None:
-    mates = _cad_mates(plan)
     operation_number = 0
     for setup_index, setup in enumerate(plan.data["setups"], 1):
         where = f"setup {setup_index} ({setup.get('title', 'untitled')})"
-        _declared(setup, plan.shop_data, mates, where)
+        _declared(setup, plan.shop_data, _tried_mates(plan, setup), where)
         for operation in setup["operations"]:
             operation_number += 10
             _declared(
-                operation, plan.shop_data, mates, f"{where}, Op {operation_number}"
+                operation,
+                plan.shop_data,
+                _tried_mates(plan, operation, setup),
+                f"{where}, Op {operation_number}",
             )

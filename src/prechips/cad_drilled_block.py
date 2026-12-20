@@ -99,9 +99,11 @@ from .cad import (
     _number,
     _positive,
     _read_manifest,
+    _required,
     _string,
     inch_thread,
     ref_hole,
+    tried_on,
 )
 
 _AXES = "xyz"
@@ -541,8 +543,9 @@ def _cylinder(name: str, feature: dict, values: dict, shape: _Shape) -> None:
         if "fit_feel" in feature:
             if "dia_ref_min" in feature:
                 raise CadError(f"{name}.fit_feel: a bought outside is not made to fit")
+            _required(feature, "fit_feel", name)
             _string(feature["fit_feel"], f"{name}.fit_feel")
-            _string(feature.get("mate"), f"{name}.mate")
+            tried_on(values, name, feature.get("mate"))
         if fits:
             fit = _band(feature, fits[0], name)
             if fit[0] < 0:
@@ -702,9 +705,7 @@ def _hole(name: str, feature: dict, values: dict, shape: _Shape, kind: str) -> N
     at = _point(feature.get("at"), f"{name}.at")
     vector, index, sign = _direction(feature.get("axis"), f"{name}.axis")
     if kind == "hole" and "dia_ref" in feature:
-        size = ref_hole(feature, name)
-        _bind_mm(values, f"{name}_dia_ref", size)
-        dia = (size, size)
+        _bind_mm(values, f"{name}_dia_ref", ref_hole(feature, name, values))
     else:
         dia = _band(feature, "dia", name)
     blind = "drill_depth" if kind == "threaded_hole" else "depth"

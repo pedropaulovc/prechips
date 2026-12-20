@@ -744,23 +744,30 @@ gauge_checks = [
     assert gauge_keys == {"micrometers", "dti", "angle-gauge", "thread-plug"}
 
 
-def _mate_plan(checks, values=None):
+def _mate_plan(checks, values=None, parts=None):
     operation = {
         "instruction": "Ream.",
         "inspection": "The pin.",
         "gauge_checks": checks,
     }
+    if parts:
+        operation["part"] = "b"
     data = {"setups": [{"title": "Ream", "operations": [operation]}]}
     cad = None if values is None else CadData(values, None, Path("part.toml"))
-    return LoadedPlan(data, Path("plan.toml"), cad, {}, None, {})
+    loaded = {
+        part: (CadData(names, None, Path(f"{part}.toml")), {})
+        for part, names in (parts or {}).items()
+    }
+    return LoadedPlan(data, Path("plan.toml"), cad, {}, None, {}, parts=loaded)
 
 
 def test_a_mate_is_the_acceptance_of_a_hole_or_fit_with_no_band():
     # No gauge and no band: the hole printed at its reamer's size is tried on
     # the pin the drawing names, by feel.
     gauges.check(_mate_plan([{"mate": "DEMO-PIN"}]))
-    names = {"bore_mate": "DEMO-PIN", "outer_mates": "DEMO-10, DEMO-24"}
+    names = {"bore_tried_on": "DEMO-PIN", "outer_tried_on": "DEMO-10, DEMO-24"}
     gauges.check(_mate_plan([{"mate": "DEMO-PIN"}, {"mate": "DEMO-24"}], names))
+    gauges.check(_mate_plan([{"mate": "DEMO-10, DEMO-24"}], names))
 
 
 @pytest.mark.parametrize(
@@ -774,8 +781,14 @@ def test_a_mate_is_the_acceptance_of_a_hole_or_fit_with_no_band():
         ({"mate": " "}, None, "gauge_checks[1].mate: expected the mate's name"),
         (
             {"mate": "DEMO-OTHER"},
-            {"bore_mate": "DEMO-PIN"},
-            "'DEMO-OTHER' is no mate the drawing names",
+            {"bore_tried_on": "DEMO-PIN"},
+            "'DEMO-OTHER' accepts no feature the drawing prints with no band",
+        ),
+        # A mate of a banded or measured fit is gauged, never tried instead.
+        (
+            {"mate": "DEMO-TUBE"},
+            {"step_mate": "DEMO-TUBE", "outer_mates": "DEMO-TUBE"},
+            "'DEMO-TUBE' accepts no feature the drawing prints with no band",
         ),
     ],
 )
@@ -783,3 +796,10 @@ def test_a_mate_acceptance_names_a_mate_the_drawing_gives(entry, values, message
     with pytest.raises(CheckError) as error:
         gauges.check(_mate_plan([entry], values))
     assert message in str(error.value)
+
+
+def test_a_family_plan_tries_only_the_mates_of_the_parts_in_scope():
+    parts = {"a": {"bore_tried_on": "DEMO-PIN-A"}, "b": {"bore_tried_on": "DEMO-PIN-B"}}
+    gauges.check(_mate_plan([{"mate": "DEMO-PIN-B"}], parts=parts))
+    with pytest.raises(CheckError, match="'DEMO-PIN-A' accepts no feature"):
+        gauges.check(_mate_plan([{"mate": "DEMO-PIN-A"}], parts=parts))

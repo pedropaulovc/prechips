@@ -2117,6 +2117,7 @@ def test_a_diameter_made_to_fit_by_feel_prints_its_mate_and_ref(tmp_path):
     values = cad.values
     assert values["step_mate"] == "DEMO-TUBE BORE"
     assert values["step_fit_feel"] == "SLIDES IN BY HAND, NO SHAKE"
+    assert values["step_tried_on"] == "DEMO-TUBE BORE"
     assert values["step_ref_in"] == pytest.approx(0.363)
     # Turned to the mate's REF: the turning screens read that size.
     assert values["step_turn_min_mm"] == pytest.approx(0.363 * 25.4)
@@ -2145,10 +2146,20 @@ def test_a_trial_fit_with_a_printed_clearance_is_not_a_measured_one(tmp_path):
     ("old", "new", "message"),
     [
         ('"mate" = "DEMO-TUBE BORE"\n', "", "step.mate: expected a known"),
+        # Listed with a band, it is no fit by feel.
         (
-            '"dia_ref" = 9.220199999999998',
-            '"dia_ref" = 9.220199999999998\n"stock_dia_min" = 9.0',
-            None,
+            '["fit_feel"]',
+            '["dia", "fit_feel"]',
+            "step.fit_feel: a fit by feel is made to a REF, no band",
+        ),
+        # An acceptance the drawing prints is listed, never silently dropped.
+        (
+            '"requirements" = ["fit_feel"]',
+            (
+                '"requirements" = ["diametral_clearance"]\n'
+                '"diametral_clearance" = [0.1016, 0.2286]'
+            ),
+            "step.fit_feel: missing drawing requirement",
         ),
     ],
 )
@@ -2160,12 +2171,7 @@ def test_a_fit_by_feel_names_its_mate_and_takes_no_band(tmp_path, old, new, mess
         '"requirements" = ["fit_feel"]\n"axis" = [1.0, 0.0, 0.0]',
     )
     plug = _edited(plug, tmp_path, '"diametral_clearance" = [0.1016, 0.2286]', _FEEL)
-    if message is None:
-        # Listed with a band, it is no fit by feel.
-        plug = _edited(plug, tmp_path, '["fit_feel"]', '["dia", "fit_feel"]')
-        message = "step.fit_feel: a fit by feel is made to a REF, no band"
-    else:
-        plug = _edited(plug, tmp_path, old, new)
+    plug = _edited(plug, tmp_path, old, new)
     with pytest.raises(CadError, match=message):
         load_turned_bush(plug, BAR, "turned-plug")
 
@@ -2183,6 +2189,7 @@ def test_a_bore_at_its_tools_size_binds_no_band_and_names_its_mate(tmp_path):
     cad = load_turned_bush(cup, {}, "turned-cup")
     assert cad.values["bore_ref_in"] == pytest.approx(0.161)
     assert cad.values["bore_mate"] == "DEMO-PIN"
+    assert cad.values["bore_tried_on"] == "DEMO-PIN"
     assert not {"bore_dia_min_in", "bore_dia_max_in"} & set(cad.values)
     assert "bore_dia_band_mm" not in cad.values
     picture = render_cad_svg(_svg(hold="inspect"), cad, {}).decode()

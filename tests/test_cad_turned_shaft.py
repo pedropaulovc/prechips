@@ -1460,6 +1460,7 @@ def test_a_journal_made_to_fit_its_running_mates_by_feel(tmp_path):
     cad = load_turned_shaft(source, BAR, "demo-turned-pin")
     values = cad.values
     assert values["outer_mates"] == "DEMO-10, DEMO-24"
+    assert values["outer_tried_on"] == "DEMO-10, DEMO-24"
     assert values["outer_fit_feel"] == "EACH TURNS FREE, NO SHAKE"
     assert values["outer_ref_in"] == pytest.approx(0.1875)
     assert "outer_dia_min_in" not in values

@@ -85,6 +85,7 @@ from .cad import (
     _string,
     inch_thread,
     ref_hole,
+    tried_on,
 )
 
 _AXES = "xyz"
@@ -288,6 +289,8 @@ def _diameter(
         raise CadError(f"{name}: a stock size takes no dia band or fit")
     if feel and requirements & {"dia", "stock"}:
         raise CadError(f"{name}.fit_feel: a fit by feel is made to a REF, no band")
+    if "fit_feel" in item and not feel:
+        raise CadError(f"{name}.fit_feel: missing drawing requirement")
     if _FITS <= requirements:
         raise CadError(f"{name}: a fit is a clearance or a press, not both")
     press = "dia" not in requirements and "diametral_interference" in requirements
@@ -298,7 +301,7 @@ def _diameter(
         values[f"{name}_mate"] = _string(item.get("mate"), f"{name}.mate")
     if feel:
         # The printed acceptance on the mate it is made to, which it names.
-        values[f"{name}_mate"] = _string(item.get("mate"), f"{name}.mate")
+        values[f"{name}_mate"] = tried_on(values, name, item.get("mate"))
         values[f"{name}_fit_feel"] = _string(item.get("fit_feel"), f"{name}.fit_feel")
     if "dia" in requirements:
         band = _limits(item, "dia", name, f"{name}_dia", values)
@@ -446,6 +449,9 @@ _BOUND_WORDS = frozenset(
         "mate",
         "seat",
         "form",
+        "fit",
+        "feel",
+        "tried",
     ]
 )
 
@@ -487,7 +493,7 @@ def _bore(item: dict, frame: tuple, values: dict) -> None:
         raise CadError("bore.thru: expected a through hole")
     if "dia_ref" in item:
         # Printed at its tool's size with no band, accepted on its mate.
-        size = ref_hole(item, "bore")
+        size = ref_hole(item, "bore", values)
         values["bore_dia_mm"], values["bore_ref_in"] = size, size / 25.4
         values["bore_mate"] = item["mate"]
         if "fit_feel" in item:

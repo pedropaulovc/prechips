@@ -81,6 +81,20 @@ def check(plan: LoadedPlan) -> None:
             )
 
 
+def _check_depth(
+    sizing: dict, tool: dict, reach: float | None, drilling: str | None, where: str
+) -> None:
+    """A sized tool's reach (or a twist drill's flutes) over ``depth_mm``."""
+    if "depth_mm" not in sizing:
+        return
+    depth = positive_mm(sizing["depth_mm"], f"{where}.depth_mm")
+    if reach is not None and drilling != "twist_drill":
+        tool_reach(depth, reach, tool["id"], where)
+        return
+    flutes = _tool_size(tool, "flute_length_mm", where)
+    flute_reach(depth, flutes, tool["id"], where)
+
+
 def _check_sizing(
     sizing: dict,
     tool: dict,
@@ -90,41 +104,33 @@ def _check_sizing(
     where: str,
 ) -> None:
     kind = sizing.get("kind")
-    if kind in ("band", "ref"):
-        if kind == "band":
-            _keys(sizing, {"kind", "band_mm", "depth_mm"}, where)
-            band = sizing.get("band_mm")
-            if not isinstance(band, list) or len(band) != 2:
-                raise CheckError(f"{where}.band_mm: expected [low, high] in mm")
-            low = positive_mm(band[0], f"{where}.band_mm")
-            high = positive_mm(band[1], f"{where}.band_mm")
-            if low > high:
-                raise CheckError(
-                    f"{where}.band_mm: reversed band {low:.6g}–{high:.6g} mm"
-                )
-            diameter = _tool_size(tool, "diameter_mm", where)
-            if not low <= diameter <= high:
-                raise CheckError(
-                    f"{where}: tool {tool['id']!r} diameter {diameter:.6g} mm is "
-                    f"outside band {low:.6g}–{high:.6g} mm"
-                )
-        else:
-            _keys(sizing, {"kind", "ref_mm", "depth_mm"}, where)
-            size = positive_mm(sizing.get("ref_mm"), f"{where}.ref_mm")
-            diameter = _tool_size(tool, "diameter_mm", where)
-            if abs(diameter - size) > REF_TOLERANCE_MM:
-                raise CheckError(
-                    f"{where}: tool {tool['id']!r} diameter {diameter:.6g} mm is "
-                    f"not the {size:.6g} mm the drawing prints"
-                )
-        if "depth_mm" not in sizing:
-            return
-        depth = positive_mm(sizing["depth_mm"], f"{where}.depth_mm")
-        if reach is not None and drilling != "twist_drill":
-            tool_reach(depth, reach, tool["id"], where)
-            return
-        flutes = _tool_size(tool, "flute_length_mm", where)
-        flute_reach(depth, flutes, tool["id"], where)
+    if kind == "band":
+        _keys(sizing, {"kind", "band_mm", "depth_mm"}, where)
+        band = sizing.get("band_mm")
+        if not isinstance(band, list) or len(band) != 2:
+            raise CheckError(f"{where}.band_mm: expected [low, high] in mm")
+        low = positive_mm(band[0], f"{where}.band_mm")
+        high = positive_mm(band[1], f"{where}.band_mm")
+        if low > high:
+            raise CheckError(f"{where}.band_mm: reversed band {low:.6g}–{high:.6g} mm")
+        diameter = _tool_size(tool, "diameter_mm", where)
+        if not low <= diameter <= high:
+            raise CheckError(
+                f"{where}: tool {tool['id']!r} diameter {diameter:.6g} mm is "
+                f"outside band {low:.6g}–{high:.6g} mm"
+            )
+        _check_depth(sizing, tool, reach, drilling, where)
+        return
+    if kind == "ref":
+        _keys(sizing, {"kind", "ref_mm", "depth_mm"}, where)
+        size = positive_mm(sizing.get("ref_mm"), f"{where}.ref_mm")
+        diameter = _tool_size(tool, "diameter_mm", where)
+        if abs(diameter - size) > REF_TOLERANCE_MM:
+            raise CheckError(
+                f"{where}: tool {tool['id']!r} diameter {diameter:.6g} mm is "
+                f"not the {size:.6g} mm the drawing prints"
+            )
+        _check_depth(sizing, tool, reach, drilling, where)
         return
     if kind == "tap_drill":
         _keys(sizing, {"kind", "tap"}, where)

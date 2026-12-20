@@ -747,6 +747,7 @@ def test_a_hole_at_its_reamers_size_binds_no_band_and_walls_at_that_size(tmp_pat
     assert values["bore_dia_ref_mm"] == pytest.approx(6.3754)
     assert values["bore_mate"] == "DEMO-SHAFT"
     assert values["bore_fit_feel"] == "SLIDES IN BY HAND"
+    assert values["bore_tried_on"] == "DEMO-SHAFT"
     assert not {"bore_dia_min_in", "bore_dia_max_in", "bore_dia_mm"} & set(values)
     assert "bore_dia_band_mm" not in values
     # .573/2 - .083 - .2510/2 = .078.
@@ -765,6 +766,10 @@ def test_a_hole_at_its_reamers_size_binds_no_band_and_walls_at_that_size(tmp_pat
             ('"dia_ref" = 6.3754', '"dia_ref" = 6.3754\n"dia" = [6.3754, 6.3881]'),
             "bore.dia_ref: a hole at its tool's size takes no dia band",
         ),
+        (
+            ('"dia_ref" = 6.3754', '"dia_ref" = 6.3754\n"nominal_dia" = 6.3754'),
+            "bore.dia_ref: a hole at its tool's size takes no dia band",
+        ),
     ],
 )
 def test_a_hole_at_its_tools_size_needs_its_mate_and_no_band(tmp_path, pairs, message):
@@ -781,7 +786,23 @@ def test_an_outside_made_to_fit_by_feel_names_its_mate(tmp_path):
     values = load_drilled_block(path, {}, "drilled-disc").values
     assert values["outside_fit_feel"] == "TURNS FREE, NO SHAKE"
     assert values["outside_mate"] == "DEMO-HUB"
+    assert values["outside_tried_on"] == "DEMO-HUB"
     assert values["outside_dia_least_in"] == pytest.approx(0.575)
+    # The acceptance is the drawing's: listed, never bound unlisted.
+    (tmp_path / "unlisted").mkdir()
+    unlisted = _variant(
+        tmp_path / "unlisted",
+        DISC,
+        *_reference_outside(),
+    )
+    unlisted = _variant(
+        tmp_path,
+        unlisted,
+        '"dia_ref" = 14.605',
+        f'"dia_ref" = 14.605\n{feel[0]}\n{feel[1]}',
+    )
+    with pytest.raises(CadError, match="outside.fit_feel: missing drawing"):
+        load_drilled_block(unlisted, {}, "drilled-disc")
     (tmp_path / "bare").mkdir()
     bare = _variant(tmp_path / "bare", DISC, *_reference_outside(feel[0]))
     with pytest.raises(CadError, match="outside.mate: expected a known"):

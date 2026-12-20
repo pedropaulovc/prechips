@@ -290,7 +290,7 @@ def _bind_feature(
                 raise CadError(f"{name}.{key}: a hole needs its {key}")
     if feature["kind"] == "hole" and "dia_ref" in feature:
         # Its tool's size, no band: accepted on its named mate.
-        ref_hole(feature, name)
+        ref_hole(feature, name, values)
     claimed = {key for key in feature if claims is not None and claims(key)}
     for key in requirements:
         if key in claimed:
