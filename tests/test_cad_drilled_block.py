@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from prechips.cad import CadError, bind_text, load_cad
+from prechips.cad import CadError, bind_text, load_cad, tried_on
 from prechips.cad_drilled_block import load_drilled_block
 from prechips.cli import main
 
@@ -802,6 +802,14 @@ def test_a_hole_at_its_tools_size_needs_its_mate_and_no_band(tmp_path, pairs, me
     path = _variant(tmp_path, base, *pairs)
     with pytest.raises(CadError, match=message):
         load_drilled_block(path, {}, "drilled-disc")
+
+
+def test_a_feature_is_tried_on_one_mate_bound_once():
+    # A manifest field that lands on the same key is refused, never overwritten.
+    values = {"bore_tried_on": "DEMO-OTHER"}
+    with pytest.raises(CadError, match="bore_tried_on: bound twice"):
+        tried_on(values, "bore", "DEMO-SHAFT")
+    assert values == {"bore_tried_on": "DEMO-OTHER"}
 
 
 def test_an_outside_made_to_fit_by_feel_names_its_mate(tmp_path):

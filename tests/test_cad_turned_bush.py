@@ -2194,21 +2194,20 @@ def test_a_bore_at_its_tools_size_binds_no_band_and_names_its_mate(tmp_path):
     assert "bore_dia_band_mm" not in cad.values
     picture = render_cad_svg(_svg(hold="inspect"), cad, {}).decode()
     assert "Ø.1610" in picture and "Ø.161–" not in picture
-    # A banded bore is no fit by feel.
-    banded = _edited(
-        CUP, tmp_path, '"nominal_dia" = 4.0894', '"nominal_dia" = 4.0894\n' + _FEEL
-    )
-    with pytest.raises(CadError, match="bore.fit_feel: a fit by feel is a dia_ref"):
-        load_turned_bush(banded, {}, "turned-cup")
-    cup = _edited(
-        CUP,
-        tmp_path,
-        '"dia" = [4.0894, 4.191]\n"nominal_dia" = 4.0894',
-        '"dia_ref" = 4.0894\n"mate" = "DEMO-PIN"',
-    )
-    cup = _edited(
-        cup, tmp_path, '"requirements" = ["dia", "thru"]', '"requirements" = ["thru"]'
-    )
-    no_mate = _edited(cup, tmp_path, '"mate" = "DEMO-PIN"\n', "")
-    with pytest.raises(CadError, match="bore.mate: expected a known"):
-        load_turned_bush(no_mate, {}, "turned-cup")
+    for old, new, message in (
+        ('"mate" = "DEMO-PIN"\n', "", "bore.mate: expected a known"),
+        # A listed acceptance is given.
+        ('["thru"]', '["thru", "fit_feel"]', "bore.fit_feel: expected a known"),
+        ('"mate" = "DEMO-PIN"', '"mate" = "DEMO-PIN"\n"made_at" = "bench"', "made_at"),
+    ):
+        (tmp_path / "bad").mkdir(exist_ok=True)
+        with pytest.raises(CadError, match=message):
+            load_turned_bush(_edited(cup, tmp_path / "bad", old, new), {}, "turned-cup")
+    # A banded bore is no fit by feel, listed or given.
+    for old, new in (
+        ('"nominal_dia" = 4.0894', '"nominal_dia" = 4.0894\n' + _FEEL),
+        ('["dia", "thru"]', '["dia", "thru", "fit_feel"]'),
+    ):
+        banded = _edited(CUP, tmp_path / "bad", old, new)
+        with pytest.raises(CadError, match="bore.fit_feel: a fit by feel is a dia_ref"):
+            load_turned_bush(banded, {}, "turned-cup")

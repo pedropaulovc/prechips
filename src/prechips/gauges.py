@@ -450,10 +450,13 @@ def _declared(
         return
     if not isinstance(declared, list) or not declared:
         raise CheckError(f"{where}.gauge_checks: {_SHAPE}")
+    tried = None
     for index, item in enumerate(declared, 1):
         at = f"{where}.gauge_checks[{index}]"
         if isinstance(item, dict) and "mate" in item:
-            _check_mate(item, mates(), at)
+            if tried is None:
+                tried = (mates(),)
+            _check_mate(item, tried[0], at)
         else:
             _capable(item, shop_data, at)
 

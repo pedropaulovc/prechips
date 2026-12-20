@@ -135,7 +135,10 @@ def ref_hole(feature: dict, where: str, values: dict) -> float:
         raise CadError(f"{where}.dia_ref: a hole at its tool's size takes no dia band")
     size = _positive(feature.get("dia_ref"), f"{where}.dia_ref")
     mate = _string(feature.get("mate"), f"{where}.mate")
-    if feature.get("made_at") != "assembly":
+    made_at = feature.get("made_at")
+    if made_at not in (None, "assembly"):
+        raise CadError(f'{where}.made_at: expected "assembly"')
+    if made_at is None:
         tried_on(values, where, mate)
     if "fit_feel" in feature or "fit_feel" in requirements:
         _string(feature.get("fit_feel"), f"{where}.fit_feel")
