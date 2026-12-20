@@ -158,6 +158,9 @@ The demo plans (`examples/demo-*.toml`) use [`examples/shop.toml`](https://githu
 
 ## Development
 
+The project needs uv 0.13 or later (`[tool.uv] required-version`): its `uv_build`
+backend writes the pax-format sdist that PyPI requires.
+
 ```sh
 uv run pytest
 uv run ruff check .

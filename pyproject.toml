@@ -10,8 +10,12 @@ dependencies = []
 prechips = "prechips.cli:main"
 
 [build-system]
-requires = ["uv_build>=0.9,<0.10"]
+requires = ["uv_build>=0.14,<0.15"]
 build-backend = "uv_build"
+
+[tool.uv]
+# uv_build 0.13+ writes the pax sdist PyPI requires; older uv cannot read it.
+required-version = ">=0.13"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.14"]
