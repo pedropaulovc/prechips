@@ -122,9 +122,15 @@ def _mid(band: tuple[float, float]) -> float:
     return band[0] / 2 + band[1] / 2
 
 
+def is_ref_hole(feature: dict) -> bool:
+    """A hole of ``ref_hole``'s form: its ``dia_ref`` listed as the drawing's
+    requirement. An unlisted ``dia_ref`` stays a plain bound number."""
+    return "dia_ref" in feature.get("requirements", [])
+
+
 def ref_hole(feature: dict, where: str, values: dict) -> float:
     """A hole printed at the size of the tool that makes it and no band: its
-    ``dia_ref`` (the reamer's or drill's size) in place of a ``dia`` band. It
+    ``dia_ref`` (the reamer's or drill's size), listed, in place of a ``dia`` band. It
     is accepted by trying its named ``mate`` in it (by feel, an optional
     ``fit_feel`` saying how), never gauged to a band, so a hole of this form
     without its mate is refused. Bind the mate it is tried on
