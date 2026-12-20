@@ -26,7 +26,7 @@ Each kind has a geometric meaning:
 * ``hole`` and ``threaded_hole``: drilled, reamed or tapped along a model axis
   from its entry point (``at``, ``axis`` into the part), through, blind or
   running into another hole. A plain hole's size is a ``dia`` band, or the
-  size of the tool that makes it printed with no band (``dia_ref``, bound
+  size of the tool that makes it printed with no band (``dia_ref``, listed; bound
   ``<name>_dia_ref_mm``/``_in``), accepted by trying its named ``mate`` in
   it (``cad.ref_hole``): its walls and ends read that size.
 
@@ -102,6 +102,8 @@ from .cad import (
     _required,
     _string,
     inch_thread,
+    is_ref_hole,
+    no_feel,
     ref_hole,
     tried_on,
 )
@@ -704,9 +706,10 @@ def _depth(feature: dict, key: str, name: str) -> tuple[float, float]:
 def _hole(name: str, feature: dict, values: dict, shape: _Shape, kind: str) -> None:
     at = _point(feature.get("at"), f"{name}.at")
     vector, index, sign = _direction(feature.get("axis"), f"{name}.axis")
-    if kind == "hole" and "dia_ref" in feature:
+    if kind == "hole" and is_ref_hole(feature):
         _bind_mm(values, f"{name}_dia_ref", ref_hole(feature, name, values))
     else:
+        no_feel(feature, name)
         dia = _band(feature, "dia", name)
     blind = "drill_depth" if kind == "threaded_hole" else "depth"
     ends = [key for key in ("thru", "into", blind) if key in feature]

@@ -22,7 +22,7 @@ supply ``length_min``) from the datum end. Optional features:
   diameter may be ``knurl``ed (its ``knurl`` table's ``pattern`` and
   ``tpi``; the band is over the knurl);
 - ``bore``: a ``hole`` through, a ``dia`` band and its ``process``, or the
-  size of the tool that makes it with no band (``dia_ref``, bound
+  size of the tool that makes it with no band (``dia_ref``, listed; bound
   ``bore_dia_mm``/``bore_ref_in``), accepted by trying its named ``mate``
   (``cad.ref_hole``); a basic ``nominal_dia`` under a plus band (a running
   fit's ream) binds as ``bore_basic_*`` and the band's middle is the size
@@ -84,6 +84,8 @@ from .cad import (
     _required,
     _string,
     inch_thread,
+    is_ref_hole,
+    no_feel,
     ref_hole,
     tried_on,
 )
@@ -491,7 +493,7 @@ def _bore(item: dict, frame: tuple, values: dict) -> None:
     _required(item, "thru", "bore")
     if item.get("thru") is not True:
         raise CadError("bore.thru: expected a through hole")
-    if "dia_ref" in item:
+    if is_ref_hole(item):
         # Printed at its tool's size with no band, accepted on its mate.
         size = ref_hole(item, "bore", values)
         values["bore_dia_mm"], values["bore_ref_in"] = size, size / 25.4
@@ -499,8 +501,7 @@ def _bore(item: dict, frame: tuple, values: dict) -> None:
         if "fit_feel" in item:
             values["bore_fit_feel"] = item["fit_feel"]
     else:
-        if "fit_feel" in item or "fit_feel" in item.get("requirements", []):
-            raise CadError("bore.fit_feel: a fit by feel is a dia_ref, no dia band")
+        no_feel(item, "bore")
         band = _limits(item, "dia", "bore", "bore_dia", values)
         nominal = _positive(item.get("nominal_dia"), "bore.nominal_dia")
         if nominal < band[0] - _TOLERANCE:

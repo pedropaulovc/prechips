@@ -530,3 +530,31 @@ def test_a_hole_at_its_reamers_size_names_its_mate(tmp_path):
     ref.write_text(text, encoding="utf-8")
     with pytest.raises(CadError, match="cross_hole.mate: expected a known"):
         load_flat_bar(ref, {}, "notched-bar")
+
+
+def test_an_unlisted_dia_ref_on_a_hole_stays_a_bound_number(tmp_path):
+    # Not the no-band form (its dia_ref is not a listed requirement): a hole
+    # finished at assembly keeps its reference size with no mate to try.
+    source = _variant(
+        tmp_path,
+        '"dia" = [3.175, 3.1877]\n"nominal_dia" = 3.175\n',
+        '"dia_ref" = 3.175\n"made_at" = "assembly"\n',
+    )
+    text = source.read_text(encoding="utf-8").replace('["dia", "thru",', '["thru",')
+    source.write_text(text, encoding="utf-8")
+    values = load_flat_bar(source, {}, "notched-bar").values
+    assert values["cross_hole_dia_ref_mm"] == pytest.approx(3.175)
+    assert "cross_hole_tried_on" not in values
+
+
+def test_a_fit_by_feel_hole_lists_its_dia_ref(tmp_path):
+    # Without its listed dia_ref the hole is no fit by feel.
+    source = _variant(
+        tmp_path,
+        '"nominal_dia" = 3.175\n',
+        '"nominal_dia" = 3.175\n"fit_feel" = "SLIDES IN BY HAND"\n',
+    )
+    with pytest.raises(
+        CadError, match="cross_hole.fit_feel: a fit by feel is a dia_ref"
+    ):
+        load_flat_bar(source, {}, "notched-bar")

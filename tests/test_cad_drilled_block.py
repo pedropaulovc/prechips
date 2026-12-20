@@ -804,6 +804,26 @@ def test_a_hole_at_its_tools_size_needs_its_mate_and_no_band(tmp_path, pairs, me
         load_drilled_block(path, {}, "drilled-disc")
 
 
+def test_a_banded_hole_with_an_unlisted_dia_ref_reads_its_band(tmp_path):
+    # Not the no-band form: the dia_ref rides along unlisted, the band holds,
+    # nothing is tried on a mate, and a fit by feel on it is refused.
+    path = _variant(
+        tmp_path,
+        DISC,
+        '"nominal_dia" = 6.3754',
+        '"nominal_dia" = 6.3754\n"dia_ref" = 6.3754',
+    )
+    values = load_drilled_block(path, {}, "drilled-disc").values
+    assert values["bore_dia_band_mm"] == pytest.approx([6.3754, 6.3881])
+    assert "bore_tried_on" not in values
+    (tmp_path / "feel").mkdir()
+    feel = _variant(
+        tmp_path / "feel", path, '"dia_ref" = 6.3754', '"fit_feel" = "BY HAND"'
+    )
+    with pytest.raises(CadError, match="bore.fit_feel: a fit by feel is a dia_ref"):
+        load_drilled_block(feel, {}, "drilled-disc")
+
+
 def test_a_feature_is_tried_on_one_mate_bound_once():
     # A manifest field that lands on the same key is refused, never overwritten.
     values = {"bore_tried_on": "DEMO-OTHER"}

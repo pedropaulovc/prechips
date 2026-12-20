@@ -2184,7 +2184,10 @@ def test_a_bore_at_its_tools_size_binds_no_band_and_names_its_mate(tmp_path):
         '"dia_ref" = 4.0894\n"mate" = "DEMO-PIN"',
     )
     cup = _edited(
-        cup, tmp_path, '"requirements" = ["dia", "thru"]', '"requirements" = ["thru"]'
+        cup,
+        tmp_path,
+        '"requirements" = ["dia", "thru"]',
+        '"requirements" = ["dia_ref", "thru"]',
     )
     cad = load_turned_bush(cup, {}, "turned-cup")
     assert cad.values["bore_ref_in"] == pytest.approx(0.161)
@@ -2197,12 +2200,24 @@ def test_a_bore_at_its_tools_size_binds_no_band_and_names_its_mate(tmp_path):
     for old, new, message in (
         ('"mate" = "DEMO-PIN"\n', "", "bore.mate: expected a known"),
         # A listed acceptance is given.
-        ('["thru"]', '["thru", "fit_feel"]', "bore.fit_feel: expected a known"),
+        ('"thru"]', '"thru", "fit_feel"]', "bore.fit_feel: expected a known"),
         ('"mate" = "DEMO-PIN"', '"mate" = "DEMO-PIN"\n"made_at" = "bench"', "made_at"),
     ):
         (tmp_path / "bad").mkdir(exist_ok=True)
         with pytest.raises(CadError, match=message):
             load_turned_bush(_edited(cup, tmp_path / "bad", old, new), {}, "turned-cup")
+    # A banded bore with an unlisted dia_ref reads its band: no mate tried.
+    plain = load_turned_bush(
+        _edited(
+            CUP,
+            tmp_path / "bad",
+            '"nominal_dia" = 4.0894',
+            '"nominal_dia" = 4.0894\n"dia_ref" = 4.0894',
+        ),
+        {},
+        "turned-cup",
+    ).values
+    assert "bore_dia_band_mm" in plain and "bore_tried_on" not in plain
     # A banded bore is no fit by feel, listed or given.
     for old, new in (
         ('"nominal_dia" = 4.0894', '"nominal_dia" = 4.0894\n' + _FEEL),
