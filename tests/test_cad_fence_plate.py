@@ -166,3 +166,20 @@ def test_strap_relief_holes_bind_from_the_stop_and_the_fence(tmp_path):
     source.write_text(text + _relief(2, 5.0, 1.11), encoding="utf-8")
     with pytest.raises(CadError, match="cad.features: expected the plate's faces"):
         load_fence_plate(source, {}, "fence-plate")
+
+
+@pytest.mark.parametrize(
+    ("holes", "message"),
+    [
+        ([(0.03, 1.11)], "strap_relief_1: runs into the stop"),
+        ([(6.1, 1.0)], "strap_relief_1: cuts into hub_counterbore"),
+        ([(1.0, 1.6)], "strap_relief_1: cuts into clamp_pocket_1"),
+        ([(5.0, 1.11), (5.05, 1.11)], "strap_relief_2: cuts into strap_relief_1"),
+    ],
+)
+def test_a_strap_relief_the_plate_top_cannot_take_refuses(tmp_path, holes, message):
+    source = tmp_path / "cad.toml"
+    reliefs = "".join(_relief(n, x, y) for n, (x, y) in enumerate(holes, 1))
+    source.write_text(SOURCE.read_text(encoding="utf-8") + reliefs, encoding="utf-8")
+    with pytest.raises(CadError, match=message):
+        load_fence_plate(source, {}, "fence-plate")

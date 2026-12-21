@@ -60,7 +60,7 @@ def _within(value: float, band: tuple[float, float], where: str) -> float:
 
 
 def _hole(features: dict, name: str) -> tuple[dict, list[float]]:
-    """A tapped through hole along Z and its model point."""
+    """A through hole along Z and its model point."""
     hole = _feature(features, name, "hole")
     at = hole.get("at")
     if (
@@ -229,24 +229,31 @@ def _hub(features: dict, values: dict) -> None:
     )
 
 
-def _reliefs(features: dict, values: dict, ends: tuple[float, float], front: float):
+def _overlap(a: tuple[float, float], b: tuple[float, float]) -> bool:
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def _reliefs(
+    features: dict, values: dict, ends: tuple[float, float], front: float
+) -> None:
     """Plain through holes ``strap_relief_N`` in the plate top, each located by
-    ``x_from_stop`` and ``y_from_fence`` bands; their nominals are ``at``."""
+    ``x_from_stop`` and ``y_from_fence`` bands; their nominals are ``at``.
+    Anywhere in its bands at its largest, each must stay on the plate top and
+    clear of the counterbore, the clamp pockets and the other reliefs."""
+    radius = values["counterbore_dia_band_mm"][1] / 2
+    hub = (
+        (values["hub_x_band_mm"][0] - radius, values["hub_x_band_mm"][1] + radius),
+        (values["hub_y_band_mm"][0] - radius, values["hub_y_band_mm"][1] + radius),
+    )
+    half = values["pocket_length_band_mm"][1] / 2
+    across = (values["pocket_near_wall_mm"], values["pocket_back_wall_band_mm"][1])
+    pockets = [((x - half, x + half), across) for x in values["pocket_x_mm"]]
+    boxes = []
     for name in _numbered(features, "strap_relief"):
         hole, (x, y, z) = _hole(features, name)
         _required(hole, "at", name)
         if z != 0:
             raise CadError(f"{name}.at: expected in the plate top")
-        for axis, field, nominal in (
-            ("x", "x_from_stop", x),
-            ("y", "y_from_fence", -y),
-        ):
-            _inch_limits(values, f"{name}_{axis}", _band(hole, field, name))
-            values[f"{name}_{axis}_mm"] = _within(
-                nominal, _band(hole, field, name), f"{name}.at"
-            )
-        if not (0 < x < ends[1] and 0 < -y < front):
-            raise CadError(f"{name}.at: off the plate top")
         dia = _band(hole, "dia", name)
         _inch_limits(values, f"{name}_dia", dia)
         values[f"{name}_dia_mm"] = _within(
@@ -256,6 +263,35 @@ def _reliefs(features: dict, values: dict, ends: tuple[float, float], front: flo
         )
         if "drill" in hole:
             values[f"{name}_drill"] = _string(hole["drill"], f"{name}.drill")
+        box = []
+        for axis, field, nominal in (
+            ("x", "x_from_stop", x),
+            ("y", "y_from_fence", -y),
+        ):
+            band = _band(hole, field, name)
+            _inch_limits(values, f"{name}_{axis}", band)
+            values[f"{name}_{axis}_mm"] = _within(nominal, band, f"{name}.at")
+            box.append((band[0] - dia[1] / 2, band[1] + dia[1] / 2))
+        if (
+            box[0][0] <= 0
+            or box[0][1] >= ends[1]
+            or box[1][0] <= 0
+            or box[1][1] >= front
+        ):
+            raise CadError(
+                f"{name}: runs into the stop, the fence or off the plate top"
+            )
+        for other, (xs, ys) in (
+            [("hub_counterbore", hub)]
+            + [
+                (f"clamp_pocket_{number}", pocket)
+                for number, pocket in enumerate(pockets, 1)
+            ]
+            + boxes
+        ):
+            if _overlap(box[0], xs) and _overlap(box[1], ys):
+                raise CadError(f"{name}: cuts into {other}")
+        boxes.append((name, tuple(box)))
 
 
 def _placement(values: dict, ends: tuple[float, float], front: float) -> None:
@@ -340,6 +376,8 @@ def load_fence_plate(path: Path, parameters: dict, part: str) -> CadData:
     _reliefs(features, values, ends, -front_y)
     # Stations from the plate's left end, for beams and cuts along the plate.
     stop = values["stop_width_mm"]
+    for name in _numbered(features, "strap_relief"):
+        values[f"{name}_beam_x_mm"] = values[f"{name}_x_mm"] + stop
     values["pocket_beam_x_mm"] = [x + stop for x in values["pocket_x_mm"]]
     values["hub_beam_x_mm"] = values["hub_x_mm"] + stop
     for side in ("left", "right"):
