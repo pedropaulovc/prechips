@@ -29,7 +29,7 @@ Both renders come from [`examples/demo-base-bar.toml`](https://github.com/pedrop
 
 ## Quick start
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). Prechips uses only the Python standard library at runtime.
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/) 0.14 or later (`[tool.uv] required-version`, enforced on every uv command in the repo). Prechips uses only the Python standard library at runtime.
 
 ```sh
 uv sync --locked
@@ -158,12 +158,13 @@ The demo plans (`examples/demo-*.toml`) use [`examples/shop.toml`](https://githu
 
 ## Development
 
-The project needs uv 0.13 or later (`[tool.uv] required-version`): its `uv_build`
-backend writes the pax-format sdist that PyPI requires.
+The build backend is `uv_build` 0.14 (uv 0.14 or later): it writes the pax-format
+sdist that PyPI requires, and `scripts/check_sdist_pax.py` refuses any other.
 
 ```sh
 uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 uv build
+uv run --no-project python scripts/check_sdist_pax.py dist/*.tar.gz
 ```

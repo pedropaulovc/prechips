@@ -14,8 +14,9 @@ requires = ["uv_build>=0.14,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv]
-# uv_build 0.13+ writes the pax sdist PyPI requires; older uv cannot read it.
-required-version = ">=0.13"
+# uv_build 0.13+ writes the pax sdist PyPI requires (older uv cannot read it);
+# >=0.14 so every permitted uv carries the pinned uv_build minor built in.
+required-version = ">=0.14"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.14"]

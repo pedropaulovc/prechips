@@ -17,23 +17,8 @@ jobs:
       - name: Match tag to package version
         run: test "${GITHUB_REF_NAME#v}" = "$(uv version --short)"
       - run: uv build
-      # PyPI requires a pax sdist: refuse one whose headers carry GNU magic.
-      - name: Check the sdist is pax
-        run: |
-          python3 - dist/*.tar.gz <<'EOF'
-          import gzip, sys
-
-          for path in sys.argv[1:]:
-              data, offset, headers = gzip.open(path).read(), 0, 0
-              while data[offset:offset + 512].strip(b"\0"):
-                  header = data[offset:offset + 512]
-                  if header[257:265] != b"ustar\x0000":
-                      sys.exit(f"{path}: {header[257:265]!r} header, not pax")
-                  size = int(header[124:136].strip(b"\0 ") or b"0", 8)
-                  offset += 512 + -(-size // 512) * 512
-                  headers += 1
-              print(f"{path}: {headers} pax headers")
-          EOF
+      # PyPI requires a pax sdist: refuse a GNU-headered or plain ustar one.
+      - run: uv run --no-project --python 3.12 python scripts/check_sdist_pax.py dist/*.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: dist
