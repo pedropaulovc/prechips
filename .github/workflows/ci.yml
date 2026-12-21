@@ -39,3 +39,4 @@ jobs:
           enable-cache: true
       - run: uv sync --locked --python 3.12
       - run: uv build
+      - run: uv run --no-project --python 3.12 python scripts/check_sdist_pax.py dist/*.tar.gz
