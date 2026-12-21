@@ -11,13 +11,13 @@ included. Each one must have:
 - numeric fields of octal digits only (no GNU base-256, no sign);
 - a checksum that matches.
 
-Data blocks follow only regular files (``0``, ``7``) and pax headers. A pax
-header's payload is exactly its size, made of well-formed
-``<length> <key>=<value>\\n`` records. Its numeric records are decimal, and
-its ``size`` record sizes the member that follows. An ``x`` header must be
-followed by a member. There must be at least one member and one pax header,
+Data blocks follow only regular files (``0``, ``7``) and pax headers, and
+block padding is all zero. A pax header's payload is exactly its size, made
+of well-formed ``<length> <key>=<value>\\n`` records. Its numeric records are
+decimal, and an ``x`` header's ``size`` record sizes the member that follows.
+An ``x`` header is followed by its member, and no pax header ends the archive. There must be at least one member and one pax header,
 and the archive must end in whole zero blocks (two or more). Last, Python's
-``tarfile`` must read the same members.
+``tarfile`` must read the same members to the same end of archive.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ NUMERIC = {
     "devminor": (337, 345),
 }
 OCTAL = re.compile(rb" *([0-7]*)[ \0]*")
-RECORD = re.compile(rb"([1-9][0-9]*) ([^=\0]+)=")
+RECORD = re.compile(rb"([1-9][0-9]*) ([^=\0\n]+)=")
 PAX_DECIMAL = {b"size", b"uid", b"gid"}
 PAX_TIME = {b"mtime", b"atime", b"ctime"}
 DECIMAL = re.compile(rb"[0-9]+")
@@ -71,7 +71,12 @@ def _pax_records(payload: bytes, where: str) -> dict[bytes, bytes]:
     while pos < len(payload):
         match = RECORD.match(payload, pos)
         end = pos + int(match.group(1)) if match else pos
-        if not match or end > len(payload) or payload[end - 1 : end] != b"\n":
+        if (
+            not match
+            or match.end() >= end
+            or end > len(payload)
+            or payload[end - 1 : end] != b"\n"
+        ):
             raise ValueError(
                 f"{where}: malformed pax record {payload[pos : pos + 40]!r}"
             )
@@ -85,11 +90,11 @@ def _pax_records(payload: bytes, where: str) -> dict[bytes, bytes]:
     return records
 
 
-def _walk(data: bytes, path: str) -> tuple[int, int]:
-    """Walk every header; return (members, pax headers)."""
+def _walk(data: bytes, path: str) -> tuple[int, int, int]:
+    """Walk every header; return (members, pax headers, end of archive)."""
     offset, members, pax = 0, 0, 0
     pending: dict[bytes, bytes] | None = None  # the x header's records
-    pending_at = 0
+    awaiting = None  # the offset of a pax header not yet followed by a member
     while True:
         header = data[offset : offset + BLOCK]
         if len(header) < BLOCK:
@@ -113,19 +118,21 @@ def _walk(data: bytes, path: str) -> tuple[int, int]:
                 raise ValueError(f"{where}: runs past the end")
             records = _pax_records(data[offset + BLOCK : offset + BLOCK + size], where)
             pending = records if kind == ord("x") else None
-            pending_at = offset
+            awaiting = offset
             pax += 1
         else:
             if pending is not None and b"size" in pending and kind in DATA_TYPES:
                 size = int(pending[b"size"])
-            pending = None
+            pending = awaiting = None
             members += 1
         end = offset + BLOCK + -(-size // BLOCK) * BLOCK
         if end > len(data):
             raise ValueError(f"{where}: runs past the end")
+        if data[offset + BLOCK + size : end].strip(b"\0"):
+            raise ValueError(f"{where}: data in the block padding")
         offset = end
-    if pending is not None:
-        raise ValueError(f"{path}: the x header at byte {pending_at} has no member")
+    if awaiting is not None:
+        raise ValueError(f"{path}: the pax header at byte {awaiting} has no member")
     tail = len(data) - offset
     if data[offset:].strip(b"\0"):
         raise ValueError(f"{path}: data after the end of archive at byte {offset}")
@@ -133,7 +140,7 @@ def _walk(data: bytes, path: str) -> tuple[int, int]:
         raise ValueError(
             f"{path}: end of archive is {tail} zero bytes, not whole blocks"
         )
-    return members, pax
+    return members, pax, offset
 
 
 def check(path: str) -> int:
@@ -143,7 +150,7 @@ def check(path: str) -> int:
             data = archive.read()
     except (OSError, EOFError, zlib.error) as error:
         raise ValueError(f"{path}: unreadable: {error}") from error
-    members, pax = _walk(data, path)
+    members, pax, end = _walk(data, path)
     if not members:
         raise ValueError(f"{path}: no members")
     if not pax:
@@ -151,10 +158,16 @@ def check(path: str) -> int:
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
             read = len(archive.getmembers())
+            stop = archive.offset
     except (tarfile.TarError, ValueError) as error:
         raise ValueError(f"{path}: tarfile cannot read it: {error}") from error
-    if read != members:
-        raise ValueError(f"{path}: tarfile reads {read} members, the walk {members}")
+    # tarfile stops silently at an invalid header past the first: it must
+    # reach the end of archive the walk found, with the same members.
+    if (read, stop) != (members, end):
+        raise ValueError(
+            f"{path}: tarfile reads {read} members to byte {stop}, "
+            f"the walk {members} to byte {end}"
+        )
     return pax
 
 

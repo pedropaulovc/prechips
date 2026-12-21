@@ -80,9 +80,10 @@ def _check(tmp_path: Path, raw: bytes) -> int:
     [
         (DIR + _pax(path="pkg-1.0/PKG-INFO") + FILE + END, 1),
         (_pax(b"g", comment="global only") + DIR + FILE + END, 1),
+        (_pax(b"g", comment="g") + _pax(path="pkg-1.0/a") + FILE + END, 2),
         (_pax(size="4") + _hdr(size=0) + _body(b"abcd") + END, 1),
     ],
-    ids=["x-header", "global-header", "x-size-sizes-member"],
+    ids=["x-header", "global-header", "global-then-x", "x-size-sizes-member"],
 )
 def test_a_pax_sdist_passes(tmp_path, raw, pax):
     assert _check(tmp_path, raw) == pax
@@ -109,7 +110,7 @@ def test_tarfiles_own_pax_and_gnu_archives(tmp_path):
         (DIR + FILE + END, "plain ustar, no pax extended header"),
         (_pax(path="p") + _hdr(b"././@LongLink", b"L", 0) + FILE + END, "type 'L'"),
         (_pax(path="p") + _hdr(b"X", b"X", 0) + FILE + END, "type 'X'"),
-        (_pax(path="p") + _pax(path="q") + FILE + END, "pax header after an x"),
+        (_pax(path="p") + _pax(path="q") + FILE + END, "pax header after an x header"),
         (_pax(b"g", b"ustar  \0", comment="c") + FILE + END, "magic, not pax"),
     ],
     ids=["gnu-magic", "plain-ustar", "gnu-L-in-chain", "solaris-X", "x-x", "gnu-g"],
@@ -143,8 +144,16 @@ def test_a_bad_numeric_field_is_refused(tmp_path, header, message):
         (b"\0" * 12, "malformed pax record"),
         (b"12 size=abc\n", "pax size b'abc' is not decimal"),
         (b"15 mtime=1.2.3\n", "pax mtime b'1.2.3' is not a time"),
+        (b"5   \n6 a=b\n", "malformed pax record"),
     ],
-    ids=["overrun", "empty-key", "nul-payload", "size-not-decimal", "bad-mtime"],
+    ids=[
+        "overrun",
+        "empty-key",
+        "nul-payload",
+        "size-not-decimal",
+        "bad-mtime",
+        "no-equals",
+    ],
 )
 def test_a_malformed_pax_payload_is_refused(tmp_path, payload, message):
     with pytest.raises(ValueError, match=message):
@@ -158,18 +167,53 @@ def test_a_malformed_pax_payload_is_refused(tmp_path, payload, message):
         (END, "no members"),
         (
             _pax(path="p") + FILE + _pax(path="q") + END,
-            "x header at byte 2048 has no member",
+            "pax header at byte 2048 has no member",
         ),
         (_pax(path="p") + FILE + END + b"junk", "data after the end of archive"),
         (_pax(path="p") + FILE + b"\0" * 512, "end of archive is 512 zero bytes"),
         (_pax(path="p") + FILE + END + b"\0", "end of archive is 1025 zero bytes"),
         (_pax(path="p") + _hdr(size=4000) + END, "runs past the end"),
+        (
+            _pax(path="p") + FILE + _pax(b"g", comment="c") + END,
+            "byte 2048 has no member",
+        ),
+        (
+            _raw_pax(b"10 path=a\n")[:522] + b"11 uid=abc\n" + b"\0" * 491 + FILE + END,
+            "header at byte 0: data in the block padding",
+        ),
+        (
+            _pax(path="p") + _hdr(size=3) + b"abc" + b"x" + b"\0" * 508 + END,
+            "header at byte 1024: data in the block padding",
+        ),
     ],
-    ids=["empty", "zero-blocks", "dangling-x", "junk", "short-end", "unaligned", "cut"],
+    ids=[
+        "empty",
+        "zero-blocks",
+        "dangling-x",
+        "junk",
+        "short-end",
+        "unaligned",
+        "cut",
+        "dangling-g",
+        "smuggled-pax-record",
+        "file-padding",
+    ],
 )
 def test_a_malformed_archive_is_refused(tmp_path, raw, message):
     with pytest.raises(ValueError, match=message):
         _check(tmp_path, raw)
+
+
+def test_what_tarfile_cannot_read_is_refused(tmp_path):
+    # A sparse 1.0 member whose map tarfile cannot parse: the walk accepts
+    # the headers, tarfile refuses the member.
+    sparse = {
+        "GNU.sparse.major": "1",
+        "GNU.sparse.minor": "0",
+        "GNU.sparse.realsize": "4",
+    }
+    with pytest.raises(ValueError, match="tarfile cannot read it"):
+        _check(tmp_path, _pax(**sparse) + FILE + END)
 
 
 def test_a_missing_or_non_gzip_file_is_refused(tmp_path):
