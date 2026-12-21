@@ -4,13 +4,17 @@ Usage: ``uv run --no-project python scripts/check_sdist_pax.py dist/*.tar.gz``.
 Every header must carry the POSIX ``ustar\\0`` + ``00`` magic (GNU tar writes
 ``ustar  \\0``), and its type must be a POSIX one, never a GNU extension. At
 least one pax extended header record must be present. Each member must fit in
-the archive, and the archive must end in zero blocks only.
+the archive, the archive must end in whole zero blocks only, and Python's
+``tarfile`` must read it (header checksums and pax records).
 """
 
 from __future__ import annotations
 
 import gzip
+import re
 import sys
+import tarfile
+import zlib
 
 BLOCK = 512
 POSIX_MAGIC = b"ustar\x0000"
@@ -20,8 +24,11 @@ POSIX_TYPES = frozenset(b"01234567") | PAX_TYPES
 
 def check(path: str) -> int:
     """Return the number of pax extended header records; raise ValueError."""
-    with gzip.open(path) as archive:
-        data = archive.read()
+    try:
+        with gzip.open(path) as archive:
+            data = archive.read()
+    except (OSError, EOFError, zlib.error) as error:
+        raise ValueError(f"{path}: unreadable: {error}") from error
     offset, members, pax = 0, 0, 0
     while True:
         header = data[offset : offset + BLOCK]
@@ -34,20 +41,29 @@ def check(path: str) -> int:
         kind = header[156] or ord("0")
         if kind not in POSIX_TYPES:
             raise ValueError(f"{path}: header type {chr(kind)!r} is not POSIX")
-        size = int(header[124:136].strip(b"\0 ") or b"0", 8)
-        offset += BLOCK + -(-size // BLOCK) * BLOCK
-        if offset > len(data):
+        field = header[124:136].strip(b"\0 ")
+        if not re.fullmatch(rb"[0-7]*", field):
+            raise ValueError(f"{path}: header at byte {offset}: size {field!r}")
+        end = offset + BLOCK + -(-int(field or b"0", 8) // BLOCK) * BLOCK
+        if end > len(data):
             raise ValueError(f"{path}: member at byte {offset} runs past the end")
+        offset = end
         if kind in PAX_TYPES:
             pax += 1
         else:
             members += 1
-    if data[offset:].strip(b"\0") or len(data) - offset < 2 * BLOCK:
+    tail = len(data) - offset
+    if data[offset:].strip(b"\0") or tail < 2 * BLOCK or tail % BLOCK:
         raise ValueError(f"{path}: the end of archive is not two or more zero blocks")
     if not members:
         raise ValueError(f"{path}: no members")
     if not pax:
         raise ValueError(f"{path}: plain ustar, no pax extended header")
+    try:
+        with tarfile.open(path, "r:gz") as archive:
+            archive.getmembers()
+    except tarfile.TarError as error:
+        raise ValueError(f"{path}: unreadable: {error}") from error
     return pax
 
 

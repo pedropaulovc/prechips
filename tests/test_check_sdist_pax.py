@@ -45,8 +45,9 @@ def test_a_pax_sdist_passes(tmp_path):
         (_tar(tarfile.USTAR_FORMAT), "plain ustar, no pax extended header"),
         (b"", "truncated at byte 0"),
         (b"\0" * 1024, "no members"),
+        (b"\0" * 1025, "end of archive is not two or more zero"),
     ],
-    ids=["gnu", "plain-ustar", "empty", "zero-blocks-only"],
+    ids=["gnu", "plain-ustar", "empty", "zero-blocks-only", "unaligned-tail"],
 )
 def test_a_non_pax_or_malformed_sdist_is_refused(tmp_path, raw, message):
     with pytest.raises(ValueError, match=message):
@@ -56,7 +57,7 @@ def test_a_non_pax_or_malformed_sdist_is_refused(tmp_path, raw, message):
 def test_a_truncated_member_or_end_is_refused(tmp_path):
     raw = _tar(tarfile.PAX_FORMAT, {"path": "pkg-1.0/PKG-INFO"})
     end = len(raw.rstrip(b"\0"))
-    with pytest.raises(ValueError, match="runs past the end|truncated"):
+    with pytest.raises(ValueError, match="unreadable|runs past the end|truncated"):
         check_sdist_pax.check(_sdist(tmp_path, raw[: end - 4]))
     (tmp_path / "tail").mkdir()
     with pytest.raises(ValueError, match="end of archive is not two or more zero"):
@@ -73,3 +74,19 @@ def test_a_gnu_extension_type_under_posix_magic_is_refused(tmp_path):
 def test_main_refuses_no_sdist(capsys):
     assert check_sdist_pax.main([]) == 2
     assert "no sdist given" in capsys.readouterr().err
+
+
+def test_a_signed_or_non_octal_size_is_refused(tmp_path):
+    raw = bytearray(_tar(tarfile.PAX_FORMAT, {"path": "pkg-1.0/PKG-INFO"}))
+    raw[124:136] = b"-1000".ljust(11, b" ") + b"\0"
+    with pytest.raises(ValueError, match="unreadable|size b'-1000'"):
+        check_sdist_pax.check(_sdist(tmp_path, bytes(raw)))
+
+
+def test_a_missing_or_non_gzip_file_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="unreadable"):
+        check_sdist_pax.check(str(tmp_path / "dist" / "*.tar.gz"))
+    plain = tmp_path / "plain.tar.gz"
+    plain.write_bytes(_tar(tarfile.PAX_FORMAT, {"path": "x"}))
+    with pytest.raises(ValueError, match="unreadable"):
+        check_sdist_pax.check(str(plain))
