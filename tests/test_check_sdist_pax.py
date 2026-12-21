@@ -13,33 +13,60 @@ _SPEC = importlib.util.spec_from_file_location(
 check_sdist_pax = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(check_sdist_pax)
 
-# Blocks of _tar(PAX_FORMAT, pax): 0 the directory's x header, 1 its record,
-# 2 the directory, 3 the file's x header, 4 its record, 5 the file, 6 its body.
-FILE_X, FILE_HEADER = 3 * 512, 5 * 512
+POSIX = b"ustar\x0000"
+END = b"\0" * 1024
 
 
-def _tar(fmt: int, pax: dict[str, str] | None = None) -> bytes:
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w", format=fmt) as archive:
-        for name in ("pkg-1.0/", "pkg-1.0/PKG-INFO"):
-            info = tarfile.TarInfo(name)
-            body = b"" if name.endswith("/") else b"Metadata-Version: 2.4\n"
-            info.type = tarfile.DIRTYPE if not body else tarfile.REGTYPE
-            info.size = len(body)
-            info.pax_headers = dict(pax or {})
-            archive.addfile(info, io.BytesIO(body))
-    return buffer.getvalue()
+def _hdr(
+    name: bytes = b"pkg-1.0/PKG-INFO",
+    kind: bytes = b"0",
+    size: int | bytes = 0,
+    magic: bytes = POSIX,
+    **fields: bytes,
+) -> bytes:
+    """One ustar header block with a correct checksum; ``fields`` overrides
+    a numeric field by name (raw bytes, before the checksum)."""
+    header = bytearray(512)
+    header[0 : len(name)] = name
+    header[100:108] = b"0000644\0"
+    header[108:116] = header[116:124] = b"0000000\0"
+    header[124:136] = (
+        size.ljust(12, b"\0") if isinstance(size, bytes) else b"%011o\0" % size
+    )
+    header[136:148] = b"%011o\0" % 1_700_000_000
+    header[156:157] = kind
+    header[257:265] = magic
+    header[329:337] = header[337:345] = b"0000000\0"
+    for field, raw in fields.items():
+        start, end = check_sdist_pax.NUMERIC[field]
+        header[start:end] = raw.ljust(end - start, b"\0")
+    if "chksum" not in fields:
+        header[148:156] = b" " * 8
+        header[148:156] = b"%06o\0 " % sum(header)
+    return bytes(header)
 
 
-def _pax() -> bytearray:
-    return bytearray(_tar(tarfile.PAX_FORMAT, {"comment": "pax"}))
+def _body(data: bytes) -> bytes:
+    return data + b"\0" * (-len(data) % 512)
 
 
-def _resum(raw: bytearray, at: int) -> bytes:
-    """Recompute the header checksum at ``at`` after editing the header."""
-    raw[at + 148 : at + 156] = b" " * 8
-    raw[at + 148 : at + 156] = b"%06o\0 " % sum(raw[at : at + 512])
-    return bytes(raw)
+def _pax(kind: bytes = b"x", magic: bytes = POSIX, **records: str) -> bytes:
+    payload = b""
+    for key, value in records.items():
+        text = f" {key}={value}\n".encode()
+        length = len(text) + 1
+        while len(text) + len(str(length)) != length:
+            length = len(text) + len(str(length))
+        payload += str(length).encode() + text
+    return _hdr(b"PaxHeader", kind, len(payload), magic) + _body(payload)
+
+
+def _raw_pax(payload: bytes) -> bytes:
+    return _hdr(b"PaxHeader", b"x", len(payload)) + _body(payload)
+
+
+FILE = _hdr(size=4) + _body(b"abcd")
+DIR = _hdr(b"pkg-1.0/", b"5")
 
 
 def _check(tmp_path: Path, raw: bytes) -> int:
@@ -48,77 +75,108 @@ def _check(tmp_path: Path, raw: bytes) -> int:
     return check_sdist_pax.check(str(path))
 
 
-def test_a_pax_sdist_passes(tmp_path):
-    assert _check(tmp_path, bytes(_pax())) == 2
+@pytest.mark.parametrize(
+    ("raw", "pax"),
+    [
+        (DIR + _pax(path="pkg-1.0/PKG-INFO") + FILE + END, 1),
+        (_pax(b"g", comment="global only") + DIR + FILE + END, 1),
+        (_pax(size="4") + _hdr(size=0) + _body(b"abcd") + END, 1),
+    ],
+    ids=["x-header", "global-header", "x-size-sizes-member"],
+)
+def test_a_pax_sdist_passes(tmp_path, raw, pax):
+    assert _check(tmp_path, raw) == pax
 
 
-def test_a_gnu_or_plain_ustar_sdist_is_refused(tmp_path):
-    with pytest.raises(ValueError, match=r"b'ustar  \\x00' header, not pax"):
-        _check(tmp_path, _tar(tarfile.GNU_FORMAT))
-    with pytest.raises(ValueError, match="plain ustar, no pax extended header"):
-        _check(tmp_path, _tar(tarfile.USTAR_FORMAT))
+def test_tarfiles_own_pax_and_gnu_archives(tmp_path):
+    def archive(fmt: int) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w", format=fmt) as tar:
+            info = tarfile.TarInfo("pkg-1.0/" + "long/" * 30 + "PKG-INFO")
+            info.size = 3
+            tar.addfile(info, io.BytesIO(b"abc"))
+        return buffer.getvalue()
 
-
-def test_a_gnu_extension_type_under_posix_magic_is_refused(tmp_path):
-    raw = _pax()
-    raw[FILE_X + 156] = ord("L")  # GNU long-name record in place of the x header
-    with pytest.raises(ValueError, match="header type 'L' is not POSIX"):
-        _check(tmp_path, _resum(raw, FILE_X))
-
-
-def test_an_archive_not_read_to_its_end_is_refused(tmp_path):
-    # A bad checksum past the first member: tarfile stops there silently.
-    raw = _pax()
-    raw[FILE_X + 1] ^= 1
-    with pytest.raises(
-        ValueError, match=f"not read to its end: invalid at byte {FILE_X}"
-    ):
-        _check(tmp_path, bytes(raw))
-    for tail in (b"junk", b"\0"):
-        with pytest.raises(ValueError, match="not read to its end"):
-            _check(tmp_path, bytes(_pax()) + tail)
+    assert _check(tmp_path, archive(tarfile.PAX_FORMAT)) == 1
+    with pytest.raises(ValueError, match=r"b'ustar  \\x00' magic, not pax"):
+        _check(tmp_path, archive(tarfile.GNU_FORMAT))
 
 
 @pytest.mark.parametrize(
-    ("edit", "message"),
+    ("raw", "message"),
     [
-        (lambda raw: raw[: FILE_HEADER + 512 + 4], "unexpected end of data"),
-        (lambda raw: b"", "empty file"),
-        (lambda raw: raw[:1024] + b"\0" * 1024, "end of file header"),
+        (_pax(path="p") + _hdr(magic=b"ustar  \0") + END, "magic, not pax"),
+        (DIR + FILE + END, "plain ustar, no pax extended header"),
+        (_pax(path="p") + _hdr(b"././@LongLink", b"L", 0) + FILE + END, "type 'L'"),
+        (_pax(path="p") + _hdr(b"X", b"X", 0) + FILE + END, "type 'X'"),
+        (_pax(path="p") + _pax(path="q") + FILE + END, "pax header after an x"),
+        (_pax(b"g", b"ustar  \0", comment="c") + FILE + END, "magic, not pax"),
     ],
-    ids=["truncated-member", "empty", "dangling-pax-header"],
+    ids=["gnu-magic", "plain-ustar", "gnu-L-in-chain", "solaris-X", "x-x", "gnu-g"],
 )
-def test_an_unreadable_archive_is_refused(tmp_path, edit, message):
-    with pytest.raises(ValueError, match=f"unreadable: {message}"):
-        _check(tmp_path, edit(bytes(_pax())))
+def test_a_non_pax_header_anywhere_is_refused(tmp_path, raw, message):
+    with pytest.raises(ValueError, match=message):
+        _check(tmp_path, raw)
 
 
-def test_a_bad_header_after_a_pax_header_is_refused(tmp_path):
-    raw = _pax()
-    raw[FILE_HEADER + 1] ^= 1
-    with pytest.raises(ValueError, match="unreadable: bad checksum"):
-        _check(tmp_path, bytes(raw))
+@pytest.mark.parametrize(
+    ("header", "message"),
+    [
+        (_hdr(size=b"\x80" + b"\0" * 10 + b"\x04"), r"size b'\\x80"),
+        (_hdr(b"pkg-1.0/", b"5", size=b"-1000"), "size b'-1000"),
+        (_hdr(uid=b"\xff" * 8), "uid"),
+        (_hdr(mtime=b"\x001000"), "mtime"),
+        (_hdr(chksum=b"000000\0 "), "bad checksum"),
+    ],
+    ids=["base256-size", "negative-dir-size", "base256-uid", "nul-led-mtime", "chksum"],
+)
+def test_a_bad_numeric_field_is_refused(tmp_path, header, message):
+    with pytest.raises(ValueError, match=message):
+        _check(tmp_path, _pax(path="p") + DIR + header + END)
 
 
-def test_a_malformed_pax_record_is_refused(tmp_path):
-    raw = _pax()
-    raw[512 : 512 + 3] = b"99 "  # the first record's length overruns
-    with pytest.raises(ValueError, match="unreadable: invalid header"):
-        _check(tmp_path, bytes(raw))
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (b"99 path=p\n", "malformed pax record"),
+        (b"4 =\n", "malformed pax record"),
+        (b"\0" * 12, "malformed pax record"),
+        (b"12 size=abc\n", "pax size b'abc' is not decimal"),
+        (b"15 mtime=1.2.3\n", "pax mtime b'1.2.3' is not a time"),
+    ],
+    ids=["overrun", "empty-key", "nul-payload", "size-not-decimal", "bad-mtime"],
+)
+def test_a_malformed_pax_payload_is_refused(tmp_path, payload, message):
+    with pytest.raises(ValueError, match=message):
+        _check(tmp_path, _raw_pax(payload) + FILE + END)
 
 
-def test_a_negative_size_is_refused(tmp_path):
-    raw = _pax()
-    raw[FILE_HEADER + 124 : FILE_HEADER + 136] = b"-1000".ljust(11, b" ") + b"\0"
-    with pytest.raises(ValueError, match="unreadable: invalid offset"):
-        _check(tmp_path, _resum(raw, FILE_HEADER))
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        (b"", "truncated at byte 0"),
+        (END, "no members"),
+        (
+            _pax(path="p") + FILE + _pax(path="q") + END,
+            "x header at byte 2048 has no member",
+        ),
+        (_pax(path="p") + FILE + END + b"junk", "data after the end of archive"),
+        (_pax(path="p") + FILE + b"\0" * 512, "end of archive is 512 zero bytes"),
+        (_pax(path="p") + FILE + END + b"\0", "end of archive is 1025 zero bytes"),
+        (_pax(path="p") + _hdr(size=4000) + END, "runs past the end"),
+    ],
+    ids=["empty", "zero-blocks", "dangling-x", "junk", "short-end", "unaligned", "cut"],
+)
+def test_a_malformed_archive_is_refused(tmp_path, raw, message):
+    with pytest.raises(ValueError, match=message):
+        _check(tmp_path, raw)
 
 
 def test_a_missing_or_non_gzip_file_is_refused(tmp_path):
     with pytest.raises(ValueError, match="unreadable: .*No such file"):
         check_sdist_pax.check(str(tmp_path / "dist" / "*.tar.gz"))
     plain = tmp_path / "plain.tar.gz"
-    plain.write_bytes(bytes(_pax()))
+    plain.write_bytes(_pax(path="p") + FILE + END)
     with pytest.raises(ValueError, match="unreadable: Not a gzipped file"):
         check_sdist_pax.check(str(plain))
 
