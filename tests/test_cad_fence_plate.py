@@ -127,3 +127,42 @@ def test_a_missing_end_or_an_extra_feature_refuses(tmp_path):
     )
     with pytest.raises(CadError, match="cad.features: expected the plate's faces"):
         load_fence_plate(source, {}, "fence-plate")
+
+
+def _relief(number: int, x: float, y: float) -> str:
+    """A 1/8 drilled through hole x in from the stop, y in from the fence."""
+    x, y = x * 25.4, y * 25.4
+    return f"""
+["features"."strap_relief_{number}"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["at", "dia", "thru", "x_from_stop", "y_from_fence"]
+"at" = [{x}, {-y}, 0.0]
+"axis" = [0.0, 0.0, 1.0]
+"drill" = "1/8"
+"dia" = [3.175, 3.302]
+"nominal_dia" = 3.175
+"thru" = true
+"x_from_stop" = [{x - 0.127}, {x + 0.127}]
+"y_from_fence" = [{y - 0.127}, {y + 0.127}]
+"""
+
+
+def test_strap_relief_holes_bind_from_the_stop_and_the_fence(tmp_path):
+    text = SOURCE.read_text(encoding="utf-8")
+    source = tmp_path / "cad.toml"
+    holes = ((5.0, 1.11), (7.0, 1.11), (11.239, 0.667))
+    reliefs = "".join(_relief(n, x, y) for n, (x, y) in enumerate(holes, 1))
+    source.write_text(text + reliefs, encoding="utf-8")
+    values = load_fence_plate(source, {}, "fence-plate").values
+    for number, (x, y) in enumerate(holes, 1):
+        assert values[f"strap_relief_{number}_x_in"] == pytest.approx(x)
+        assert values[f"strap_relief_{number}_y_in"] == pytest.approx(y)
+        assert values[f"strap_relief_{number}_y_mm"] == pytest.approx(y * 25.4)
+    assert values["strap_relief_3_x_min_in"] == pytest.approx(11.234)
+    assert values["strap_relief_1_drill"] == "1/8"
+    assert values["strap_relief_1_dia_mm"] == 3.175
+    # Numbered past a gap, a relief is an extra feature.
+    source.write_text(text + _relief(2, 5.0, 1.11), encoding="utf-8")
+    with pytest.raises(CadError, match="cad.features: expected the plate's faces"):
+        load_fence_plate(source, {}, "fence-plate")

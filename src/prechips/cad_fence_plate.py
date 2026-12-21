@@ -73,15 +73,24 @@ def _hole(features: dict, name: str) -> tuple[dict, list[float]]:
     return hole, [_number(item, f"{name}.at") for item in at]
 
 
+def _numbered(features: dict, stem: str) -> list[str]:
+    """``<stem>_1`` up to as many as the manifest has features so named."""
+    count = sum(1 for name in features if name.startswith(f"{stem}_"))
+    return [f"{stem}_{number}" for number in range(1, count + 1)]
+
+
 def _pockets(features: dict, values: dict) -> None:
-    """Clamp pockets ``clamp_pocket_N`` from 1, each with its ``clamp_tap_N``."""
-    count = sum(1 for name in features if name.startswith("clamp_pocket_"))
-    names = [f"clamp_pocket_{number}" for number in range(1, count + 1)]
+    """Clamp pockets ``clamp_pocket_N`` from 1, each with its ``clamp_tap_N``;
+    the manifest may also carry ``strap_relief_N`` from 1."""
+    names = _numbered(features, "clamp_pocket")
+    count = len(names)
     taps = [f"clamp_tap_{number}" for number in range(1, count + 1)]
-    if count < 1 or features.keys() != {*_FIXED, *names, *taps}:
+    reliefs = _numbered(features, "strap_relief")
+    if count < 1 or features.keys() != {*_FIXED, *names, *taps, *reliefs}:
         raise CadError(
             "cad.features: expected the plate's faces, both fence notches, the "
-            "hub counterbore and tap, and clamp_pocket_N with clamp_tap_N from 1"
+            "hub counterbore and tap, clamp_pocket_N with clamp_tap_N from 1, "
+            "and any strap_relief_N from 1"
         )
     first = _feature(features, names[0], "profile")
     bands = {
@@ -220,6 +229,35 @@ def _hub(features: dict, values: dict) -> None:
     )
 
 
+def _reliefs(features: dict, values: dict, ends: tuple[float, float], front: float):
+    """Plain through holes ``strap_relief_N`` in the plate top, each located by
+    ``x_from_stop`` and ``y_from_fence`` bands; their nominals are ``at``."""
+    for name in _numbered(features, "strap_relief"):
+        hole, (x, y, z) = _hole(features, name)
+        _required(hole, "at", name)
+        if z != 0:
+            raise CadError(f"{name}.at: expected in the plate top")
+        for axis, field, nominal in (
+            ("x", "x_from_stop", x),
+            ("y", "y_from_fence", -y),
+        ):
+            _inch_limits(values, f"{name}_{axis}", _band(hole, field, name))
+            values[f"{name}_{axis}_mm"] = _within(
+                nominal, _band(hole, field, name), f"{name}.at"
+            )
+        if not (0 < x < ends[1] and 0 < -y < front):
+            raise CadError(f"{name}.at: off the plate top")
+        dia = _band(hole, "dia", name)
+        _inch_limits(values, f"{name}_dia", dia)
+        values[f"{name}_dia_mm"] = _within(
+            _positive(hole.get("nominal_dia"), f"{name}.nominal_dia"),
+            dia,
+            f"{name}.nominal_dia",
+        )
+        if "drill" in hole:
+            values[f"{name}_drill"] = _string(hole["drill"], f"{name}.drill")
+
+
 def _placement(values: dict, ends: tuple[float, float], front: float) -> None:
     """Refuse pockets or a counterbore that leave the plate top or cut into
     each other, each taken at its largest."""
@@ -299,6 +337,7 @@ def load_fence_plate(path: Path, parameters: dict, part: str) -> CadData:
     _pockets(features, values)
     _hub(features, values)
     _placement(values, ends, -front_y)
+    _reliefs(features, values, ends, -front_y)
     # Stations from the plate's left end, for beams and cuts along the plate.
     stop = values["stop_width_mm"]
     values["pocket_beam_x_mm"] = [x + stop for x in values["pocket_x_mm"]]

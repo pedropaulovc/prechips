@@ -187,6 +187,76 @@ def test_a_partial_hold_or_an_unexpected_feature_set_refuses(tmp_path):
         load_arc_strap(source, PARAMETERS, "arc-strap")
 
 
+def _hole(name: str, x: float, y: float, height: str, band: float) -> str:
+    """A #47 through hole (x, y) in from the hub, the x band as its size."""
+    dx, dy = x * 25.4, abs(y) * 25.4
+    return f"""
+["features"."{name}"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["dia", "thru", "x_from_pivot", "{height}"]
+"at" = [{dx}, {8.0 + y * 25.4}, 0.0]
+"axis" = [0.0, 0.0, 1.0]
+"drill" = "#47"
+"dia" = [1.9812, 2.0828]
+"nominal_dia" = 1.9939
+"thru" = true
+"location_from" = "hub_hole"
+"x_from_pivot" = [{abs(dx) - band}, {abs(dx) + band}]
+"x_from_pivot_nominal" = {abs(dx)}
+"{height}" = [{dy - band}, {dy + band}]
+"{height}_nominal" = {dy}
+"""
+
+
+def _with_holes(tmp_path, *holes: str) -> Path:
+    source = tmp_path / "cad.toml"
+    source.write_text(SOURCE.read_text(encoding="utf-8") + "".join(holes), "utf-8")
+    return source
+
+
+def test_drilled_holes_bind_from_the_hub_and_in_the_plate_hold(tmp_path):
+    source = _with_holes(
+        tmp_path,
+        _hole("rod_hole", 5.2389, 0.3329, "y_above_pivot", 0.0508),
+        _hole("ref_hole_neg_x", -1.0, -0.11, "y_below_pivot", 0.254),
+        _hole("ref_hole_pos_x", 1.0, -0.11, "y_below_pivot", 0.254),
+    )
+    values = load_arc_strap(source, PARAMETERS, "arc-strap").values
+    assert values["rod_hole_from_hub_x_in"] == pytest.approx(5.2389)
+    assert values["rod_hole_from_hub_y_in"] == pytest.approx(0.3329)
+    assert values["rod_hole_from_hub_y_min_in"] == pytest.approx(0.3309)
+    assert values["rod_hole_drill"] == "#47"
+    assert values["rod_hole_dia_mm"] == 1.9939
+    assert values["rod_hole_dia_max_in"] == pytest.approx(0.082)
+    # Signed: the reference holes sit below the hub, one on each side; a
+    # band written as the offset's size binds about the signed offset.
+    assert values["ref_hole_neg_x_from_hub_x_in"] == pytest.approx(-1.0)
+    assert values["ref_hole_neg_x_from_hub_x_band_mm"] == pytest.approx(
+        [-25.654, -25.146]
+    )
+    assert values["ref_hole_pos_x_from_hub_y_in"] == pytest.approx(-0.11)
+    assert values["ref_hole_pos_x_from_hub_y_max_in"] == pytest.approx(-0.1)
+    # Setup X from the end stop (hub at 6.000 in), Y from the fence (hub
+    # 1.000 in in): above the hub is toward the fence.
+    assert values["rod_hole_x_in"] == pytest.approx(11.2389)
+    assert values["rod_hole_y_in"] == pytest.approx(0.6671)
+    assert values["ref_hole_neg_x_x_in"] == pytest.approx(5.0)
+    assert values["ref_hole_neg_x_y_in"] == pytest.approx(1.11)
+
+
+def test_a_drilled_hole_at_odds_with_its_location_or_an_extra_feature_refuses(
+    tmp_path,
+):
+    wrong = _hole("rod_hole", 5.2389, 0.3329, "y_above_pivot", 0.0508)
+    wrong = re.sub(r'("y_above_pivot_nominal" = )\S+', r"\g<1>8.5", wrong)
+    with pytest.raises(CadError, match="rod_hole.at: disagrees"):
+        load_arc_strap(_with_holes(tmp_path, wrong), PARAMETERS, "arc-strap")
+    extra = _hole("spare_hole", 1.0, -0.11, "y_below_pivot", 0.254)
+    with pytest.raises(CadError, match="expected exactly"):
+        load_arc_strap(_with_holes(tmp_path, extra), PARAMETERS, "arc-strap")
+
+
 def test_strap_pictures_land_leaders_on_features_and_key_roles_truthfully():
     from prechips.profiles import HOBBY
     from prechips.traveler import load_plan, render_traveler

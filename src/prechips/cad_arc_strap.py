@@ -4,7 +4,10 @@ The strap is a thin flat whose long edges are two concentric arcs about a
 centre on the model's Y axis, closed at each end by a tip land and an end
 face, with one reamed hub hole on the Y axis. Model X runs along the strap,
 symmetric about X0; Y points from the outer (bottom) arc toward the arc
-centre; Z is through the thickness, the mid-plane at Z0.
+centre; Z is through the thickness, the mid-plane at Z0. It may also carry
+drilled through holes located from the hub hole (``rod_hole``,
+``ref_hole_neg_x``, ``ref_hole_pos_x``), each bound with its offset from the
+hub's axis and, under the plate hold, its setup X/Y.
 
 With the plan's plate-hold parameters the adapter also places the strap in
 its blank: setup X from the plate's end stop, Y from the fence into the blank,
@@ -45,6 +48,13 @@ _FEATURES = {
     "tip_land_neg_x",
     "end_face_pos_x",
     "end_face_neg_x",
+}
+# Optional drilled through holes, each located from the hub hole's axis: the
+# field giving its height from that axis and the field's sign in model Y.
+_HOLES = {
+    "rod_hole": ("y_above_pivot", 1),
+    "ref_hole_neg_x": ("y_below_pivot", -1),
+    "ref_hole_pos_x": ("y_below_pivot", -1),
 }
 # Every plate-hold parameter, required together once any is declared; the
 # clamps are clamp_1_x_mm, clamp_2_x_mm, ... (plan parameters are numbers).
@@ -130,8 +140,12 @@ def load_arc_strap(path: Path, parameters: dict, part: str) -> CadData:
     """Bind the strap's limits, envelope and, when declared, its plate hold."""
     raw, values, features = _read_manifest(path, part, "arc_strap")
     _model_frame(raw)
-    if features.keys() != _FEATURES:
-        raise CadError(f"cad.features: expected exactly {', '.join(sorted(_FEATURES))}")
+    extra = features.keys() - _FEATURES - _HOLES.keys()
+    if not _FEATURES <= features.keys() or extra:
+        raise CadError(
+            f"cad.features: expected exactly {', '.join(sorted(_FEATURES))}, "
+            f"and any of {', '.join(_HOLES)}"
+        )
 
     # Thickness: both broad faces carry the one band, about the mid-plane.
     faces = [
@@ -171,6 +185,7 @@ def load_arc_strap(path: Path, parameters: dict, part: str) -> CadData:
     ):
         raise CadError("hub_hole: expected a reamed through hole on the Y axis")
     _inch_limits(values, "hub_dia", _band(hub, "dia", "hub_hole"))
+    holes = _holes(values, features, hub_y)
 
     # The two arcs share a centre on the Y axis; each edge height is taken
     # from the hub hole along that axis.
@@ -284,7 +299,7 @@ def load_arc_strap(path: Path, parameters: dict, part: str) -> CadData:
         StockAxis("thickness", "blank_thickness_in", nominal),
     )
     _face_levels(values, parameters)
-    _plate_hold(values, parameters)
+    _plate_hold(values, parameters, holes)
     return CadData(values, StockRequirement("in", envelope), path.resolve())
 
 
@@ -340,7 +355,9 @@ def _face_levels(values: dict, parameters: dict) -> None:
     values["face_finish_doc_mm"] = stock
 
 
-def _plate_hold(values: dict, parameters: dict) -> None:
+def _plate_hold(
+    values: dict, parameters: dict, holes: dict[str, tuple[float, float]]
+) -> None:
     """Place the strap in its blank on the plate.
 
     Setup X runs from the plate's end stop, the hub hole at ``hub_x_mm``;
@@ -426,6 +443,15 @@ def _plate_hold(values: dict, parameters: dict) -> None:
     values["plate_x_mm"] = plate
     values["hub_x_in"] = hub_x / 25.4
     values["hub_y_in"] = hub_y / 25.4
+    # The drilled holes in setup X/Y: model +X along setup +X, model +Y (from
+    # the bottom arc toward the top) toward the fence, setup Y0.
+    for name, (dx, dy) in holes.items():
+        x, y = hub_x + dx, hub_y - dy
+        if not (0 < x < length and 0 < y < width):
+            raise CadError(f"{name}: off the blank at the plate hold")
+        for axis, value in (("x", x), ("y", y)):
+            values[f"{name}_{axis}_mm"] = value
+            values[f"{name}_{axis}_in"] = value / 25.4
     values["clamp_stations_in"] = ", ".join(f"{x / 25.4:.2f}" for x in clamps)
     unbacked = _relief(values, parameters, hub_x)
     _flange(values, parameters)
@@ -505,6 +531,63 @@ def _plate_hold(values: dict, parameters: dict) -> None:
     values["strap_bond_area_mm2"] = area - unbacked
     values["fence_waste_area_mm2"] = _integral(fence_strip, inner)
     values["front_waste_area_mm2"] = _integral(front_strip, foot_x)
+
+
+def _holes(
+    values: dict, features: dict, hub_y: float
+) -> dict[str, tuple[float, float]]:
+    """Bind the declared drilled holes; return each one's offset from the hub.
+
+    Each is a through hole parallel to the hub hole, located from its axis by
+    an ``x_from_pivot`` band (signed, or the offset's size) and a
+    ``y_above_pivot`` or ``y_below_pivot`` band (the size), each with its
+    ``_nominal``, which ``at`` must agree with. The offsets bind signed, +X as
+    the model's and +Y toward the top arc, bands included.
+    """
+    holes = {}
+    for name, (key, sign) in _HOLES.items():
+        if name not in features:
+            continue
+        hole = _feature(features, name, "hole")
+        x, y = _point(hole, "at", name)
+        if (
+            hole.get("axis") != [0, 0, 1]
+            or hole.get("thru") is not True
+            or hole.get("location_from") != "hub_hole"
+        ):
+            raise CadError(f"{name}: expected a through hole located from hub_hole")
+        dia = _band(hole, "dia", name)
+        nominal_dia = _positive(hole.get("nominal_dia"), f"{name}.nominal_dia")
+        if not dia[0] <= nominal_dia <= dia[1]:
+            raise CadError(f"{name}.nominal_dia: outside its dia band")
+        _inch_limits(values, f"{name}_dia", dia)
+        values[f"{name}_dia_mm"] = nominal_dia
+        if "drill" in hole:
+            drill = hole["drill"]
+            if not isinstance(drill, str) or not drill:
+                raise CadError(f"{name}.drill: expected the drill's name")
+            values[f"{name}_drill"] = drill
+        offset = {"x": x, "y": y - hub_y}
+        for axis, field, flips in (
+            ("x", "x_from_pivot", (1, -1)),
+            ("y", key, (sign,)),
+        ):
+            band = _band(hole, field, name)
+            nominal = _number(hole.get(f"{field}_nominal"), f"{name}.{field}_nominal")
+            if not band[0] <= nominal <= band[1]:
+                raise CadError(f"{name}.{field}_nominal: outside its band")
+            flip = next((f for f in flips if _same(f * nominal, offset[axis])), None)
+            if flip is None:
+                raise CadError(f"{name}.at: disagrees with {field}_nominal")
+            low, high = sorted(flip * limit for limit in band)
+            stem = f"{name}_from_hub_{axis}"
+            values[f"{stem}_mm"] = offset[axis]
+            values[f"{stem}_in"] = offset[axis] / 25.4
+            values[f"{stem}_min_in"] = low / 25.4
+            values[f"{stem}_max_in"] = high / 25.4
+            values[f"{stem}_band_mm"] = [low, high]
+        holes[name] = (offset["x"], offset["y"])
+    return holes
 
 
 def _spread(start: float, end: float) -> list[float]:
