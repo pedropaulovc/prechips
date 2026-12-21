@@ -57,7 +57,7 @@ def test_a_non_pax_or_malformed_sdist_is_refused(tmp_path, raw, message):
 def test_a_truncated_member_or_end_is_refused(tmp_path):
     raw = _tar(tarfile.PAX_FORMAT, {"path": "pkg-1.0/PKG-INFO"})
     end = len(raw.rstrip(b"\0"))
-    with pytest.raises(ValueError, match="unreadable|runs past the end|truncated"):
+    with pytest.raises(ValueError, match="runs past the end|truncated"):
         check_sdist_pax.check(_sdist(tmp_path, raw[: end - 4]))
     (tmp_path / "tail").mkdir()
     with pytest.raises(ValueError, match="end of archive is not two or more zero"):
@@ -71,6 +71,27 @@ def test_a_gnu_extension_type_under_posix_magic_is_refused(tmp_path):
         check_sdist_pax.check(_sdist(tmp_path, bytes(raw)))
 
 
+def test_a_bad_checksum_after_the_first_header_is_refused(tmp_path):
+    raw = bytearray(_tar(tarfile.PAX_FORMAT, {"path": "pkg-1.0/PKG-INFO"}))
+    # x + record, the directory, x + record: the file's header is block 5.
+    assert raw[5 * 512 : 5 * 512 + 16].startswith(b"pkg-1.0/PKG-INFO")
+    raw[5 * 512 + 1] ^= 1
+    with pytest.raises(ValueError, match="bad checksum"):
+        check_sdist_pax.check(_sdist(tmp_path, bytes(raw)))
+
+
+def test_a_malformed_or_dangling_pax_header_is_refused(tmp_path):
+    raw = bytearray(_tar(tarfile.PAX_FORMAT, {"path": "pkg-1.0/"}))
+    raw[512 : 512 + 3] = b"99 "  # the first record's length overruns
+    with pytest.raises(ValueError, match="malformed pax record"):
+        check_sdist_pax.check(_sdist(tmp_path, bytes(raw)))
+    (tmp_path / "dangling").mkdir()
+    good = _tar(tarfile.PAX_FORMAT, {"path": "pkg-1.0/"})
+    pax_only = good[:1024] + b"\0" * 1024  # the first x header and its record
+    with pytest.raises(ValueError, match="describes no member"):
+        check_sdist_pax.check(_sdist(tmp_path / "dangling", pax_only))
+
+
 def test_main_refuses_no_sdist(capsys):
     assert check_sdist_pax.main([]) == 2
     assert "no sdist given" in capsys.readouterr().err
@@ -79,7 +100,7 @@ def test_main_refuses_no_sdist(capsys):
 def test_a_signed_or_non_octal_size_is_refused(tmp_path):
     raw = bytearray(_tar(tarfile.PAX_FORMAT, {"path": "pkg-1.0/PKG-INFO"}))
     raw[124:136] = b"-1000".ljust(11, b" ") + b"\0"
-    with pytest.raises(ValueError, match="unreadable|size b'-1000'"):
+    with pytest.raises(ValueError, match="size b'-1000'"):
         check_sdist_pax.check(_sdist(tmp_path, bytes(raw)))
 
 
