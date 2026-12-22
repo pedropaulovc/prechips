@@ -127,3 +127,81 @@ def test_a_missing_end_or_an_extra_feature_refuses(tmp_path):
     )
     with pytest.raises(CadError, match="cad.features: expected the plate's faces"):
         load_fence_plate(source, {}, "fence-plate")
+
+
+_RELIEFS = "".join(
+    f"""
+["features"."relief_hole_{number}"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["at", "x", "y", "dia", "depth"]
+"at" = [{x}, -28.194, 0.0]
+"axis" = [0.0, 0.0, 1.0]
+"x" = [{x - 0.127}, {x + 0.127}]
+"y" = [28.067, 28.321]
+"dia" = [3.175, 3.302]
+"depth" = [2.794, 3.302]
+"floor_z" = -3.048
+"thru" = false
+"""
+    for number, x in ((1, 127.0), (2, 177.8))
+)
+
+
+def _with_reliefs(tmp_path, old="", new="") -> dict:
+    assert old in _RELIEFS
+    source = tmp_path / "cad.toml"
+    reliefs = _RELIEFS.replace(old, new, 1) if old else _RELIEFS
+    source.write_text(SOURCE.read_text(encoding="utf-8") + reliefs, encoding="utf-8")
+    return load_fence_plate(source, {}, "fence-plate").values
+
+
+def test_blind_reliefs_in_the_plate_top_are_optional(tmp_path):
+    plain = load_fence_plate(SOURCE, {}, "fence-plate").values
+    values = _with_reliefs(tmp_path)
+    assert plain.keys() < values.keys()
+    assert {key: values[key] for key in plain} == plain
+    assert values["relief_x_mm"] == [127.0, 177.8]
+    assert values["relief_y_mm"] == [28.194, 28.194]
+    # From the plate's left end, .5 in before the stop face.
+    assert values["relief_beam_x_mm"] == pytest.approx([139.7, 190.5])
+    assert values["relief_dia_band_mm"] == [3.175, 3.302]
+    assert values["relief_depth_max_in"] == pytest.approx(0.13)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("relief_hole_2", "relief_hole_3", "expected the plate's faces"),
+        ('"thru" = false', '"thru" = true', "expected a blind hole in the plate top"),
+        ("-28.194, 0.0]", "-28.194, -1.0]", "expected a blind hole"),
+        ('"floor_z" = -3.048', '"floor_z" = -3.5', "floor_z"),
+        ('"dia" = [3.175, 3.302]', '"dia" = [3.175, 3.4]', "disagree"),
+        ('"x" = [126.873', '"x" = [127.1', "lies outside its band"),
+        ('"depth" = [2.794, 3.302]', '"depth" = [2.794, 11.0]', "through the plate"),
+    ],
+)
+def test_a_malformed_relief_refuses(tmp_path, old, new, message):
+    with pytest.raises(CadError, match=message):
+        _with_reliefs(tmp_path, old, new)
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "message"),
+    [
+        (152.4, 32.0, "cuts into another hole"),
+        (178.5, 28.194, "cuts into another hole"),
+        (107.95, 40.0, "cuts into a clamp pocket"),
+        (1.0, 28.194, "runs off the plate top"),
+    ],
+)
+def test_a_relief_that_cuts_into_something_else_refuses(tmp_path, x, y, message):
+    text = (
+        _RELIEFS.replace("[127.0, -28.194", f"[{x}, -{y}")
+        .replace(f'"x" = [{127.0 - 0.127}, {127.0 + 0.127}]', f'"x" = [{x}, {x}]', 1)
+        .replace('"y" = [28.067, 28.321]', f'"y" = [{y}, {y}]', 1)
+    )
+    source = tmp_path / "cad.toml"
+    source.write_text(SOURCE.read_text(encoding="utf-8") + text, encoding="utf-8")
+    with pytest.raises(CadError, match=message):
+        load_fence_plate(source, {}, "fence-plate")

@@ -4,7 +4,8 @@ The strap is a thin flat whose long edges are two concentric arcs about a
 centre on the model's Y axis, closed at each end by a tip land and an end
 face, with one reamed hub hole on the Y axis. Model X runs along the strap,
 symmetric about X0; Y points from the outer (bottom) arc toward the arc
-centre; Z is through the thickness, the mid-plane at Z0.
+centre; Z is through the thickness, the mid-plane at Z0. It may carry a
+mirrored pair of small reference holes, one either side of the hub.
 
 With the plan's plate-hold parameters the adapter also places the strap in
 its blank: setup X from the plate's end stop, Y from the fence into the blank,
@@ -46,6 +47,8 @@ _FEATURES = {
     "end_face_pos_x",
     "end_face_neg_x",
 }
+# The optional reference holes, both or neither.
+_REF_HOLES = ("ref_hole_pos_x", "ref_hole_neg_x")
 # Every plate-hold parameter, required together once any is declared; the
 # clamps are clamp_1_x_mm, clamp_2_x_mm, ... (plan parameters are numbers).
 _HOLD = (
@@ -71,6 +74,8 @@ _BOND = (
 )
 _RELIEF = ("hub_relief_dia_mm", "x_stop_tolerance_mm")
 _FLOOR = ("hub_relief_depth_mm", "relief_floor_clearance_mm")
+# The plate's blind reliefs under the reference holes, one size for both.
+_REF_RELIEF = ("ref_relief_dia_mm", "ref_relief_depth_mm", "ref_drill_tip_z_mm")
 _FLANGE = ("bushing_flange_dia_mm", "bushing_clearance_mm")
 _STEPS = 400  # integration steps along the strap for the bonded areas
 _CLAMP = re.compile(r"clamp_\d+_x_mm")
@@ -130,8 +135,14 @@ def load_arc_strap(path: Path, parameters: dict, part: str) -> CadData:
     """Bind the strap's limits, envelope and, when declared, its plate hold."""
     raw, values, features = _read_manifest(path, part, "arc_strap")
     _model_frame(raw)
-    if features.keys() != _FEATURES:
-        raise CadError(f"cad.features: expected exactly {', '.join(sorted(_FEATURES))}")
+    ref_holes = features.keys() & set(_REF_HOLES)
+    if ref_holes not in (set(), set(_REF_HOLES)) or (
+        features.keys() - ref_holes != _FEATURES
+    ):
+        raise CadError(
+            f"cad.features: expected exactly {', '.join(sorted(_FEATURES))}, and "
+            f"optionally both {' and '.join(sorted(_REF_HOLES))}"
+        )
 
     # Thickness: both broad faces carry the one band, about the mid-plane.
     faces = [
@@ -215,6 +226,9 @@ def load_arc_strap(path: Path, parameters: dict, part: str) -> CadData:
     ):
         raise CadError("top_arc, bottom_arc: expected concentric arcs, top inside")
 
+    if ref_holes:
+        _reference_holes(features, values, hub_y, top, bottom)
+
     # Ends: tip land from the top arc's end to the corner, end face from the
     # corner to its foot on the bottom arc.
     land = _mirrored(
@@ -288,6 +302,37 @@ def load_arc_strap(path: Path, parameters: dict, part: str) -> CadData:
     return CadData(values, StockRequirement("in", envelope), path.resolve())
 
 
+def _reference_holes(
+    features: dict, values: dict, hub_y: float, top: dict, bottom: dict
+) -> None:
+    """The two small through holes mirrored about the hub: one diameter band,
+    and the +X hole's place from the hub hole (Y toward the bottom arc)."""
+    places, bands = [], []
+    for name in _REF_HOLES:
+        hole = _feature(features, name, "hole")
+        if hole.get("axis") != [0, 0, 1] or hole.get("thru") is not True:
+            raise CadError(f"{name}: expected a through hole along Z")
+        places.append(_point(hole, "at", name))
+        bands.append(_band(hole, "dia", name))
+    (x, y), other = places
+    if bands[0] != bands[1] or not _same_point(other, (-x, y)):
+        raise CadError("ref_hole_neg_x: not the mirror of ref_hole_pos_x")
+    radius = bands[0][1] / 2
+    off = math.hypot(x, top["centre_y"] - y)
+    if (
+        x + radius >= bottom["end"][0]
+        or off - radius <= top["radius"]
+        or off + radius >= bottom["radius"]
+    ):
+        raise CadError("ref_hole_pos_x.at: the hole breaks out of the strap")
+    if x <= 0 or math.hypot(x, y - hub_y) - radius <= values["hub_dia_band_mm"][1] / 2:
+        raise CadError("ref_hole_pos_x.at: expected on the +X side, clear of the hub")
+    _inch_limits(values, "ref_hole_dia", bands[0])
+    for axis, value in (("x", x), ("y", hub_y - y)):
+        values[f"ref_hole_from_hub_{axis}_mm"] = value
+        values[f"ref_hole_from_hub_{axis}_in"] = value / 25.4
+
+
 def _face_levels(values: dict, parameters: dict) -> None:
     """Fixed facing heights above the plate top, both faces skimmed equally.
 
@@ -350,7 +395,7 @@ def _plate_hold(values: dict, parameters: dict) -> None:
     of the blank beyond it is waste.
     """
     if not _all_or_none(parameters, _HOLD, "the plate hold"):
-        for key in (*_BOND, *_RELIEF, *_FLOOR, *_FLANGE):
+        for key in (*_BOND, *_RELIEF, *_FLOOR, *_REF_RELIEF, *_FLANGE):
             if key in parameters:
                 raise CadError(f"process.{key}: needs the plate hold parameters")
         return
@@ -428,6 +473,16 @@ def _plate_hold(values: dict, parameters: dict) -> None:
     values["hub_y_in"] = hub_y / 25.4
     values["clamp_stations_in"] = ", ".join(f"{x / 25.4:.2f}" for x in clamps)
     unbacked = _relief(values, parameters, hub_x)
+    # The lift of an edge cut is taken by a patch as long as the strap is
+    # wide; one that holds a reference hole has that much less tape under it.
+    lost = _reference_relief(values, parameters, hub_x, hub_y)
+    unbacked += 2 * lost
+    if lost:
+        per_patch = 1 if values["ref_hole_from_hub_x_mm"] >= values["width_mm"] else 2
+        patch = values["width_mm"] ** 2 - per_patch * lost
+        if patch <= 0:
+            raise CadError("ref_hole_pos_x: no tape left under the strap there")
+        values["strap_lift_width_mm"] = math.sqrt(patch)
     _flange(values, parameters)
     if not _all_or_none(parameters, _BOND, "the bonded outline"):
         return
@@ -480,7 +535,8 @@ def _plate_hold(values: dict, parameters: dict) -> None:
         *values["fence_notch_right_x_mm"],
     ]
     # Bonded areas, for the plan's bond declaration. The strap: its outline
-    # less the plate's hole under the hub. The waste once the slot is through:
+    # less the plate's hole under the hub and what the reference holes leave
+    # without tape contact. The waste once the slot is through:
     # the fence-side piece between the notches, and of the clamp-side piece
     # only the strip along the bottom arc (its ends are left out).
     points = [
@@ -553,6 +609,56 @@ def _relief(values: dict, parameters: dict, hub_x: float) -> float:
                     f"comes within relief_floor_clearance_mm {clearance:g} mm of "
                     f"the relief hole's floor at {depth:g} mm"
                 )
+    return math.pi * relief**2 / 4
+
+
+def _reference_relief(
+    values: dict, parameters: dict, hub_x: float, hub_y: float
+) -> float:
+    """Place the reference holes on the plate and bind the plate's blind
+    reliefs under them; return the area one hole leaves without tape contact:
+    its relief's where the plate has one, else the hole's own opening."""
+    declared = _all_or_none(parameters, _REF_RELIEF, "the reference holes' reliefs")
+    if "ref_hole_dia_band_mm" not in values:
+        if declared:
+            raise CadError("process.ref_relief_dia_mm: the strap has no reference hole")
+        return 0.0
+    x, y = (values[f"ref_hole_from_hub_{axis}_mm"] for axis in "xy")
+    values["ref_hole_x_mm"] = [hub_x - x, hub_x + x]
+    values["ref_hole_y_mm"] = hub_y + y
+    values["ref_hole_x_in"] = [station / 25.4 for station in values["ref_hole_x_mm"]]
+    values["ref_hole_y_in"] = values["ref_hole_y_mm"] / 25.4
+    hole = values["ref_hole_dia_band_mm"][1]
+    if not declared:
+        return math.pi * hole**2 / 4
+    if "x_stop_tolerance_mm" not in parameters or not all(
+        key in parameters for key in _FLOOR
+    ):
+        raise CadError(
+            "process.ref_relief_dia_mm: also need x_stop_tolerance_mm and "
+            "relief_floor_clearance_mm"
+        )
+    relief, depth = (
+        _positive(parameters[key], f"process.{key}") for key in _REF_RELIEF[:2]
+    )
+    slack = _positive(parameters["x_stop_tolerance_mm"], "process.x_stop_tolerance_mm")
+    clear = (relief - hole) / 2
+    if clear < slack:
+        raise CadError(
+            f"process.ref_relief_dia_mm: the relief leaves {clear:.3f} mm round "
+            f"the reference hole, under x_stop_tolerance_mm {slack:g} mm: a blank "
+            "that far off the stop puts the drill into the plate"
+        )
+    clearance = _positive(
+        parameters["relief_floor_clearance_mm"], "process.relief_floor_clearance_mm"
+    )
+    tip = -_number(parameters["ref_drill_tip_z_mm"], "process.ref_drill_tip_z_mm")
+    if not 0 < tip <= depth - clearance:
+        raise CadError(
+            f"process.ref_drill_tip_z_mm: the tip, {tip:g} mm below the plate top, "
+            f"is not between the strap's underside and relief_floor_clearance_mm "
+            f"{clearance:g} mm above the relief's floor at {depth:g} mm"
+        )
     return math.pi * relief**2 / 4
 
 
