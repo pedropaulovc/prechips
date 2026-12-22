@@ -494,8 +494,13 @@ def test_a_malformed_rod_pin_hole_refuses(tmp_path, old, new, changes, message):
     ("x", "y", "message"),
     [
         (133.067, 12.0, "breaks out of the strap's \\+X end"),
-        (144.9, 22.0, "breaks out of the strap's \\+X end"),
+        # Out through the tip land, and through each arc.
+        (145.0, 26.0, "breaks out of the strap's \\+X end"),
+        (120.0, 24.5, "breaks out of the strap's \\+X end"),
+        (120.0, 9.5, "breaks out of the strap's \\+X end"),
         (-133.067, 16.456, "expected positive drawing limits"),
+        # Over the hub hole, and too near the reference hole for one patch.
+        (1.0, 9.0, "the strap's width beyond"),
         (30.0, 12.0, "the strap's width beyond"),
     ],
 )
@@ -510,6 +515,13 @@ def test_a_rod_pin_hole_off_the_strap_or_beside_a_reference_hole_refuses(
     source.write_text(text, encoding="utf-8")
     with pytest.raises(CadError, match=message):
         load_arc_strap(source, PARAMETERS, "arc-strap")
+
+
+def test_a_rod_pin_hole_in_its_band_must_stay_in_the_strap(tmp_path):
+    """The hole clears the slanted end where it is drawn, not at its limit."""
+    _with_rod_hole(tmp_path, "[133.016, 133.118]", "[132.8, 133.4]")
+    with pytest.raises(CadError, match="breaks out of the strap's"):
+        _with_rod_hole(tmp_path, "[133.016, 133.118]", "[131.0, 137.0]")
 
 
 def test_a_relief_without_reference_holes_refuses():

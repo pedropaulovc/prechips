@@ -377,23 +377,38 @@ def _rod_hole(
         values[f"rod_hole_from_hub_{axis}_mm"] = value
         _inch_limits(values, f"rod_hole_from_hub_{axis}", band)
         values[f"rod_hole_from_hub_{axis}_in"] = value / 25.4
-    # As far as a relief under it may reach: the arcs, and the end's two edges.
-    off = math.hypot(x, top["centre_y"] - y)
+    xs = values["rod_hole_from_hub_x_band_mm"]
+    # A patch of tape as long as the strap is wide then holds one hole only.
+    width = bottom["radius"] - top["radius"]
+    if xs[0] - values["ref_hole_from_hub_x_mm"] < width:
+        raise CadError(
+            f"{_ROD_HOLE}.x_from_pivot: expected at least the strap's width beyond "
+            "ref_hole_pos_x"
+        )
 
-    def inside(a: tuple[float, float], b: tuple[float, float]) -> float:
-        """How far the hole's centre is on the strap's side of the edge a-b."""
+    def inside(a: tuple[float, float], b: tuple[float, float], x: float, y: float):
+        """How far the point is on the strap's side of the edge from a to b."""
         along = (b[0] - a[0], b[1] - a[1])
-        return (along[0] * (y - a[1]) - along[1] * (x - a[0])) / math.hypot(*along)
+        length = math.hypot(*along)
+        if length <= _TOLERANCE:
+            raise CadError("tip_land, end_face: an edge of the end has no length")
+        return (along[0] * (y - a[1]) - along[1] * (x - a[0])) / length
 
-    reach = min(
-        off - top["radius"],
-        bottom["radius"] - off,
-        inside(foot, corner),
-        inside(corner, top["end"]),
-    )
-    if x <= 0 or y >= top["centre_y"] or reach <= dia[1] / 2:
+    def reach(x: float, y: float) -> float:
+        """From the point to the nearest arc or edge of the strap's end."""
+        off = math.hypot(x, top["centre_y"] - y)
+        return min(
+            top["centre_y"] - y,
+            off - top["radius"],
+            bottom["radius"] - off,
+            inside(foot, corner, x, y),
+            inside(corner, top["end"], x, y),
+        )
+
+    ys = [hub_y + limit for limit in values["rod_hole_from_hub_y_band_mm"]]
+    if min(reach(at_x, at_y) for at_x in xs for at_y in ys) <= dia[1] / 2:
         raise CadError(f"{_ROD_HOLE}.at: the hole breaks out of the strap's +X end")
-    values["rod_hole_edge_reach_mm"] = reach
+    values["rod_hole_edge_reach_mm"] = reach(x, y)
 
 
 def _face_levels(values: dict, parameters: dict) -> None:
@@ -543,14 +558,6 @@ def _plate_hold(values: dict, parameters: dict) -> None:
     if lost:
         per_patch = 1 if values["ref_hole_from_hub_x_mm"] >= values["width_mm"] else 2
         patch = values["width_mm"] ** 2 - per_patch * lost
-        # The rod-pin hole's patch must hold no other hole.
-        if "rod_hole_x_mm" in values and (
-            values["rod_hole_from_hub_x_mm"] - values["ref_hole_from_hub_x_mm"]
-            < values["width_mm"]
-        ):
-            raise CadError(
-                "rod_hole.at: expected at least the strap's width beyond ref_hole_pos_x"
-            )
         if patch <= 0:
             raise CadError("ref_hole_pos_x: no tape left under the strap there")
         values["strap_lift_width_mm"] = math.sqrt(patch)
