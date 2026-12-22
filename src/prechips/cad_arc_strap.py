@@ -49,6 +49,9 @@ _FEATURES = {
 }
 # The optional reference holes, both or neither.
 _REF_HOLES = ("ref_hole_pos_x", "ref_hole_neg_x")
+# The optional rod-pin hole near the +X end; a strap that has it has both
+# reference holes too, and their drill makes it.
+_ROD_HOLE = "rod_hole"
 # Every plate-hold parameter, required together once any is declared; the
 # clamps are clamp_1_x_mm, clamp_2_x_mm, ... (plan parameters are numbers).
 _HOLD = (
@@ -136,12 +139,16 @@ def load_arc_strap(path: Path, parameters: dict, part: str) -> CadData:
     raw, values, features = _read_manifest(path, part, "arc_strap")
     _model_frame(raw)
     ref_holes = features.keys() & set(_REF_HOLES)
-    if ref_holes not in (set(), set(_REF_HOLES)) or (
-        features.keys() - ref_holes != _FEATURES
+    rod_hole = features.keys() & {_ROD_HOLE}
+    if (
+        ref_holes not in (set(), set(_REF_HOLES))
+        or (rod_hole and not ref_holes)
+        or features.keys() - ref_holes - rod_hole != _FEATURES
     ):
         raise CadError(
             f"cad.features: expected exactly {', '.join(sorted(_FEATURES))}, and "
-            f"optionally both {' and '.join(sorted(_REF_HOLES))}"
+            f"optionally both {' and '.join(sorted(_REF_HOLES))}, and with them "
+            f"{_ROD_HOLE}"
         )
 
     # Thickness: both broad faces carry the one band, about the mid-plane.
@@ -248,6 +255,8 @@ def load_arc_strap(path: Path, parameters: dict, part: str) -> CadData:
         or not _same_point(foot, bottom["end"])
     ):
         raise CadError("tip_land, end_face: the end outline does not close")
+    if rod_hole:
+        _rod_hole(features, values, hub_y, top, bottom, corner, foot)
     _inch_limits(values, "tip_length", _band(land, "land_length", "tip_land_pos_x"))
     angle = _band(land, "land_angle_deg", "tip_land_pos_x")
     values["tip_angle_min_deg"], values["tip_angle_max_deg"] = angle
@@ -300,6 +309,7 @@ def load_arc_strap(path: Path, parameters: dict, part: str) -> CadData:
     _face_levels(values, parameters)
     _plate_hold(values, parameters)
     values.pop("ref_hole_edge_reach_mm", None)
+    values.pop("rod_hole_edge_reach_mm", None)
     return CadData(values, StockRequirement("in", envelope), path.resolve())
 
 
@@ -336,6 +346,69 @@ def _reference_holes(
     for axis, value in (("x", x), ("y", hub_y - y)):
         values[f"ref_hole_from_hub_{axis}_mm"] = value
         values[f"ref_hole_from_hub_{axis}_in"] = value / 25.4
+
+
+def _rod_hole(
+    features: dict,
+    values: dict,
+    hub_y: float,
+    top: dict,
+    bottom: dict,
+    corner: tuple[float, float],
+    foot: tuple[float, float],
+) -> None:
+    """The rod-pin hole near the +X end: the reference holes' diameter band,
+    and its place from the hub hole with a band on each axis (X along the
+    strap, Y toward the top arc)."""
+    hole = _feature(features, _ROD_HOLE, "hole")
+    if hole.get("axis") != [0, 0, 1] or hole.get("thru") is not True:
+        raise CadError(f"{_ROD_HOLE}: expected a through hole along Z")
+    dia = _band(hole, "dia", _ROD_HOLE)
+    if [*dia] != values["ref_hole_dia_band_mm"]:
+        raise CadError(f"{_ROD_HOLE}.dia: not the reference holes', one drill's")
+    x, y = _point(hole, "at", _ROD_HOLE)
+    for axis, key, value in (
+        ("x", "x_from_pivot", x),
+        ("y", "y_above_pivot", y - hub_y),
+    ):
+        band = _band(hole, key, _ROD_HOLE)
+        if not band[0] <= value <= band[1]:
+            raise CadError(f"{_ROD_HOLE}.{key}: the hole lies outside its band")
+        values[f"rod_hole_from_hub_{axis}_mm"] = value
+        _inch_limits(values, f"rod_hole_from_hub_{axis}", band)
+        values[f"rod_hole_from_hub_{axis}_in"] = value / 25.4
+    xs = values["rod_hole_from_hub_x_band_mm"]
+    # A patch of tape as long as the strap is wide then holds one hole only.
+    width = bottom["radius"] - top["radius"]
+    if xs[0] - values["ref_hole_from_hub_x_mm"] < width:
+        raise CadError(
+            f"{_ROD_HOLE}.x_from_pivot: expected at least the strap's width beyond "
+            "ref_hole_pos_x"
+        )
+
+    def inside(a: tuple[float, float], b: tuple[float, float], x: float, y: float):
+        """How far the point is on the strap's side of the edge from a to b."""
+        along = (b[0] - a[0], b[1] - a[1])
+        length = math.hypot(*along)
+        if length <= _TOLERANCE:
+            raise CadError("tip_land, end_face: an edge of the end has no length")
+        return (along[0] * (y - a[1]) - along[1] * (x - a[0])) / length
+
+    def reach(x: float, y: float) -> float:
+        """From the point to the nearest arc or edge of the strap's end."""
+        off = math.hypot(x, top["centre_y"] - y)
+        return min(
+            top["centre_y"] - y,
+            off - top["radius"],
+            bottom["radius"] - off,
+            inside(foot, corner, x, y),
+            inside(corner, top["end"], x, y),
+        )
+
+    ys = [hub_y + limit for limit in values["rod_hole_from_hub_y_band_mm"]]
+    if min(reach(at_x, at_y) for at_x in xs for at_y in ys) <= dia[1] / 2:
+        raise CadError(f"{_ROD_HOLE}.at: the hole breaks out of the strap's +X end")
+    values["rod_hole_edge_reach_mm"] = reach(x, y)
 
 
 def _face_levels(values: dict, parameters: dict) -> None:
@@ -481,7 +554,7 @@ def _plate_hold(values: dict, parameters: dict) -> None:
     # The lift of an edge cut is taken by a patch as long as the strap is
     # wide; one that holds a reference hole has that much less tape under it.
     lost = _reference_relief(values, parameters, hub_x, hub_y)
-    unbacked += 2 * lost
+    unbacked += (3 if "rod_hole_x_mm" in values else 2) * lost
     if lost:
         per_patch = 1 if values["ref_hole_from_hub_x_mm"] >= values["width_mm"] else 2
         patch = values["width_mm"] ** 2 - per_patch * lost
@@ -633,6 +706,13 @@ def _reference_relief(
     values["ref_hole_y_mm"] = hub_y + y
     values["ref_hole_x_in"] = [station / 25.4 for station in values["ref_hole_x_mm"]]
     values["ref_hole_y_in"] = values["ref_hole_y_mm"] / 25.4
+    edge_reach = values["ref_hole_edge_reach_mm"]
+    if "rod_hole_from_hub_x_mm" in values:
+        values["rod_hole_x_mm"] = hub_x + values["rod_hole_from_hub_x_mm"]
+        values["rod_hole_y_mm"] = hub_y - values["rod_hole_from_hub_y_mm"]
+        for axis in "xy":
+            values[f"rod_hole_{axis}_in"] = values[f"rod_hole_{axis}_mm"] / 25.4
+        edge_reach = min(edge_reach, values["rod_hole_edge_reach_mm"])
     hole = values["ref_hole_dia_band_mm"][1]
     if declared and not {*_RELIEF, *_FLOOR} <= parameters.keys():
         raise CadError(
@@ -649,7 +729,7 @@ def _reference_relief(
     relief, depth = (
         _positive(parameters[key], f"process.{key}") for key in _REF_RELIEF[:2]
     )
-    if relief / 2 >= min(values["ref_hole_edge_reach_mm"], x, between):
+    if relief / 2 >= min(edge_reach, x, between):
         raise CadError(
             "process.ref_relief_dia_mm: the relief reaches past the strap's edge or "
             "into another hole's"

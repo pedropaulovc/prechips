@@ -433,6 +433,97 @@ def test_reference_reliefs_need_the_blind_hub_reliefs_parameters(tmp_path):
         load_arc_strap(source, through | _REF_RELIEF, "arc-strap")
 
 
+_ROD_HOLE = """
+["features"."rod_hole"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["at", "dia", "thru", "x_from_pivot", "y_above_pivot"]
+"at" = [133.067, 16.456, 0.0]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [1.994, 2.096]
+"thru" = true
+"x_from_pivot" = [133.016, 133.118]
+"y_above_pivot" = [8.405, 8.507]
+"""
+
+
+def _with_rod_hole(tmp_path, old="", new="", holes=_REF_HOLES, **changes) -> dict:
+    assert old in _ROD_HOLE
+    source = tmp_path / "cad.toml"
+    rod = _ROD_HOLE.replace(old, new, 1) if old else _ROD_HOLE
+    text = SOURCE.read_text(encoding="utf-8") + holes + rod
+    source.write_text(text, encoding="utf-8")
+    parameters = PARAMETERS | _REF_RELIEF | changes
+    return load_arc_strap(source, parameters, "arc-strap").values
+
+
+def test_a_rod_pin_hole_is_placed_and_takes_its_tape_off_the_bond(tmp_path):
+    two = _with_ref_holes(tmp_path, **_REF_RELIEF)
+    three = _with_rod_hole(tmp_path)
+    # The hub sits at X 152.4, Y 25.4 in the blank; the top arc is on the
+    # fence's side of it.
+    assert three["rod_hole_x_mm"] == pytest.approx(285.467)
+    assert three["rod_hole_y_mm"] == pytest.approx(16.944)
+    assert three["rod_hole_from_hub_x_band_mm"] == [133.016, 133.118]
+    assert three["rod_hole_from_hub_y_min_in"] == pytest.approx(8.405 / 25.4)
+    lost = math.pi * 3.302**2 / 4
+    for key in ("blank_bond_area_mm2", "strap_bond_area_mm2"):
+        assert two[key] - three[key] == pytest.approx(lost)
+    # No lift patch holds it together with a reference hole.
+    assert three["strap_lift_width_mm"] == two["strap_lift_width_mm"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "changes", "message"),
+    [
+        ('"thru" = true', '"thru" = false', {}, "expected a through hole along Z"),
+        ("[1.994, 2.096]", "[1.994, 2.2]", {}, "not the reference holes'"),
+        ("[133.067,", "[133.2,", {}, "x_from_pivot: the hole lies outside"),
+        ("16.456", "16.6", {}, "y_above_pivot: the hole lies outside"),
+        ("", "", {"holes": ""}, "expected exactly"),
+        # Its relief reaches the slanted end before it reaches either arc.
+        ("", "", {"ref_relief_dia_mm": 7.2}, "past the strap's edge"),
+    ],
+)
+def test_a_malformed_rod_pin_hole_refuses(tmp_path, old, new, changes, message):
+    with pytest.raises(CadError, match=message):
+        _with_rod_hole(tmp_path, old, new, **changes)
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "message"),
+    [
+        (133.067, 12.0, "breaks out of the strap's \\+X end"),
+        # Out through the tip land, and through each arc.
+        (145.0, 26.0, "breaks out of the strap's \\+X end"),
+        (120.0, 24.5, "breaks out of the strap's \\+X end"),
+        (120.0, 9.5, "breaks out of the strap's \\+X end"),
+        (-133.067, 16.456, "expected positive drawing limits"),
+        # Over the hub hole, and too near the reference hole for one patch.
+        (1.0, 9.0, "the strap's width beyond"),
+        (30.0, 12.0, "the strap's width beyond"),
+    ],
+)
+def test_a_rod_pin_hole_off_the_strap_or_beside_a_reference_hole_refuses(
+    tmp_path, x, y, message
+):
+    source = tmp_path / "cad.toml"
+    rod = _ROD_HOLE.replace("[133.067, 16.456", f"[{x}, {y}")
+    rod = rod.replace("[133.016, 133.118]", f"[{x - 0.05}, {x + 0.05}]")
+    rod = rod.replace("[8.405, 8.507]", f"[{y - 8.05}, {y - 7.95}]")
+    text = SOURCE.read_text(encoding="utf-8") + _REF_HOLES + rod
+    source.write_text(text, encoding="utf-8")
+    with pytest.raises(CadError, match=message):
+        load_arc_strap(source, PARAMETERS, "arc-strap")
+
+
+def test_a_rod_pin_hole_in_its_band_must_stay_in_the_strap(tmp_path):
+    """The hole clears the slanted end where it is drawn, not at its limit."""
+    _with_rod_hole(tmp_path, "[133.016, 133.118]", "[132.8, 133.4]")
+    with pytest.raises(CadError, match="breaks out of the strap's"):
+        _with_rod_hole(tmp_path, "[133.016, 133.118]", "[131.0, 137.0]")
+
+
 def test_a_relief_without_reference_holes_refuses():
     with pytest.raises(CadError, match="the strap has no reference hole"):
         _values(**_REF_RELIEF)
