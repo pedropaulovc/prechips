@@ -1,4 +1,5 @@
 import base64
+import math
 import re
 import tomllib
 from pathlib import Path
@@ -331,3 +332,107 @@ def test_bonded_blank_tape_stays_on_the_plate_and_shows(plate_length_mm):
     assert front <= plan.py(plan.plate_width - plan.fence) + 0.01
     # At least a pixel of tape shows past the blank's right end or front edge.
     assert max(right - blank_right, front - blank_front) >= 1.0
+
+
+_REF_HOLES = "".join(
+    f"""
+["features"."ref_hole_{side}_x"]
+"kind" = "hole"
+"frame" = "model"
+"requirements" = ["at", "dia", "thru"]
+"at" = [{x}, 5.206, 0.0]
+"axis" = [0.0, 0.0, 1.0]
+"dia" = [1.994, 2.096]
+"thru" = true
+"""
+    for side, x in (("pos", 25.4), ("neg", -25.4))
+)
+_REF_RELIEF = {
+    "ref_relief_dia_mm": 3.302,
+    "ref_relief_depth_mm": 2.794,
+    "ref_drill_tip_z_mm": -1.1,
+}
+
+
+def _with_ref_holes(tmp_path, old="", new="", **changes) -> dict:
+    assert old in _REF_HOLES
+    source = tmp_path / "cad.toml"
+    holes = _REF_HOLES.replace(old, new, 1) if old else _REF_HOLES
+    source.write_text(SOURCE.read_text(encoding="utf-8") + holes, encoding="utf-8")
+    return load_arc_strap(source, PARAMETERS | changes, "arc-strap").values
+
+
+def test_reference_holes_are_placed_and_take_their_tape_off_the_bond(tmp_path):
+    plain = _values()
+    assert "ref_hole_x_mm" not in plain and "strap_lift_width_mm" not in plain
+    relieved = _with_ref_holes(tmp_path, **_REF_RELIEF)
+    # The hub sits at X 152.4, Y 25.4 in the blank; the holes 1.00 either side
+    # of it and .11 further from the fence.
+    assert relieved["ref_hole_x_mm"] == pytest.approx([127.0, 177.8])
+    assert relieved["ref_hole_y_mm"] == pytest.approx(28.194)
+    assert relieved["ref_hole_x_in"] == pytest.approx([5.0, 7.0])
+    # Without a relief the tape is lost under the hole's own opening only.
+    for values, dia in ((relieved, 3.302), (_with_ref_holes(tmp_path), 2.096)):
+        lost = math.pi * dia**2 / 4
+        for key in ("blank_bond_area_mm2", "strap_bond_area_mm2"):
+            assert plain[key] - values[key] == pytest.approx(2 * lost)
+        assert values["strap_lift_width_mm"] == pytest.approx(math.sqrt(256 - lost))
+        assert values["fence_waste_area_mm2"] == plain["fence_waste_area_mm2"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "changes", "message"),
+    [
+        ("ref_hole_neg_x", "ref_hole_low", {}, "expected exactly"),
+        ('"thru" = true', '"thru" = false', {}, "expected a through hole along Z"),
+        ('"kind" = "hole"', '"kind" = "slot"', {}, "expected a model-frame hole"),
+        ("[-25.4, 5.206", "[-25.4, 5.3", {}, "not the mirror"),
+        ("[1.994, 2.096]", "[1.994, 2.2]", {}, "not the mirror"),
+        ("", "", {"ref_relief_dia_mm": 12.0}, "past the strap's edge"),
+        ("", "", {"ref_relief_dia_mm": 3.0}, "leaves 0.452 mm round"),
+        ("", "", {"ref_drill_tip_z_mm": -2.5}, "the tip, 2.5 mm below"),
+        ("", "", {"ref_drill_tip_z_mm": 0.5}, "the tip, -0.5 mm below"),
+    ],
+)
+def test_a_malformed_reference_hole_or_relief_refuses(
+    tmp_path, old, new, changes, message
+):
+    with pytest.raises(CadError, match=message):
+        _with_ref_holes(tmp_path, old, new, **(_REF_RELIEF | changes))
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "message"),
+    [
+        (25.4, 1.2, "breaks out of the strap"),
+        (25.4, 16.0, "breaks out of the strap"),
+        # The same distance off the arcs' centre, on its far side.
+        (25.4, 1623.23, "breaks out of the strap"),
+        (5.5, 6.0, "clear of the hub"),
+        # Clear of the hub hole, over the plate's Ø12.7 relief round it.
+        (6.4, 5.206, "over the plate's hub relief"),
+    ],
+)
+def test_reference_holes_off_the_strap_or_in_the_hub_refuse(tmp_path, x, y, message):
+    source = tmp_path / "cad.toml"
+    holes = _REF_HOLES.replace("25.4", str(x)).replace("5.206", str(y))
+    source.write_text(SOURCE.read_text(encoding="utf-8") + holes, encoding="utf-8")
+    with pytest.raises(CadError, match=message):
+        load_arc_strap(source, PARAMETERS, "arc-strap")
+
+
+def test_reference_reliefs_need_the_blind_hub_reliefs_parameters(tmp_path):
+    source = tmp_path / "cad.toml"
+    source.write_text(SOURCE.read_text(encoding="utf-8") + _REF_HOLES, encoding="utf-8")
+    through = {
+        key: value
+        for key, value in PARAMETERS.items()
+        if key not in ("hub_relief_depth_mm", "relief_floor_clearance_mm")
+    }
+    with pytest.raises(CadError, match="also needs the blind hub relief's"):
+        load_arc_strap(source, through | _REF_RELIEF, "arc-strap")
+
+
+def test_a_relief_without_reference_holes_refuses():
+    with pytest.raises(CadError, match="the strap has no reference hole"):
+        _values(**_REF_RELIEF)

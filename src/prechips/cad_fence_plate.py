@@ -7,8 +7,10 @@ own work zero: X0 the stop's face, Y0 the fence's face (the plate lies at
 above Z0 and the underside lies below it. The fence is notched to the plate
 top at both ends. Along the front, edge-clamp pockets each carry a tapped
 hole; one counterbore with a tapped hole through its floor locates a plug.
+Blind drill reliefs in the plate top are optional.
 """
 
+import math
 from pathlib import Path
 
 from .cad import (
@@ -59,6 +61,12 @@ def _within(value: float, band: tuple[float, float], where: str) -> float:
     return value
 
 
+def _reliefs_named(features: dict) -> list[str]:
+    """The optional blind reliefs' names, ``relief_hole_N`` from 1."""
+    count = sum(1 for name in features if name.startswith("relief_hole_"))
+    return [f"relief_hole_{number}" for number in range(1, count + 1)]
+
+
 def _hole(features: dict, name: str) -> tuple[dict, list[float]]:
     """A tapped through hole along Z and its model point."""
     hole = _feature(features, name, "hole")
@@ -78,10 +86,12 @@ def _pockets(features: dict, values: dict) -> None:
     count = sum(1 for name in features if name.startswith("clamp_pocket_"))
     names = [f"clamp_pocket_{number}" for number in range(1, count + 1)]
     taps = [f"clamp_tap_{number}" for number in range(1, count + 1)]
-    if count < 1 or features.keys() != {*_FIXED, *names, *taps}:
+    expected = {*_FIXED, *names, *taps, *_reliefs_named(features)}
+    if count < 1 or features.keys() != expected:
         raise CadError(
             "cad.features: expected the plate's faces, both fence notches, the "
-            "hub counterbore and tap, and clamp_pocket_N with clamp_tap_N from 1"
+            "hub counterbore and tap, and clamp_pocket_N with clamp_tap_N from 1 "
+            "(and optionally relief_hole_N from 1)"
         )
     first = _feature(features, names[0], "profile")
     bands = {
@@ -220,6 +230,88 @@ def _hub(features: dict, values: dict) -> None:
     )
 
 
+def _apart(one: tuple, other: tuple) -> float:
+    """Least distance between two points anywhere in their (x, y) bands."""
+    return math.hypot(
+        *(max(0.0, a[0] - b[1], b[0] - a[1]) for a, b in zip(one, other, strict=True))
+    )
+
+
+def _reliefs(
+    features: dict, values: dict, ends: tuple[float, float], front: float
+) -> None:
+    """The optional blind drill reliefs in the plate top: one size and depth,
+    each clear of the plate's edges, the pockets and the counterbore wherever
+    its position band puts it."""
+    names = _reliefs_named(features)
+    if not names:
+        return
+    first = _feature(features, names[0], "hole")
+    dia, depth = (_band(first, key, names[0]) for key in ("dia", "depth"))
+    floor = _number(first.get("floor_z"), f"{names[0]}.floor_z")
+    _within(-floor, depth, f"{names[0]}.floor_z")
+    if depth[1] >= values["thickness_band_mm"][0] - values["fence_height_band_mm"][1]:
+        raise CadError(f"{names[0]}.depth: goes through the plate")
+    half = values["pocket_length_band_mm"][1] / 2
+    bore = values["counterbore_dia_band_mm"][1] / 2
+    radius = dia[1] / 2
+    hub = (values["hub_x_band_mm"], values["hub_y_band_mm"])
+    near, back = values["pocket_near_wall_mm"], values["pocket_back_wall_band_mm"][1]
+    placed, bands = [], []
+    for name in names:
+        hole = _feature(features, name, "hole")
+        _required(hole, "at", name)
+        at = hole.get("at")
+        if (
+            hole.get("axis") != _UP
+            or hole.get("thru") is not False
+            or not isinstance(at, list)
+            or len(at) != 3
+            or _number(at[2], f"{name}.at") != 0
+        ):
+            raise CadError(f"{name}: expected a blind hole in the plate top")
+        if (
+            _band(hole, "dia", name) != dia
+            or _band(hole, "depth", name) != depth
+            or hole.get("floor_z") != first["floor_z"]
+        ):
+            raise CadError(f"{name}: the relief holes disagree")
+        x, y = _number(at[0], f"{name}.at"), -_number(at[1], f"{name}.at")
+        across, along = (_band(hole, key, name) for key in ("x", "y"))
+        _within(x, across, f"{name}.x")
+        _within(y, along, f"{name}.y")
+        # The hole at its largest, anywhere in its position band.
+        if (
+            min(across[0], along[0]) <= radius
+            or across[1] + radius >= ends[1]
+            or along[1] + radius >= front
+        ):
+            raise CadError(f"{name}.at: the relief runs off the plate top")
+        band = (across, along)
+        if _apart(band, hub) <= radius + bore or any(
+            _apart(band, other) <= 2 * radius for other in bands
+        ):
+            raise CadError(f"{name}.at: the relief cuts into another hole")
+        if (
+            along[1] + radius >= near
+            and along[0] - radius <= back
+            and any(
+                across[1] + radius >= station - half
+                and across[0] - radius <= station + half
+                for station in values["pocket_x_mm"]
+            )
+        ):
+            raise CadError(f"{name}.at: the relief cuts into a clamp pocket")
+        placed.append((x, y))
+        bands.append(band)
+    _inch_limits(values, "relief_dia", dia)
+    _inch_limits(values, "relief_depth", depth)
+    values["relief_count"] = len(placed)
+    values["relief_x_mm"] = [x for x, _ in placed]
+    values["relief_y_mm"] = [y for _, y in placed]
+    values["relief_floor_z_mm"] = floor
+
+
 def _placement(values: dict, ends: tuple[float, float], front: float) -> None:
     """Refuse pockets or a counterbore that leave the plate top or cut into
     each other, each taken at its largest."""
@@ -299,10 +391,13 @@ def load_fence_plate(path: Path, parameters: dict, part: str) -> CadData:
     _pockets(features, values)
     _hub(features, values)
     _placement(values, ends, -front_y)
+    _reliefs(features, values, ends, -front_y)
     # Stations from the plate's left end, for beams and cuts along the plate.
     stop = values["stop_width_mm"]
     values["pocket_beam_x_mm"] = [x + stop for x in values["pocket_x_mm"]]
     values["hub_beam_x_mm"] = values["hub_x_mm"] + stop
+    if "relief_x_mm" in values:
+        values["relief_beam_x_mm"] = [x + stop for x in values["relief_x_mm"]]
     for side in ("left", "right"):
         values[f"notch_{side}_beam_x_mm"] = [
             x + stop for x in values[f"notch_{side}_x_mm"]
