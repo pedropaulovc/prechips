@@ -191,6 +191,8 @@ def test_a_malformed_relief_refuses(tmp_path, old, new, message):
     ("x", "y", "message"),
     [
         (152.4, 32.0, "cuts into another hole"),
+        # Clear of the counterbore at its station, into it at its band's end.
+        (152.4, 33.49, "cuts into another hole"),
         (178.5, 28.194, "cuts into another hole"),
         (107.95, 40.0, "cuts into a clamp pocket"),
         # Clear of the pocket's end at its station, into it at its band's end.

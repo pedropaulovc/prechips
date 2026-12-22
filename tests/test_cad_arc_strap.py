@@ -409,6 +409,8 @@ def test_a_malformed_reference_hole_or_relief_refuses(
         # The same distance off the arcs' centre, on its far side.
         (25.4, 1623.23, "breaks out of the strap"),
         (5.5, 6.0, "clear of the hub"),
+        # Clear of the hub hole, over the plate's Ø12.7 relief round it.
+        (6.4, 5.206, "over the plate's hub relief"),
     ],
 )
 def test_reference_holes_off_the_strap_or_in_the_hub_refuse(tmp_path, x, y, message):
@@ -417,6 +419,18 @@ def test_reference_holes_off_the_strap_or_in_the_hub_refuse(tmp_path, x, y, mess
     source.write_text(SOURCE.read_text(encoding="utf-8") + holes, encoding="utf-8")
     with pytest.raises(CadError, match=message):
         load_arc_strap(source, PARAMETERS, "arc-strap")
+
+
+def test_reference_reliefs_need_the_blind_hub_reliefs_parameters(tmp_path):
+    source = tmp_path / "cad.toml"
+    source.write_text(SOURCE.read_text(encoding="utf-8") + _REF_HOLES, encoding="utf-8")
+    through = {
+        key: value
+        for key, value in PARAMETERS.items()
+        if key not in ("hub_relief_depth_mm", "relief_floor_clearance_mm")
+    }
+    with pytest.raises(CadError, match="also needs the blind hub relief's"):
+        load_arc_strap(source, through | _REF_RELIEF, "arc-strap")
 
 
 def test_a_relief_without_reference_holes_refuses():

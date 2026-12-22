@@ -299,6 +299,7 @@ def load_arc_strap(path: Path, parameters: dict, part: str) -> CadData:
     )
     _face_levels(values, parameters)
     _plate_hold(values, parameters)
+    values.pop("ref_hole_edge_reach_mm", None)
     return CadData(values, StockRequirement("in", envelope), path.resolve())
 
 
@@ -321,7 +322,8 @@ def _reference_holes(
     # From the hole's centre to the nearest strap edge: the most a relief under
     # it may reach before it takes tape from the waste too.
     off = math.hypot(x, top["centre_y"] - y)
-    reach = min(bottom["end"][0] - x, off - top["radius"], bottom["radius"] - off)
+    end = min(top["end"][0], bottom["end"][0])
+    reach = min(end - x, off - top["radius"], bottom["radius"] - off)
     if y >= top["centre_y"] or reach <= radius:
         raise CadError("ref_hole_pos_x.at: the hole breaks out of the strap")
     values["ref_hole_edge_reach_mm"] = reach
@@ -632,20 +634,22 @@ def _reference_relief(
     values["ref_hole_x_in"] = [station / 25.4 for station in values["ref_hole_x_mm"]]
     values["ref_hole_y_in"] = values["ref_hole_y_mm"] / 25.4
     hole = values["ref_hole_dia_band_mm"][1]
-    if not declared:
-        return math.pi * hole**2 / 4
-    if not {"x_stop_tolerance_mm", "relief_floor_clearance_mm"} <= parameters.keys():
+    if declared and not {*_RELIEF, *_FLOOR} <= parameters.keys():
         raise CadError(
-            "process.ref_relief_dia_mm: also need x_stop_tolerance_mm and "
-            "relief_floor_clearance_mm"
+            "process.ref_relief_dia_mm: also needs the blind hub relief's "
+            + ", ".join((*_RELIEF, *_FLOOR))
         )
+    # From the reference hole's centre to the opening round the hub.
+    hub = parameters.get("hub_relief_dia_mm", values["hub_dia_band_mm"][1])
+    between = math.hypot(x, y) - float(hub) / 2
+    if not declared:
+        if hole / 2 >= between:
+            raise CadError("ref_hole_pos_x.at: over the plate's hub relief")
+        return math.pi * hole**2 / 4
     relief, depth = (
         _positive(parameters[key], f"process.{key}") for key in _REF_RELIEF[:2]
     )
-    hub_relief = float(parameters.get("hub_relief_dia_mm", 0.0))
-    if relief / 2 >= min(
-        values["ref_hole_edge_reach_mm"], x, math.hypot(x, y) - hub_relief / 2
-    ):
+    if relief / 2 >= min(values["ref_hole_edge_reach_mm"], x, between):
         raise CadError(
             "process.ref_relief_dia_mm: the relief reaches past the strap's edge or "
             "into another hole's"

@@ -230,6 +230,13 @@ def _hub(features: dict, values: dict) -> None:
     )
 
 
+def _apart(one: tuple, other: tuple) -> float:
+    """Least distance between two points anywhere in their (x, y) bands."""
+    return math.hypot(
+        *(max(0.0, a[0] - b[1], b[0] - a[1]) for a, b in zip(one, other, strict=True))
+    )
+
+
 def _reliefs(
     features: dict, values: dict, ends: tuple[float, float], front: float
 ) -> None:
@@ -247,8 +254,10 @@ def _reliefs(
         raise CadError(f"{names[0]}.depth: goes through the plate")
     half = values["pocket_length_band_mm"][1] / 2
     bore = values["counterbore_dia_band_mm"][1] / 2
-    hub = (values["hub_x_mm"], values["hub_y_mm"])
-    placed = []
+    radius = dia[1] / 2
+    hub = (values["hub_x_band_mm"], values["hub_y_band_mm"])
+    near, back = values["pocket_near_wall_mm"], values["pocket_back_wall_band_mm"][1]
+    placed, bands = [], []
     for name in names:
         hole = _feature(features, name, "hole")
         _required(hole, "at", name)
@@ -268,33 +277,38 @@ def _reliefs(
         ):
             raise CadError(f"{name}: the relief holes disagree")
         x, y = _number(at[0], f"{name}.at"), -_number(at[1], f"{name}.at")
-        spread = []
-        for key, nominal in (("x", x), ("y", y)):
-            band = _band(hole, key, name)
-            _within(nominal, band, f"{name}.{key}")
-            spread.append(max(band[1] - nominal, nominal - band[0]))
-        # The hole's edge at its largest and furthest off its station.
-        radius = dia[1] / 2 + math.hypot(*spread)
-        if not (radius < x < ends[1] - radius and radius < y < front - radius):
+        across, along = (_band(hole, key, name) for key in ("x", "y"))
+        _within(x, across, f"{name}.x")
+        _within(y, along, f"{name}.y")
+        # The hole at its largest, anywhere in its position band.
+        if (
+            min(across[0], along[0]) <= radius
+            or across[1] + radius >= ends[1]
+            or along[1] + radius >= front
+        ):
             raise CadError(f"{name}.at: the relief runs off the plate top")
-        if math.dist((x, y), hub) <= radius + bore or any(
-            math.dist((x, y), other) <= radius + reach for *other, reach in placed
+        band = (across, along)
+        if _apart(band, hub) <= radius + bore or any(
+            _apart(band, other) <= 2 * radius for other in bands
         ):
             raise CadError(f"{name}.at: the relief cuts into another hole")
         if (
-            values["pocket_near_wall_mm"] - radius
-            < y
-            < values["pocket_back_wall_band_mm"][1] + radius
-        ) and any(
-            abs(x - station) < half + radius for station in values["pocket_x_mm"]
+            along[1] + radius >= near
+            and along[0] - radius <= back
+            and any(
+                across[1] + radius >= station - half
+                and across[0] - radius <= station + half
+                for station in values["pocket_x_mm"]
+            )
         ):
             raise CadError(f"{name}.at: the relief cuts into a clamp pocket")
-        placed.append((x, y, radius))
+        placed.append((x, y))
+        bands.append(band)
     _inch_limits(values, "relief_dia", dia)
     _inch_limits(values, "relief_depth", depth)
     values["relief_count"] = len(placed)
-    values["relief_x_mm"] = [x for x, *_ in placed]
-    values["relief_y_mm"] = [y for _, y, _ in placed]
+    values["relief_x_mm"] = [x for x, _ in placed]
+    values["relief_y_mm"] = [y for _, y in placed]
     values["relief_floor_z_mm"] = floor
 
 
