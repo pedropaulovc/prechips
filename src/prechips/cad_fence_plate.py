@@ -234,7 +234,8 @@ def _reliefs(
     features: dict, values: dict, ends: tuple[float, float], front: float
 ) -> None:
     """The optional blind drill reliefs in the plate top: one size and depth,
-    each clear of the plate's edges, the pockets and the counterbore."""
+    each clear of the plate's edges, the pockets and the counterbore wherever
+    its position band puts it."""
     names = _reliefs_named(features)
     if not names:
         return
@@ -242,22 +243,22 @@ def _reliefs(
     dia, depth = (_band(first, key, names[0]) for key in ("dia", "depth"))
     floor = _number(first.get("floor_z"), f"{names[0]}.floor_z")
     _within(-floor, depth, f"{names[0]}.floor_z")
-    if depth[1] >= values["plate_top_height_mm"]:
+    if depth[1] >= values["thickness_band_mm"][0] - values["fence_height_band_mm"][1]:
         raise CadError(f"{names[0]}.depth: goes through the plate")
-    radius = dia[1] / 2
     half = values["pocket_length_band_mm"][1] / 2
     bore = values["counterbore_dia_band_mm"][1] / 2
     hub = (values["hub_x_mm"], values["hub_y_mm"])
     placed = []
     for name in names:
         hole = _feature(features, name, "hole")
+        _required(hole, "at", name)
         at = hole.get("at")
         if (
             hole.get("axis") != _UP
             or hole.get("thru") is not False
             or not isinstance(at, list)
             or len(at) != 3
-            or at[2] != 0
+            or _number(at[2], f"{name}.at") != 0
         ):
             raise CadError(f"{name}: expected a blind hole in the plate top")
         if (
@@ -267,12 +268,17 @@ def _reliefs(
         ):
             raise CadError(f"{name}: the relief holes disagree")
         x, y = _number(at[0], f"{name}.at"), -_number(at[1], f"{name}.at")
+        spread = []
         for key, nominal in (("x", x), ("y", y)):
-            _within(nominal, _band(hole, key, name), f"{name}.{key}")
+            band = _band(hole, key, name)
+            _within(nominal, band, f"{name}.{key}")
+            spread.append(max(band[1] - nominal, nominal - band[0]))
+        # The hole's edge at its largest and furthest off its station.
+        radius = dia[1] / 2 + math.hypot(*spread)
         if not (radius < x < ends[1] - radius and radius < y < front - radius):
             raise CadError(f"{name}.at: the relief runs off the plate top")
         if math.dist((x, y), hub) <= radius + bore or any(
-            math.dist((x, y), other) <= 2 * radius for other in placed
+            math.dist((x, y), other) <= radius + reach for *other, reach in placed
         ):
             raise CadError(f"{name}.at: the relief cuts into another hole")
         if (
@@ -283,12 +289,12 @@ def _reliefs(
             abs(x - station) < half + radius for station in values["pocket_x_mm"]
         ):
             raise CadError(f"{name}.at: the relief cuts into a clamp pocket")
-        placed.append((x, y))
+        placed.append((x, y, radius))
     _inch_limits(values, "relief_dia", dia)
     _inch_limits(values, "relief_depth", depth)
     values["relief_count"] = len(placed)
-    values["relief_x_mm"] = [x for x, _ in placed]
-    values["relief_y_mm"] = [y for _, y in placed]
+    values["relief_x_mm"] = [x for x, *_ in placed]
+    values["relief_y_mm"] = [y for _, y, _ in placed]
     values["relief_floor_z_mm"] = floor
 
 

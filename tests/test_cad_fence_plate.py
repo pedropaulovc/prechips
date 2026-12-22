@@ -175,6 +175,7 @@ def test_blind_reliefs_in_the_plate_top_are_optional(tmp_path):
         ("relief_hole_2", "relief_hole_3", "expected the plate's faces"),
         ('"thru" = false', '"thru" = true', "expected a blind hole in the plate top"),
         ("-28.194, 0.0]", "-28.194, -1.0]", "expected a blind hole"),
+        ('["at", "x"', '["x"', "at: missing drawing requirement"),
         ('"floor_z" = -3.048', '"floor_z" = -3.5', "floor_z"),
         ('"dia" = [3.175, 3.302]', '"dia" = [3.175, 3.4]', "disagree"),
         ('"x" = [126.873', '"x" = [127.1', "lies outside its band"),
@@ -192,13 +193,19 @@ def test_a_malformed_relief_refuses(tmp_path, old, new, message):
         (152.4, 32.0, "cuts into another hole"),
         (178.5, 28.194, "cuts into another hole"),
         (107.95, 40.0, "cuts into a clamp pocket"),
+        # Clear of the pocket's end at its station, into it at its band's end.
+        (117.0, 40.0, "cuts into a clamp pocket"),
         (1.0, 28.194, "runs off the plate top"),
     ],
 )
 def test_a_relief_that_cuts_into_something_else_refuses(tmp_path, x, y, message):
     text = (
         _RELIEFS.replace("[127.0, -28.194", f"[{x}, -{y}")
-        .replace(f'"x" = [{127.0 - 0.127}, {127.0 + 0.127}]', f'"x" = [{x}, {x}]', 1)
+        .replace(
+            f'"x" = [{127.0 - 0.127}, {127.0 + 0.127}]',
+            f'"x" = [{x - 0.3}, {x + 0.3}]',
+            1,
+        )
         .replace('"y" = [28.067, 28.321]', f'"y" = [{y}, {y}]', 1)
     )
     source = tmp_path / "cad.toml"

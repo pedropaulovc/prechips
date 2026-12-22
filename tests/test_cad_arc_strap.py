@@ -388,8 +388,7 @@ def test_reference_holes_are_placed_and_take_their_tape_off_the_bond(tmp_path):
         ('"kind" = "hole"', '"kind" = "slot"', {}, "expected a model-frame hole"),
         ("[-25.4, 5.206", "[-25.4, 5.3", {}, "not the mirror"),
         ("[1.994, 2.096]", "[1.994, 2.2]", {}, "not the mirror"),
-        # .2 mm of the hole past the bottom arc.
-        ("5.206", "1.2", {}, "not the mirror"),
+        ("", "", {"ref_relief_dia_mm": 12.0}, "past the strap's edge"),
         ("", "", {"ref_relief_dia_mm": 3.0}, "leaves 0.452 mm round"),
         ("", "", {"ref_drill_tip_z_mm": -2.5}, "the tip, 2.5 mm below"),
         ("", "", {"ref_drill_tip_z_mm": 0.5}, "the tip, -0.5 mm below"),
@@ -407,6 +406,8 @@ def test_a_malformed_reference_hole_or_relief_refuses(
     [
         (25.4, 1.2, "breaks out of the strap"),
         (25.4, 16.0, "breaks out of the strap"),
+        # The same distance off the arcs' centre, on its far side.
+        (25.4, 1623.23, "breaks out of the strap"),
         (5.5, 6.0, "clear of the hub"),
     ],
 )

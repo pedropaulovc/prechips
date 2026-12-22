@@ -318,14 +318,17 @@ def _reference_holes(
     if bands[0] != bands[1] or not _same_point(other, (-x, y)):
         raise CadError("ref_hole_neg_x: not the mirror of ref_hole_pos_x")
     radius = bands[0][1] / 2
+    # From the hole's centre to the nearest strap edge: the most a relief under
+    # it may reach before it takes tape from the waste too.
     off = math.hypot(x, top["centre_y"] - y)
-    if (
-        x + radius >= bottom["end"][0]
-        or off - radius <= top["radius"]
-        or off + radius >= bottom["radius"]
-    ):
+    reach = min(bottom["end"][0] - x, off - top["radius"], bottom["radius"] - off)
+    if y >= top["centre_y"] or reach <= radius:
         raise CadError("ref_hole_pos_x.at: the hole breaks out of the strap")
-    if x <= 0 or math.hypot(x, y - hub_y) - radius <= values["hub_dia_band_mm"][1] / 2:
+    values["ref_hole_edge_reach_mm"] = reach
+    if (
+        x <= radius
+        or math.hypot(x, y - hub_y) - radius <= values["hub_dia_band_mm"][1] / 2
+    ):
         raise CadError("ref_hole_pos_x.at: expected on the +X side, clear of the hub")
     _inch_limits(values, "ref_hole_dia", bands[0])
     for axis, value in (("x", x), ("y", hub_y - y)):
@@ -631,9 +634,7 @@ def _reference_relief(
     hole = values["ref_hole_dia_band_mm"][1]
     if not declared:
         return math.pi * hole**2 / 4
-    if "x_stop_tolerance_mm" not in parameters or not all(
-        key in parameters for key in _FLOOR
-    ):
+    if not {"x_stop_tolerance_mm", "relief_floor_clearance_mm"} <= parameters.keys():
         raise CadError(
             "process.ref_relief_dia_mm: also need x_stop_tolerance_mm and "
             "relief_floor_clearance_mm"
@@ -641,6 +642,14 @@ def _reference_relief(
     relief, depth = (
         _positive(parameters[key], f"process.{key}") for key in _REF_RELIEF[:2]
     )
+    hub_relief = float(parameters.get("hub_relief_dia_mm", 0.0))
+    if relief / 2 >= min(
+        values["ref_hole_edge_reach_mm"], x, math.hypot(x, y) - hub_relief / 2
+    ):
+        raise CadError(
+            "process.ref_relief_dia_mm: the relief reaches past the strap's edge or "
+            "into another hole's"
+        )
     slack = _positive(parameters["x_stop_tolerance_mm"], "process.x_stop_tolerance_mm")
     clear = (relief - hole) / 2
     if clear < slack:
